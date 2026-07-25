@@ -14,20 +14,14 @@ const io = new Server(server, {
 
 const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer } = require('./utils');
 const {
-  properties,
-  handleBuyProperty,
-  handleBuyUpgrade,
-  handleClaimIncome,
-  rebuildPropertyScheduler,
-  startPropertyScheduler,
-  processOverduePropertiesForPlayer
-} = require('./properties');
+  properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome,
+  rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer } = require('./properties');
 const { handleKillAttempt, markPlayerAsDead } = require('./combat.js');
 const { handleExecuteOperation } = require('./operations.js');
 const { handleRequestBondMarket, handleRefreshBondMarket, handleBuyBond, startBondScheduler, rebuildBondScheduler, processOverdueForPlayer } = require('./bonds.js');
 const { weaponTemplates, handleRequestWeapons, handlePurchaseWeapons } = require('./weapons.js');
 const { vehicleTemplates, handleRequestVehicles, handlePurchaseVehicles } = require('./vehicles.js');
-const { startDriverSalaryChecker, startDriverProgressChecker, startTaxiJobChecker, registerTaxiHandlers } = require('./taxi_tycoon.js');
+const { startTaxiScheduler, processOverdueTaxiForPlayer, registerTaxiHandlers } = require('./taxi_tycoon.js');
 const { 
   startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH, handleUpdateHospitalStaminaCost, handleUpdateHospitalConstitutionCost, handlePurchaseEnhancedStamina, 
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership} = require('./hospital.js');
@@ -352,9 +346,7 @@ const onlineSockets = new Map();
     await rebuildPropertyScheduler(db);
     startPropertyScheduler(db, { onlineSockets });
 
-    startDriverSalaryChecker(db, { onlineSockets });
-    startDriverProgressChecker(db);
-    startTaxiJobChecker(db, { onlineSockets });
+    await startTaxiScheduler(db, { onlineSockets });
     startHospitalMaintenanceChecker(db, { onlineSockets, io });
   } catch (err) {
     console.error('[STARTUP] Failed to start auto-checkers:', err);
@@ -581,6 +573,7 @@ io.on('connection', (socket) => {
     console.log(`[SERVER] ${socket.data.displayName} joined - online now: ${onlinePlayers.size}`);
 
     await processOverduePropertiesForPlayer(db, email, onlineSockets);
+    await processOverdueTaxiForPlayer(db, email, onlineSockets);
 
     const freshSnap = await db.collection('players').doc(email).get();
     const freshPlayer = freshSnap.exists ? freshSnap.data() : playerData;

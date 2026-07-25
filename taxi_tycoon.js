@@ -2,280 +2,536 @@ const admin = require('firebase-admin');
 const { logTransaction } = require('./utils');
 const { generateRandomDriver } = require('./drivers.js');
 
-// ==================== AUTO DRIVER SALARY DEDUCTIONS ====================
-function startDriverSalaryChecker(db, { onlineSockets }) {
-  setInterval(async () => {
-    try {
-      const now = Date.now();
-      const snapshot = await db.collection('players').get();
-      const batch = db.batch();
-      const playersToNotify = [];
+// ==================== CONSTANTS ====================
+const SALARY_INTERVAL_MS = 3600 * 1000;          // 1 hour
+const PROCESS_CONCURRENCY = 15;
+const BASE_JOB_COOLDOWN_SEC = 53;                // Math.max(10, 53 - skill)
 
-      for (const doc of snapshot.docs) {
-        let p = doc.data();
-        if (!p.hiredDrivers || p.hiredDrivers.length === 0) continue;
+// ==================== IN-MEMORY SCHEDULER STATE ====================
+const salaryPending = new Map();   // email → nextTaxiSalaryTime
+const jobPending    = new Map();   // email → nextTaxiJobEventTime
 
-        let updatedDrivers = [];
-        let totalSalaryThisCycle = 0;
+let salaryTimeout = null;
+let jobTimeout    = null;
+let isProcessingSalaries = false;
+let isProcessingJobs     = false;
+let schedulerDeps = null;          // { db, onlineSockets }
 
-        for (const driver of p.hiredDrivers) {
-          if (!driver.nextSalaryPaymentTime || !driver.salary) {
-            updatedDrivers.push(driver);
-            continue;
+// ==================== PURE HELPERS ====================
+
+function getEarliestSalaryTime(hiredDrivers) {
+  if (!hiredDrivers || hiredDrivers.length === 0) return null;
+  const times = hiredDrivers
+    .map(d => d.nextSalaryPaymentTime)
+    .filter(t => typeof t === 'number' && t > 0);
+  return times.length > 0 ? Math.min(...times) : null;
+}
+
+function getEarliestJobEventTime(taxiFleet) {
+  if (!taxiFleet || taxiFleet.length === 0) return null;
+  const times = [];
+  for (const v of taxiFleet) {
+    if (!v.assignedDriverId && !v.assignedDriverName) continue;
+    if (v.status === 'Job ongoing' && typeof v.jobEndTime === 'number' && v.jobEndTime > 0) {
+      times.push(v.jobEndTime);
+    } else if (typeof v.nextCustomerTime === 'number' && v.nextCustomerTime > 0) {
+      times.push(v.nextCustomerTime);
+    }
+  }
+  return times.length > 0 ? Math.min(...times) : null;
+}
+
+// ==================== SALARY SCHEDULER ====================
+
+function scheduleNextSalary() {
+  if (salaryTimeout) {
+    clearTimeout(salaryTimeout);
+    salaryTimeout = null;
+  }
+  if (isProcessingSalaries) return;
+
+  let earliest = Infinity;
+  let earliestEmail = null;
+  for (const [email, time] of salaryPending) {
+    if (time < earliest) {
+      earliest = time;
+      earliestEmail = email;
+    }
+  }
+  if (!earliestEmail) return;
+
+  const delay = Math.max(0, earliest - Date.now());
+  salaryTimeout = setTimeout(() => {
+    processDueSalaries().catch(err => {
+      console.error('[TAXI SALARY SCHEDULER ERROR]', err);
+      isProcessingSalaries = false;
+      scheduleNextSalary();
+    });
+  }, delay);
+}
+
+function updatePlayerInSalaryScheduler(email, nextTime) {
+  if (typeof nextTime === 'number' && nextTime > 0) {
+    salaryPending.set(email, nextTime);
+  } else {
+    salaryPending.delete(email);
+  }
+  scheduleNextSalary();
+}
+
+async function processDueSalaries() {
+  if (isProcessingSalaries) return;
+  isProcessingSalaries = true;
+
+  try {
+    const now = Date.now();
+    const dueEmails = [];
+    for (const [email, time] of salaryPending) {
+      if (time <= now) dueEmails.push(email);
+    }
+    if (dueEmails.length === 0) return;
+
+    console.log(`[TAXI SALARY] Processing ${dueEmails.length} player(s)`);
+
+    for (let i = 0; i < dueEmails.length; i += PROCESS_CONCURRENCY) {
+      const batch = dueEmails.slice(i, i + PROCESS_CONCURRENCY);
+      await Promise.all(batch.map(email => processPlayerSalaries(email, now)));
+    }
+  } finally {
+    isProcessingSalaries = false;
+    scheduleNextSalary();
+  }
+}
+
+async function processPlayerSalaries(email, now) {
+  if (!schedulerDeps) return;
+  const { db, onlineSockets } = schedulerDeps;
+  const docRef = db.collection('players').doc(email);
+
+  try {
+    const result = await db.runTransaction(async (transaction) => {
+      const snap = await transaction.get(docRef);
+      if (!snap.exists) return null;
+
+      let p = snap.data();
+      const hired = p.hiredDrivers || [];
+      if (hired.length === 0) {
+        transaction.update(docRef, {
+          nextTaxiSalaryTime: null,
+          hasActiveTaxiJobs: p.hasActiveTaxiJobs || false
+        });
+        return { nextSalaryTime: null, displayName: p.displayName, totalDeducted: 0 };
+      }
+
+      let totalDeducted = 0;
+      const updatedDrivers = [];
+
+      for (const driver of hired) {
+        if (!driver.nextSalaryPaymentTime || !driver.salary) {
+          updatedDrivers.push(driver);
+          continue;
+        }
+        if (now >= driver.nextSalaryPaymentTime) {
+          const salary = Math.round(driver.salary);
+          totalDeducted += salary;
+          driver.nextSalaryPaymentTime = now + SALARY_INTERVAL_MS;
+          updatedDrivers.push(driver);
+        } else {
+          updatedDrivers.push(driver);
+        }
+      }
+
+      const nextSalaryTime = getEarliestSalaryTime(updatedDrivers);
+      const newBalance = (p.balance || 0) - totalDeducted;
+
+      if (totalDeducted > 0) {
+        transaction.update(docRef, {
+          balance: admin.firestore.FieldValue.increment(-totalDeducted),
+          hiredDrivers: updatedDrivers,
+          nextTaxiSalaryTime: nextSalaryTime
+        });
+
+        const txRef = docRef.collection('transactions').doc();
+        transaction.set(txRef, {
+          amount: -totalDeducted,
+          description: `Driver Salaries ($${totalDeducted})`,
+          balanceAfter: newBalance,
+          timestamp: admin.firestore.FieldValue.serverTimestamp()
+        });
+      } else {
+        transaction.update(docRef, {
+          hiredDrivers: updatedDrivers,
+          nextTaxiSalaryTime: nextSalaryTime
+        });
+      }
+
+      return {
+        nextSalaryTime,
+        displayName: p.displayName,
+        totalDeducted,
+        newBalance
+      };
+    });
+
+    if (result) {
+      updatePlayerInSalaryScheduler(email, result.nextSalaryTime);
+    } else {
+      salaryPending.delete(email);
+    }
+
+    // Live push
+    if (result && result.totalDeducted > 0 && result.displayName && onlineSockets) {
+      const socket = onlineSockets.get(result.displayName);
+      if (socket) {
+        const fresh = (await docRef.get()).data();
+        socket.emit('update-stats', fresh);
+        socket.emit('new-transaction', {
+          amount: -result.totalDeducted,
+          description: 'Driver Salaries',
+          balanceAfter: fresh.balance
+        });
+      }
+    }
+  } catch (err) {
+    console.error(`[TAXI SALARY ERROR] ${email}:`, err);
+  }
+}
+
+// ==================== JOB SCHEDULER ====================
+
+function scheduleNextJob() {
+  if (jobTimeout) {
+    clearTimeout(jobTimeout);
+    jobTimeout = null;
+  }
+  if (isProcessingJobs) return;
+
+  let earliest = Infinity;
+  let earliestEmail = null;
+  for (const [email, time] of jobPending) {
+    if (time < earliest) {
+      earliest = time;
+      earliestEmail = email;
+    }
+  }
+  if (!earliestEmail) return;
+
+  const delay = Math.max(0, earliest - Date.now());
+  jobTimeout = setTimeout(() => {
+    processDueJobs().catch(err => {
+      console.error('[TAXI JOB SCHEDULER ERROR]', err);
+      isProcessingJobs = false;
+      scheduleNextJob();
+    });
+  }, delay);
+}
+
+function updatePlayerInJobScheduler(email, nextTime) {
+  if (typeof nextTime === 'number' && nextTime > 0) {
+    jobPending.set(email, nextTime);
+  } else {
+    jobPending.delete(email);
+  }
+  scheduleNextJob();
+}
+
+async function processDueJobs() {
+  if (isProcessingJobs) return;
+  isProcessingJobs = true;
+
+  try {
+    const now = Date.now();
+    const dueEmails = [];
+    for (const [email, time] of jobPending) {
+      if (time <= now) dueEmails.push(email);
+    }
+    if (dueEmails.length === 0) return;
+
+    console.log(`[TAXI JOB] Processing ${dueEmails.length} player(s)`);
+
+    for (let i = 0; i < dueEmails.length; i += PROCESS_CONCURRENCY) {
+      const batch = dueEmails.slice(i, i + PROCESS_CONCURRENCY);
+      await Promise.all(batch.map(email => processPlayerJobs(email, now)));
+    }
+  } finally {
+    isProcessingJobs = false;
+    scheduleNextJob();
+  }
+}
+
+async function processPlayerJobs(email, now) {
+  if (!schedulerDeps) return;
+  const { db, onlineSockets } = schedulerDeps;
+  const docRef = db.collection('players').doc(email);
+
+  try {
+    const result = await db.runTransaction(async (transaction) => {
+      const snap = await transaction.get(docRef);
+      if (!snap.exists) return null;
+
+      let p = snap.data();
+      const fleet = p.taxiFleet || [];
+      const hired = p.hiredDrivers || [];
+      if (fleet.length === 0) {
+        transaction.update(docRef, {
+          nextTaxiJobEventTime: null,
+          hasActiveTaxiJobs: false
+        });
+        return { nextJobTime: null, displayName: p.displayName, payouts: [] };
+      }
+
+      let changed = false;
+      const payouts = [];   // { amount, description }
+
+      for (const vehicle of fleet) {
+        if (!vehicle.assignedDriverId && !vehicle.assignedDriverName) continue;
+
+        // Find driver (prefer driverId)
+        let driver = hired.find(d => d.driverId === vehicle.assignedDriverId);
+        if (!driver && vehicle.assignedDriverName) {
+          driver = hired.find(d => d.name === vehicle.assignedDriverName);
+        }
+        if (!driver) continue;
+
+        const skill = driver.drivingSkill || 1;
+        const baseCooldown = Math.max(10, BASE_JOB_COOLDOWN_SEC - skill);
+
+        if (vehicle.status === 'Finding customer' || !vehicle.status) {
+          if (!vehicle.nextCustomerTime) {
+            vehicle.nextCustomerTime = now + baseCooldown * 1000;
+            changed = true;
           }
+          if (now >= vehicle.nextCustomerTime) {
+            vehicle.status = 'Job ongoing';
+            // Job length is always a multiple of 10 seconds (120, 130, ..., 300)
+            const jobSeconds = 120 + Math.floor(Math.random() * 19) * 10;
+            vehicle.jobEndTime = now + jobSeconds * 1000;
+            vehicle.jobDurationSeconds = jobSeconds;
+            delete vehicle.nextCustomerTime;
+            changed = true;
+          }
+        } else if (vehicle.status === 'Job ongoing' && vehicle.jobEndTime) {
+          if (now >= vehicle.jobEndTime) {
+            const seconds = vehicle.jobDurationSeconds || 180;
+            const money = Math.round((seconds / 3) * ((skill / 100) + 1));
 
-          if (now >= driver.nextSalaryPaymentTime) {
-            const salary = Math.round(driver.salary);
-            totalSalaryThisCycle += salary;
+            payouts.push({
+              amount: money,
+              description: `Taxi Job Payout (${driver.name} on ${vehicle.name})`
+            });
 
-            driver.nextSalaryPaymentTime = now + 3600 * 1000;
-            updatedDrivers.push(driver);
+            // ==================== EXPERIENCE (job-only) ====================
+            // 1 XP per 10 seconds of completed job time. Awarded only on success.
+            const expGained = Math.floor(seconds / 10);
+            if (!driver.vehicleExperience) driver.vehicleExperience = {};
+            driver.vehicleExperience[vehicle.name] =
+              (driver.vehicleExperience[vehicle.name] || 0) + expGained;
+            // ==============================================================
 
-            console.log(`[SALARY] ${p.displayName || doc.id} paid $${salary} to ${driver.name}`);
-          } else {
-            updatedDrivers.push(driver);
+            vehicle.status = 'Finding customer';
+            vehicle.nextCustomerTime = now + baseCooldown * 1000;
+            delete vehicle.jobEndTime;
+            delete vehicle.jobDurationSeconds;
+            changed = true;
           }
         }
+      }
 
-        if (totalSalaryThisCycle > 0) {
-          batch.update(doc.ref, {
-            balance: admin.firestore.FieldValue.increment(-totalSalaryThisCycle),
-            hiredDrivers: updatedDrivers
-          });
+      const stillHasJobs = fleet.some(v => v.assignedDriverId || v.assignedDriverName);
+      const nextJobTime = getEarliestJobEventTime(fleet);
 
-          const txRef = doc.ref.collection('transactions').doc();
-          batch.set(txRef, {
-            amount: -totalSalaryThisCycle,
-            description: `Driver Salaries ($${totalSalaryThisCycle})`,
-            balanceAfter: (p.balance || 0) - totalSalaryThisCycle,
+      if (payouts.length > 0 || changed) {
+        const totalPayout = payouts.reduce((s, p) => s + p.amount, 0);
+        const newBalance = (p.balance || 0) + totalPayout;
+
+        const updates = {
+          taxiFleet: fleet,
+          hiredDrivers: hired,
+          hasActiveTaxiJobs: stillHasJobs,
+          nextTaxiJobEventTime: nextJobTime
+        };
+
+        if (totalPayout > 0) {
+          updates.balance = admin.firestore.FieldValue.increment(totalPayout);
+        }
+
+        transaction.update(docRef, updates);
+
+        // Write each payout as its own transaction document
+        for (const po of payouts) {
+          const txRef = docRef.collection('transactions').doc();
+          transaction.set(txRef, {
+            amount: po.amount,
+            description: po.description,
+            balanceAfter: newBalance,
             timestamp: admin.firestore.FieldValue.serverTimestamp()
           });
-
-          if (p.displayName) {
-            playersToNotify.push({
-              displayName: p.displayName,
-              email: doc.id,
-              totalDeducted: totalSalaryThisCycle
-            });
-          }
-        } else {
-          if (JSON.stringify(p.hiredDrivers) !== JSON.stringify(updatedDrivers)) {
-            batch.update(doc.ref, { hiredDrivers: updatedDrivers });
-          }
         }
+
+        return {
+          nextJobTime,
+          displayName: p.displayName,
+          payouts,
+          totalPayout,
+          newBalance
+        };
+      } else {
+        transaction.update(docRef, {
+          nextTaxiJobEventTime: nextJobTime,
+          hasActiveTaxiJobs: stillHasJobs
+        });
+        return {
+          nextJobTime,
+          displayName: p.displayName,
+          payouts: [],
+          totalPayout: 0
+        };
       }
+    });
 
-      await batch.commit();
+    if (result) {
+      updatePlayerInJobScheduler(email, result.nextJobTime);
+    } else {
+      jobPending.delete(email);
+    }
 
-      for (const player of playersToNotify) {
-        const socket = onlineSockets.get(player.displayName);
-        if (socket) {
-          const freshDoc = await db.collection('players').doc(player.email).get();
-          const freshData = freshDoc.data();
-          socket.emit('update-stats', freshData);
+    // Live push
+    if (result && result.displayName && onlineSockets) {
+      const socket = onlineSockets.get(result.displayName);
+      if (socket) {
+        const fresh = (await docRef.get()).data();
+        socket.emit('update-stats', fresh);
+
+        for (const po of result.payouts) {
           socket.emit('new-transaction', {
-            amount: -player.totalDeducted,
-            description: 'Driver Salaries',
-            balanceAfter: (freshData.balance || 0)
+            amount: po.amount,
+            description: po.description,
+            balanceAfter: fresh.balance
           });
         }
       }
-    } catch (e) {
-      console.error('Driver salary checker error:', e);
     }
-  }, 1000);
+  } catch (err) {
+    console.error(`[TAXI JOB ERROR] ${email}:`, err);
+  }
 }
 
-// ==================== DRIVER PROGRESS CHECKER (uses driverId) ====================
-function startDriverProgressChecker(db) {
-  setInterval(async () => {
-    try {
-      const now = Date.now();
-      const snapshot = await db.collection('players').get();
+// ==================== STARTUP / REBUILD / CATCH-UP ====================
 
-      const batch = db.batch();
+async function rebuildTaxiScheduler(db) {
+  try {
+    console.log('[TAXI] Rebuilding in-memory schedulers from active taxi players...');
+    salaryPending.clear();
+    jobPending.clear();
 
-      for (const doc of snapshot.docs) {
-        let p = doc.data();
-        if (!p.hiredDrivers || !p.taxiFleet) continue;
+    const salarySnap = await db.collection('players')
+      .where('hiredDrivers', '!=', null)
+      .get();
 
-        let changed = false;
+    const jobSnap = await db.collection('players')
+      .where('hasActiveTaxiJobs', '==', true)
+      .get();
 
-        for (const vehicle of p.taxiFleet) {
-          if (!vehicle.assignedDriverId && !vehicle.assignedDriverName) continue;
+    const processed = new Set();
+    let fixed = 0;
+    let batch = db.batch();
+    let batchCount = 0;
 
-          // Prefer driverId
-          let driver = p.hiredDrivers.find(d => d.driverId === vehicle.assignedDriverId);
-          if (!driver && vehicle.assignedDriverName) {
-            driver = p.hiredDrivers.find(d => d.name === vehicle.assignedDriverName);
-          }
-          if (!driver) continue;
+    const processDoc = async (doc) => {
+      if (processed.has(doc.id)) return;
+      processed.add(doc.id);
 
-          const vehicleName = vehicle.name;
-          const startTimeKey = `startTime_${vehicleName}`;
+      const p = doc.data();
+      const hired = p.hiredDrivers || [];
+      const fleet = p.taxiFleet || [];
 
-          if (!driver.vehicleTime) driver.vehicleTime = {};
-          if (!driver.vehicleExperience) driver.vehicleExperience = {};
+      const correctSalaryTime = getEarliestSalaryTime(hired);
+      const correctJobTime = getEarliestJobEventTime(fleet);
+      const stillHasJobs = fleet.some(v => v.assignedDriverId || v.assignedDriverName);
 
-          const startTime = driver[startTimeKey];
-          if (startTime) {
-            const elapsed = now - startTime;
-            driver.vehicleTime[vehicleName] = (driver.vehicleTime[vehicleName] || 0) + elapsed;
-            driver[startTimeKey] = now;
-            changed = true;
-          } else {
-            driver[startTimeKey] = now;
-            changed = true;
-          }
-
-          const totalMs = driver.vehicleTime[vehicleName] || 0;
-          const newExp = Math.floor(totalMs / 120000);
-          if (driver.vehicleExperience[vehicleName] !== newExp) {
-            driver.vehicleExperience[vehicleName] = newExp;
-            changed = true;
-          }
-        }
-
-        if (changed) {
-          batch.update(doc.ref, { hiredDrivers: p.hiredDrivers });
-        }
+      if (correctSalaryTime) {
+        salaryPending.set(doc.id, correctSalaryTime);
+      }
+      if (correctJobTime) {
+        jobPending.set(doc.id, correctJobTime);
       }
 
-      await batch.commit();
-    } catch (e) {
-      console.error('Driver progress checker error:', e);
-    }
-  }, 30000);
+      const needsFix =
+        p.nextTaxiSalaryTime !== correctSalaryTime ||
+        p.nextTaxiJobEventTime !== correctJobTime ||
+        p.hasActiveTaxiJobs !== stillHasJobs;
+
+      if (needsFix) {
+        batch.update(doc.ref, {
+          nextTaxiSalaryTime: correctSalaryTime || null,
+          nextTaxiJobEventTime: correctJobTime || null,
+          hasActiveTaxiJobs: stillHasJobs
+        });
+        fixed++;
+        batchCount++;
+        if (batchCount >= 400) {
+          await batch.commit();
+          batch = db.batch();
+          batchCount = 0;
+        }
+      }
+    };
+
+    for (const doc of salarySnap.docs) await processDoc(doc);
+    for (const doc of jobSnap.docs) await processDoc(doc);
+
+    if (batchCount > 0) await batch.commit();
+
+    console.log(`[TAXI] Schedulers rebuilt. Salaries: ${salaryPending.size}, Jobs: ${jobPending.size}. Fixed ${fixed} flag(s).`);
+  } catch (e) {
+    console.error('[TAXI] Rebuild error:', e);
+  }
 }
 
-// ==================== TAXI JOB FINDER & COUNTDOWN CHECKER (RELIABLE LIVE UPDATES) ====================
-function startTaxiJobChecker(db, { onlineSockets }) {
-  setInterval(async () => {
-    try {
-      const now = Date.now();
-      const snapshot = await db.collection('players').where('hasActiveTaxiJobs', '==', true).get();
-      const batch = db.batch();
-      const playersToNotify = [];   // Every player who had ANY status change OR payout
+async function startTaxiScheduler(db, deps) {
+  schedulerDeps = { ...deps, db };
 
-      for (const doc of snapshot.docs) {
-        let p = doc.data();
-        if (!p.taxiFleet || p.taxiFleet.length === 0) continue;
-
-        let changed = false;
-
-        for (const vehicle of p.taxiFleet) {
-          if (!vehicle.assignedDriverId && !vehicle.assignedDriverName) continue;
-
-          let driver = p.hiredDrivers.find(d => d.driverId === vehicle.assignedDriverId);
-          if (!driver && vehicle.assignedDriverName) {
-            driver = p.hiredDrivers.find(d => d.name === vehicle.assignedDriverName);
-          }
-          if (!driver) continue;
-
-          const skill = driver.drivingSkill || 1;
-          const baseCooldown = Math.max(10, 53 - skill);
-
-          if (vehicle.status === 'Finding customer' || !vehicle.status) {
-            if (!vehicle.nextCustomerTime) {
-              vehicle.nextCustomerTime = now + baseCooldown * 1000;
-              changed = true;
-            }
-            if (now >= vehicle.nextCustomerTime) {
-              vehicle.status = 'Job ongoing';
-              const jobSeconds = Math.floor(Math.random() * 181) + 120;
-              vehicle.jobEndTime = now + jobSeconds * 1000;
-              vehicle.jobDurationSeconds = jobSeconds;
-              delete vehicle.nextCustomerTime;
-              changed = true;
-            }
-          } 
-          else if (vehicle.status === 'Job ongoing' && vehicle.jobEndTime) {
-            if (now >= vehicle.jobEndTime) {
-              const seconds = vehicle.jobDurationSeconds || 180;
-              const money = Math.round((seconds / 3) * ((skill / 100) + 1));
-
-              p.balance = (p.balance || 0) + money;
-
-              // Permanent transaction
-              const txRef = doc.ref.collection('transactions').doc();
-              batch.set(txRef, {
-                amount: money,
-                description: `Taxi Job Payout (${driver.name} on ${vehicle.name})`,
-                balanceAfter: p.balance,
-                timestamp: admin.firestore.FieldValue.serverTimestamp()
-              });
-
-              // Mark for live update (this player definitely needs update-stats)
-              if (p.displayName) {
-                playersToNotify.push({
-                  displayName: p.displayName,
-                  email: doc.id,
-                  money: money,
-                  description: `Taxi Job Payout (${driver.name} on ${vehicle.name})`
-                });
-              }
-
-              vehicle.status = 'Finding customer';
-              vehicle.nextCustomerTime = now + baseCooldown * 1000;
-              delete vehicle.jobEndTime;
-              delete vehicle.jobDurationSeconds;
-
-              changed = true;
-            }
-          }
-        }
-
-        // Any status change (including job start) now triggers live update
-        if (changed) {
-          batch.update(doc.ref, { 
-            taxiFleet: p.taxiFleet,
-            balance: p.balance
-          });
-
-          // CRITICAL: still send live update even on pure status changes
-            if (changed && p.displayName) {
-            // Only push if we haven't already pushed this player for a payout
-                if (!playersToNotify.some(n => n.displayName === p.displayName)) {
-                    playersToNotify.push({
-                    displayName: p.displayName,
-                    email: doc.id,
-                    money: null,           // no transaction
-                    description: null
-                    });
-                }
-            }
-        }
-      }
-
-      await batch.commit();
-
-      // ==================== LIVE UPDATES TO ALL AFFECTED PLAYERS ====================
-      for (const player of playersToNotify) {
-        const socket = onlineSockets.get(player.displayName);
-        if (socket) {
-          const freshDoc = await db.collection('players').doc(player.email).get();
-          if (freshDoc.exists) {
-            const freshData = freshDoc.data();
-            socket.emit('update-stats', freshData);
-
-            // Only send transaction if there was money
-            if (player.money !== null) {
-              socket.emit('new-transaction', {
-                amount: player.money,
-                description: player.description,
-                balanceAfter: freshData.balance
-              });
-            }
-          }
-        }
-      }
-    } catch (e) {
-      console.error('Taxi Job Checker error:', e);
-    }
-  }, 1000);
+  await rebuildTaxiScheduler(db);
+  
+  scheduleNextSalary();
+  scheduleNextJob();
+  console.log('[TAXI] Event-driven taxi scheduler started (salaries + jobs)');
 }
 
-// ==================== ASSIGN / UNASSIGN / OTHER HANDLERS (unchanged except minor cleanup) ====================
+async function processOverdueTaxiForPlayer(db, email, onlineSockets) {
+  if (!email) return;
+
+  if (!schedulerDeps) {
+    schedulerDeps = { onlineSockets, db };
+  } else {
+    schedulerDeps.onlineSockets = onlineSockets;
+  }
+
+  const doc = await db.collection('players').doc(email).get();
+  if (!doc.exists) return;
+
+  const p = doc.data();
+  const hired = p.hiredDrivers || [];
+  const fleet = p.taxiFleet || [];
+
+  const earliestSalary = getEarliestSalaryTime(hired);
+  const earliestJob = getEarliestJobEventTime(fleet);
+  const now = Date.now();
+
+  updatePlayerInSalaryScheduler(email, earliestSalary);
+  updatePlayerInJobScheduler(email, earliestJob);
+
+  // Force immediate processing of anything overdue
+  if (earliestSalary && earliestSalary <= now) {
+    await processPlayerSalaries(email, now);
+  }
+  if (earliestJob && earliestJob <= now) {
+    await processPlayerJobs(email, now);
+  }
+}
+
+// ==================== HANDLERS ====================
+
 async function handleAssignToFleet(db, socket, vehicle) {
   const email = socket.data.email;
   if (!email || !vehicle || !vehicle.name) {
@@ -289,9 +545,9 @@ async function handleAssignToFleet(db, socket, vehicle) {
 
   let p = doc.data();
 
-  const index = p.inventory.findIndex(v => 
-    v.name === vehicle.name && 
-    v.power === vehicle.power && 
+  const index = p.inventory.findIndex(v =>
+    v.name === vehicle.name &&
+    v.power === vehicle.power &&
     v.health === (vehicle.health || 100)
   );
 
@@ -301,18 +557,22 @@ async function handleAssignToFleet(db, socket, vehicle) {
   }
 
   const assignedVehicle = p.inventory.splice(index, 1)[0];
-
   assignedVehicle.fleetId = `fleet_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
   if (!p.taxiFleet) p.taxiFleet = [];
   p.taxiFleet.push(assignedVehicle);
 
+  p.nextTaxiJobEventTime = getEarliestJobEventTime(p.taxiFleet);
+  p.hasActiveTaxiJobs = p.taxiFleet.some(v => v.assignedDriverId || v.assignedDriverName);
+
   await docRef.set(p);
 
+  updatePlayerInJobScheduler(email, p.nextTaxiJobEventTime);
+
   socket.emit('update-stats', p);
-  socket.emit('fleet-result', { 
-    success: true, 
-    message: `${assignedVehicle.name} assigned to your taxi fleet!` 
+  socket.emit('fleet-result', {
+    success: true,
+    message: `${assignedVehicle.name} assigned to your taxi fleet!`
   });
 }
 
@@ -337,6 +597,7 @@ async function handleRemoveFromFleet(db, socket, payload) {
   let p = doc.data();
   if (!p.taxiFleet) p.taxiFleet = [];
   if (!p.inventory) p.inventory = [];
+  if (!p.hiredDrivers) p.hiredDrivers = [];
 
   const removedVehicles = [];
   const toRemoveKeys = new Set();
@@ -349,6 +610,13 @@ async function handleRemoveFromFleet(db, socket, payload) {
     const vHealth = v.health ?? 100;
     const key = `${v.name}|${v.power}|${vHealth}`;
     if (toRemoveKeys.has(key)) {
+      // Clear any active job state
+      delete v.assignedDriverId;
+      delete v.assignedDriverName;
+      delete v.status;
+      delete v.jobEndTime;
+      delete v.nextCustomerTime;
+      delete v.jobDurationSeconds;
       removedVehicles.push(v);
       return false;
     }
@@ -357,13 +625,17 @@ async function handleRemoveFromFleet(db, socket, payload) {
 
   if (removedVehicles.length > 0) {
     p.inventory = [...p.inventory, ...removedVehicles];
-    const stillHasJobs = p.taxiFleet.some(v => v.assignedDriverId || v.assignedDriverName);
-    p.hasActiveTaxiJobs = stillHasJobs;
+    p.hasActiveTaxiJobs = p.taxiFleet.some(v => v.assignedDriverId || v.assignedDriverName);
+    p.nextTaxiJobEventTime = getEarliestJobEventTime(p.taxiFleet);
+
     await docRef.set(p);
+
+    updatePlayerInJobScheduler(email, p.nextTaxiJobEventTime);
+
     socket.emit('update-stats', p);
-    socket.emit('fleet-result', { 
-      success: true, 
-      message: `${removedVehicles.length} vehicle(s) moved back to inventory` 
+    socket.emit('fleet-result', {
+      success: true,
+      message: `${removedVehicles.length} vehicle(s) moved back to inventory`
     });
   } else {
     socket.emit('fleet-result', { success: false, message: 'No matching vehicles found to remove' });
@@ -380,22 +652,20 @@ async function handleScoutDrivers(db, socket, count) {
 
   let p = doc.data();
 
-  // ==================== HR RESEARCH LOGIC (3 levels) ====================
+  // ==================== HR RESEARCH LOGIC ====================
   let minDrivingSkill = 1;
   let maxDrivingSkill = 32;
 
   const now = Date.now();
 
   if (p.completedCourses) {
-    const hasBasic = p.completedCourses.some(c => 
+    const hasBasic = p.completedCourses.some(c =>
       c.id === "hr-research" && c.completionTime <= now
     );
-
-    const hasAdvanced = p.completedCourses.some(c => 
+    const hasAdvanced = p.completedCourses.some(c =>
       c.id === "hr-research-advanced" && c.completionTime <= now
     );
-
-    const hasExceptional = p.completedCourses.some(c => 
+    const hasExceptional = p.completedCourses.some(c =>
       c.id === "hr-research-exceptional" && c.completionTime <= now
     );
 
@@ -407,10 +677,9 @@ async function handleScoutDrivers(db, socket, count) {
       maxDrivingSkill = 35;
     } else if (hasBasic) {
       minDrivingSkill = 5;
-      // max remains 32
     }
   }
-  // =================================================================
+  // ===========================================================
 
   const totalCost = count * 20;
 
@@ -433,9 +702,9 @@ async function handleScoutDrivers(db, socket, count) {
   await docRef.set(p);
   socket.emit('update-stats', p);
 
-  socket.emit('fleet-result', { 
-    success: true, 
-    message: `Successfully scouted ${count} driver${count > 1 ? 's' : ''}!` 
+  socket.emit('fleet-result', {
+    success: true,
+    message: `Successfully scouted ${count} driver${count > 1 ? 's' : ''}!`
   });
 }
 
@@ -455,7 +724,6 @@ async function handleClearScoutedDrivers(db, socket) {
   console.log(`[HR] Cleared scoutedDrivers for ${email}`);
 }
 
-// ==================== ASSIGN DRIVER TO VEHICLE (IMMEDIATE TIMER START) ====================
 async function handleAssignDriverToVehicle(db, socket, data) {
   const email = socket.data.email;
   if (!email || !data.vehicle) {
@@ -486,54 +754,45 @@ async function handleAssignDriverToVehicle(db, socket, data) {
       }
       if (!driver) throw new Error('Driver not found');
 
-      const vehicleName = p.taxiFleet[vehicleIndex].name;
-      const startTimeKey = `startTime_${vehicleName}`;
+      const vehicle = p.taxiFleet[vehicleIndex];
 
-      // === CRITICAL: FINALIZE ANY PREVIOUS TIME BEFORE CHANGING ASSIGNMENT ===
-      if (!driver.vehicleTime) driver.vehicleTime = {};
-      if (!driver.vehicleExperience) driver.vehicleExperience = {};
+      // Assign
+      vehicle.assignedDriverId = driver.driverId || null;
+      vehicle.assignedDriverName = driver.name;
+      vehicle.status = 'Finding customer';
 
-      const oldStartTime = driver[startTimeKey];
-      if (oldStartTime) {
-        const elapsed = Date.now() - oldStartTime;
-        driver.vehicleTime[vehicleName] = (driver.vehicleTime[vehicleName] || 0) + elapsed;
-      }
+      const skill = driver.drivingSkill || 1;
+      const baseCooldown = Math.max(10, BASE_JOB_COOLDOWN_SEC - skill);
+      vehicle.nextCustomerTime = Date.now() + baseCooldown * 1000;
+      delete vehicle.jobEndTime;
+      delete vehicle.jobDurationSeconds;
 
-      // === NOW SET THE NEW START TIME ===
-      driver[startTimeKey] = Date.now();
-      driver.vehicleTime[vehicleName] = driver.vehicleTime[vehicleName] || 0;
+      p.hasActiveTaxiJobs = true;
+      p.nextTaxiJobEventTime = getEarliestJobEventTime(p.taxiFleet);
 
-      // Assign driver to vehicle
-      p.taxiFleet[vehicleIndex].assignedDriverId = driver.driverId || null;
-      p.taxiFleet[vehicleIndex].assignedDriverName = driver.name;
-      p.taxiFleet[vehicleIndex].status = 'Finding customer';
-      const stillHasJobs = p.taxiFleet.some(v => v.assignedDriverId || v.assignedDriverName);
-      p.hasActiveTaxiJobs = stillHasJobs;
-
-      // Write the whole thing back in one atomic transaction
       transaction.set(docRef, p);
     });
 
-    // Success path
+    // After successful commit
     const freshDoc = await docRef.get();
     const freshData = freshDoc.data();
 
-    socket.emit('update-stats', freshData);
-    socket.emit('fleet-result', { 
-      success: true, 
-      message: `${data.driverName || 'Driver'} assigned successfully!` 
-    });
+    updatePlayerInJobScheduler(email, freshData.nextTaxiJobEventTime);
 
+    socket.emit('update-stats', freshData);
+    socket.emit('fleet-result', {
+      success: true,
+      message: `${data.driverName || 'Driver'} assigned successfully!`
+    });
   } catch (err) {
     console.error('[ASSIGN ERROR]', err);
     socket.emit('fleet-result', { success: false, message: err.message || 'Failed to assign driver' });
   }
 }
 
-// ==================== UNASSIGN DRIVER FROM VEHICLE (FINALIZE TIME + CLEAN JOB TIMERS) ====================
 async function handleUnassignDriverFromVehicle(db, socket, data) {
   const email = socket.data.email;
-  if (!email || !data.driverId && !data.driverName) return;
+  if (!email || (!data.driverId && !data.driverName)) return;
 
   const docRef = db.collection('players').doc(email);
   const doc = await docRef.get();
@@ -541,42 +800,24 @@ async function handleUnassignDriverFromVehicle(db, socket, data) {
 
   let p = doc.data();
   if (!p.taxiFleet) return;
+  if (!p.hiredDrivers) p.hiredDrivers = [];
 
   let updated = false;
 
   for (let i = 0; i < p.taxiFleet.length; i++) {
     const vehicle = p.taxiFleet[i];
 
-    // Prefer driverId
     const matches = (data.driverId && vehicle.assignedDriverId === data.driverId) ||
                     (data.driverName && vehicle.assignedDriverName === data.driverName);
 
     if (matches) {
-      const vehicleName = vehicle.name;
-      const driver = p.hiredDrivers.find(d => 
-        (data.driverId && d.driverId === data.driverId) || 
-        (data.driverName && d.name === data.driverName)
-      );
-
-      if (driver) {
-        const startTimeKey = `startTime_${vehicleName}`;
-        const startTime = driver[startTimeKey];
-        if (startTime) {
-          const elapsed = Date.now() - startTime;
-          if (!driver.vehicleTime) driver.vehicleTime = {};
-          driver.vehicleTime[vehicleName] = (driver.vehicleTime[vehicleName] || 0) + elapsed;
-          delete driver[startTimeKey];
-        }
-      }
-
+      // Clear assignment and any active job. No XP is awarded for incomplete jobs.
       delete vehicle.assignedDriverId;
       delete vehicle.assignedDriverName;
       delete vehicle.status;
       delete vehicle.jobEndTime;
       delete vehicle.nextCustomerTime;
       delete vehicle.jobDurationSeconds;
-      const stillHasJobs = p.taxiFleet.some(v => v.assignedDriverId || v.assignedDriverName);
-      p.hasActiveTaxiJobs = stillHasJobs;   // ← ADD THIS
 
       updated = true;
       break;
@@ -584,11 +825,17 @@ async function handleUnassignDriverFromVehicle(db, socket, data) {
   }
 
   if (updated) {
+    p.hasActiveTaxiJobs = p.taxiFleet.some(v => v.assignedDriverId || v.assignedDriverName);
+    p.nextTaxiJobEventTime = getEarliestJobEventTime(p.taxiFleet);
+
     await docRef.set(p);
+
+    updatePlayerInJobScheduler(email, p.nextTaxiJobEventTime);
+
     socket.emit('update-stats', p);
-    socket.emit('fleet-result', { 
-      success: true, 
-      message: `Driver unassigned from vehicle.` 
+    socket.emit('fleet-result', {
+      success: true,
+      message: `Driver unassigned from vehicle.`
     });
   }
 }
@@ -601,7 +848,6 @@ async function handleFireDrivers(db, socket, payload) {
   if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
     driversToFire = payload.drivers || payload;
   }
-
   if (!Array.isArray(driversToFire) || driversToFire.length === 0) return;
 
   const docRef = db.collection('players').doc(email);
@@ -614,12 +860,8 @@ async function handleFireDrivers(db, socket, payload) {
 
   const driverIdsToFire = new Set(driversToFire.map(d => d.driverId));
 
-  // Remove from hiredDrivers
-  p.hiredDrivers = p.hiredDrivers.filter(d => !driverIdsToFire.has(d.driverId));
-
-  // Clean up vehicles
-  for (let i = 0; i < p.taxiFleet.length; i++) {
-    const vehicle = p.taxiFleet[i];
+  // Clear any vehicles these drivers were assigned to (no XP for incomplete jobs)
+  for (const vehicle of p.taxiFleet) {
     if (vehicle.assignedDriverId && driverIdsToFire.has(vehicle.assignedDriverId)) {
       delete vehicle.assignedDriverId;
       delete vehicle.assignedDriverName;
@@ -627,12 +869,19 @@ async function handleFireDrivers(db, socket, payload) {
       delete vehicle.jobEndTime;
       delete vehicle.nextCustomerTime;
       delete vehicle.jobDurationSeconds;
-      const stillHasJobs = p.taxiFleet.some(v => v.assignedDriverId || v.assignedDriverName);
-      p.hasActiveTaxiJobs = stillHasJobs;
     }
   }
 
+  p.hiredDrivers = p.hiredDrivers.filter(d => !driverIdsToFire.has(d.driverId));
+
+  p.hasActiveTaxiJobs = p.taxiFleet.some(v => v.assignedDriverId || v.assignedDriverName);
+  p.nextTaxiSalaryTime = getEarliestSalaryTime(p.hiredDrivers);
+  p.nextTaxiJobEventTime = getEarliestJobEventTime(p.taxiFleet);
+
   await docRef.set(p);
+
+  updatePlayerInSalaryScheduler(email, p.nextTaxiSalaryTime);
+  updatePlayerInJobScheduler(email, p.nextTaxiJobEventTime);
 
   socket.emit('update-stats', p);
   socket.emit('fleet-result', {
@@ -649,7 +898,6 @@ async function handleHireDrivers(db, socket, payload) {
   if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
     driversToHire = payload.drivers || payload;
   }
-
   if (!Array.isArray(driversToHire) || driversToHire.length === 0) return;
 
   const docRef = db.collection('players').doc(email);
@@ -663,20 +911,23 @@ async function handleHireDrivers(db, socket, payload) {
   const now = Date.now();
   const cleanDrivers = driversToHire.map(d => ({
     ...d,
-    driverId: `driver_${Date.now()}_${Math.random().toString(36).slice(2)}`,  // ← UNIQUE ID
+    driverId: `driver_${Date.now()}_${Math.random().toString(36).slice(2)}`,
     hireTime: now,
-    nextSalaryPaymentTime: now + 3600 * 1000   // 1 hour as you set earlier
+    nextSalaryPaymentTime: now + SALARY_INTERVAL_MS
   }));
 
   p.hiredDrivers = [...p.hiredDrivers, ...cleanDrivers];
   p.scoutedDrivers = [];
+  p.nextTaxiSalaryTime = getEarliestSalaryTime(p.hiredDrivers);
 
   await docRef.set(p);
 
+  updatePlayerInSalaryScheduler(email, p.nextTaxiSalaryTime);
+
   socket.emit('update-stats', p);
-  socket.emit('fleet-result', { 
-    success: true, 
-    message: `Hired ${cleanDrivers.length} driver${cleanDrivers.length > 1 ? 's' : ''}!` 
+  socket.emit('fleet-result', {
+    success: true,
+    message: `Hired ${cleanDrivers.length} driver${cleanDrivers.length > 1 ? 's' : ''}!`
   });
 }
 
@@ -692,9 +943,9 @@ function registerTaxiHandlers(socket, { db }) {
 }
 
 module.exports = {
-  startDriverSalaryChecker,
-  startDriverProgressChecker,
-  startTaxiJobChecker,
+  startTaxiScheduler,
+  rebuildTaxiScheduler,
+  processOverdueTaxiForPlayer,
   handleAssignToFleet,
   handleRemoveFromFleet,
   handleScoutDrivers,
