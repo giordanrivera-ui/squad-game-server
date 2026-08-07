@@ -5,7 +5,7 @@ const { generateRandomDriver } = require('./drivers.js');
 // ==================== CONSTANTS ====================
 const SALARY_INTERVAL_MS = 3600 * 1000;          // 1 hour
 const PROCESS_CONCURRENCY = 15;
-const BASE_JOB_COOLDOWN_SEC = 53;                // Math.max(10, 53 - skill)
+const BASE_JOB_COOLDOWN_SEC = 180;
 
 // ==================== IN-MEMORY SCHEDULER STATE ====================
 const salaryPending = new Map();   // email → nextTaxiSalaryTime
@@ -294,7 +294,7 @@ async function processPlayerJobs(email, now) {
         if (!driver) continue;
 
         const skill = driver.drivingSkill || 1;
-        const baseCooldown = Math.max(10, BASE_JOB_COOLDOWN_SEC - skill);
+        const baseCooldown = Math.max(30, BASE_JOB_COOLDOWN_SEC - skill);
 
         if (vehicle.status === 'Finding customer' || !vehicle.status) {
           if (!vehicle.nextCustomerTime) {
@@ -303,8 +303,8 @@ async function processPlayerJobs(email, now) {
           }
           if (now >= vehicle.nextCustomerTime) {
             vehicle.status = 'Job ongoing';
-            // Job length is always a multiple of 10 seconds (120, 130, ..., 300)
-            const jobSeconds = 120 + Math.floor(Math.random() * 19) * 10;
+            // Job length is always a multiple of 10 seconds (300, 310, ..., 630)
+            const jobSeconds = 300 + Math.floor(Math.random() * 34) * 10;
             vehicle.jobEndTime = now + jobSeconds * 1000;
             vehicle.jobDurationSeconds = jobSeconds;
             delete vehicle.nextCustomerTime;
@@ -312,7 +312,7 @@ async function processPlayerJobs(email, now) {
           }
         } else if (vehicle.status === 'Job ongoing' && vehicle.jobEndTime) {
           if (now >= vehicle.jobEndTime) {
-            const seconds = vehicle.jobDurationSeconds || 180;
+            const seconds = vehicle.jobDurationSeconds || 420;
             const money = Math.round((seconds / 3) * ((skill / 100) + 1));
 
             payouts.push({
@@ -762,7 +762,7 @@ async function handleAssignDriverToVehicle(db, socket, data) {
       vehicle.status = 'Finding customer';
 
       const skill = driver.drivingSkill || 1;
-      const baseCooldown = Math.max(10, BASE_JOB_COOLDOWN_SEC - skill);
+      const baseCooldown = Math.max(30, BASE_JOB_COOLDOWN_SEC - skill);
       vehicle.nextCustomerTime = Date.now() + baseCooldown * 1000;
       delete vehicle.jobEndTime;
       delete vehicle.jobDurationSeconds;

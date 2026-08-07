@@ -30,7 +30,7 @@ class SocketService {
   final ValueNotifier<Map<String, dynamic>?> crimeAlertNotifier = ValueNotifier(null);
 
   // Peter the Beggar sighting notifier (bottom-right overlay)
-final ValueNotifier<Map<String, dynamic>?> peterSightingNotifier = ValueNotifier(null);
+  final ValueNotifier<Map<String, dynamic>?> peterSightingNotifier = ValueNotifier(null);
 
   // Notifier for income claimed (for optional snackbar/UI feedback)
   final ValueNotifier<int?> incomeClaimedNotifier = ValueNotifier(null);
@@ -47,7 +47,7 @@ final ValueNotifier<Map<String, dynamic>?> peterSightingNotifier = ValueNotifier
 
   final ValueNotifier<String?> courseResultNotifier = ValueNotifier(null);
 
-    final ValueNotifier<List<Map<String, dynamic>>> _bondMarketNotifier = ValueNotifier([]);
+  final ValueNotifier<List<Map<String, dynamic>>> _bondMarketNotifier = ValueNotifier([]);
   List<Map<String, dynamic>> get bondMarket => _bondMarketNotifier.value;
 
   // Public getter so other files can listen to it
@@ -73,327 +73,352 @@ final ValueNotifier<Map<String, dynamic>?> peterSightingNotifier = ValueNotifier
   void connect(String email, String displayName) {
     if (socket != null && socket!.connected) return;
 
-      _currentEmail = email;
+    _currentEmail = email;
 
-      socket = IO.io(
-        GameConstants.serverUrl,
-        IO.OptionBuilder()
-          .setTransports(['websocket'])
-          .setReconnectionAttempts(5)  // NEW: Try 5 times before giving up
-          .setReconnectionDelay(1000)  // NEW: Start with 1 sec delay between tries
-          .setReconnectionDelayMax(5000)  // NEW: Max 5 sec delay
-          .setTimeout(20000)  // NEW: Ping timeout 20 sec (adjust if needed)
-          .build(),
-      );
+    socket = IO.io(
+      GameConstants.serverUrl,
+      IO.OptionBuilder()
+        .setTransports(['websocket'])
+        .setReconnectionAttempts(5)
+        .setReconnectionDelay(1000)
+        .setReconnectionDelayMax(5000)
+        .setTimeout(20000)
+        .build(),
+    );
 
-      socket?.onConnect((_) {
-        isConnected.value = true;
-        print('✅ Connected to server!');
-        socket?.emit(SocketEvents.register, {
-          'email': email,
-          'displayName': displayName,
-        });
+    socket?.onConnect((_) {
+      isConnected.value = true;
+      print('✅ Connected to server!');
+      socket?.emit(SocketEvents.register, {
+        'email': email,
+        'displayName': displayName,
       });
+    });
 
-      // ==================== TIME SYNC (for accurate remaining timers) ====================
-      socket?.on('time', (data) {
-        if (data is Map<String, dynamic>) {
-          if (data['serverTime'] is num) {
-            final serverTime = (data['serverTime'] as num).toInt();
-            final localNow = DateTime.now().millisecondsSinceEpoch;
-            serverTimeOffset = serverTime - localNow;
-            
-            // Optional: print for debugging
-            // print('[TIME SYNC] Offset updated: $serverTimeOffset ms');
-          }
-        }
-        // If server still sends a plain string sometimes, we ignore it here
-      });
-
-      socket?.on(SocketEvents.init, (data) {
-        if (data is Map) {
-          normalLocations = List<String>.from(data['locations'] ?? []);
-          travelCosts = Map<String, int>.from(data['travelCosts'] ?? {});
-          hospitalCounts = Map<String, int>.from(data['hospitalCounts'] ?? {});
-          hospitalOwnershipNotifier.value = Map<String, dynamic>.from(data['hospitalOwnership'] ?? {});
-          properties = List<Map<String, dynamic>>.from(data['properties'] ?? []);
-          statsNotifier.value = Map.from(data['player'] ?? {});
-          deathNotifier.value = (data['player']?['dead'] == true);
-          // NEW: Force death screen on every login/reconnect
-          final bool isDeadNow = (data['player']?['dead'] == true) || (data['player']?['health'] ?? 100) <= 0;
-          if (isDeadNow) {
-            deathNotifier.value = true;
-          }
-          statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
-          statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
-          statsNotifier.value['overallPower'] = statsNotifier.value['overallPower'] ?? 0;
-          statsNotifier.value['weapon'] = statsNotifier.value['weapon'] ?? null;
-
-          loadMessages();
-          loadTransactions();  // ← Loads saved history on every login
-          if ((statsNotifier.value['health'] ?? 100) <= 0) deathNotifier.value = true;
-
-          print('Got locations from server: $normalLocations');
-        }
-      });
-      
-      // NEW: Handle update-stats (update the notifier)
-      socket?.on(SocketEvents.updateStats, (data) {
-        if (data is Map<String, dynamic>) {
-          final cleaned = <String, dynamic>{...data};
-
-          const numericFields = [
-            'balance', 'health', 'bullets', 'experience', 'overallPower',
-            'kills', 'intelligence', 'skill', 'marksmanship', 'stealth', 'defense',
-            'lastLowLevelOp', 'lastMidLevelOp', 'lastHighLevelOp',
-            'prisonEndTime', 'sellBanEndTime', 'bonePenaltyEndTimeLow',
-            'bonePenaltyEndTimeMid', 'bonePenaltyEndTimeHigh'
-          ];
-
-          for (var field in numericFields) {
-            if (cleaned.containsKey(field) && cleaned[field] is num) {
-              cleaned[field] = (cleaned[field] as num).toInt();
-            }
-          }
-
-          // Capture old rank BEFORE we update stats
-          final oldRank = statsNotifier.value['rank'] ?? 'Beggar';
-
-          // Update notifier with clean integers + new rank from server
-          final currentStats = {...statsNotifier.value, ...cleaned};
-
-          // NEW: Server now sends the rank automatically
-          final newRank = currentStats['rank'] ?? oldRank;
-
-          // Detect rank up (much simpler and 100% accurate now)
-          if (newRank != oldRank) {
-            rankUpNotifier.value = {
-              'oldRank': oldRank,
-              'newRank': newRank,
-            };
-          }
-
-          statsNotifier.value = currentStats;
-
-          // NEW: Force death screen on every update
-          final bool isDeadNow = (statsNotifier.value['dead'] == true) || (statsNotifier.value['health'] ?? 100) <= 0;
-          if (isDeadNow) {
-            deathNotifier.value = true;
-            statsNotifier.value = {...statsNotifier.value, 'rank': 'Beggar'};
-          }
-
-          // Set defaults
-          statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
-          statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
-          statsNotifier.value['overallPower'] = statsNotifier.value['overallPower'] ?? 0;
-          statsNotifier.value['weapon'] = statsNotifier.value['weapon'] ?? null;
-          statsNotifier.value['kills'] = statsNotifier.value['kills'] ?? 0;
-
-          // Check death
-          if ((statsNotifier.value['health'] ?? 100) <= 0) {
-            deathNotifier.value = true;
-          }
-        }
-      });
-
-      // Private message received
-      socket?.on(SocketEvents.privateMessage, (data) {
-        if (data is Map<String, dynamic>) {
-          final normalized = Map<String, dynamic>.from(data);
-          if (!normalized.containsKey('isFromMe')) normalized['isFromMe'] = false;
-          if (!normalized.containsKey('id')) {
-            normalized['id'] = DateTime.now().millisecondsSinceEpoch.toString();
-          }
-
-          // NEW: Check if already have this message (no duplicates)
-          if (inboxNotifier.value.any((m) => m['data']?['id'] == normalized['id'])) return;
-
-          final newItem = <String, dynamic>{
-            'type': 'private',
-            'data': normalized,
-            'timestamp': DateTime.now().toIso8601String(),
-            'isRead': false,
-          };
-
-          inboxNotifier.value = [newItem, ...inboxNotifier.value];
-          _saveMessagesToFirestore();
-          _updateUnreadStatus();
-        }
-      });
-
-      // Announcement from mods
-      socket?.on(SocketEvents.announcement, (data) {
-        if (data is Map && data['text'] is String && data['text'].isNotEmpty && data['id'] is String) {
-          // NEW: Check if already have this announcement
-          if (inboxNotifier.value.any((m) => m['id'] == data['id'])) return;
-
-          final newItem = <String, dynamic>{
-            'type': 'announcement',
-            'text': data['text'],
-            'id': data['id'],
-            'timestamp': DateTime.now().toIso8601String(),
-            'isRead': false,
-          };
-
-          inboxNotifier.value = [newItem, ...inboxNotifier.value];
-          _saveMessagesToFirestore();
-          _updateUnreadStatus();
-        }
-      });
-
-      // Bond market listener (now includes cooldown)
-      socket?.on('bond-market-update', (data) {
-        if (data is Map) {
-          if (data['bonds'] is List) {
-            _bondMarketNotifier.value = List<Map<String, dynamic>>.from(data['bonds']);
-          }
-          if (data['cooldownEndTime'] is num) {
-            bondMarketCooldownEndNotifier.value = (data['cooldownEndTime'] as num).toInt();
-          }
-        }
-      });
-
-      socket?.on('hospital-ownership-update', (data) {
-        if (data is Map<String, dynamic>) {
-          hospitalOwnershipNotifier.value = Map<String, dynamic>.from(data);
-          print('✅ Hospital ownership updated live (${data.length} hospitals)');
-        }
-      });
-
-      socket?.on('research-result', (data) {
-        if (data is Map<String, dynamic>) {
-          // We will handle showing the snackbar inside HospitalManagerScreen
-          // But we can still print it for debugging
-          print('[RESEARCH RESULT] ${data['success']} - ${data['message']}');
-        }
-      });
-
-      socket?.on('courses-list', (data) {
-        if (data is List) {
-          coursesNotifier.value = List<Map<String, dynamic>>.from(data);
-        }
-      });
-
-      socket?.on('vehicles-list', (data) {
-        if (data is List) {
-          vehicleListNotifier.value = List<Map<String, dynamic>>.from(data);
-        }
-      });
-
-      socket?.on('weapons-list', (data) {
-        if (data is List) {
-          weaponListNotifier.value = List<Map<String, dynamic>>.from(data);
-        }
-      });
-
-      // Prison list updates with server time sync (fixes clock drift)
-      socket?.on('prison-list-update', (payload) {
-        if (payload is Map<String, dynamic>) {
-          final list = payload['list'] as List<dynamic>? ?? [];
-          final serverTime = payload['serverTime'] as int? ?? DateTime.now().millisecondsSinceEpoch;
-
+    // ==================== TIME SYNC ====================
+    socket?.on('time', (data) {
+      if (data is Map<String, dynamic>) {
+        if (data['serverTime'] is num) {
+          final serverTime = (data['serverTime'] as num).toInt();
           final localNow = DateTime.now().millisecondsSinceEpoch;
           serverTimeOffset = serverTime - localNow;
-
-          imprisonedPlayersNotifier.value = List<Map<String, dynamic>>.from(
-            list.map((e) => Map<String, dynamic>.from(e as Map))
-          );
         }
-      });
+      }
+    });
 
-      socket?.on('crime-alert', (data) {
-        if (data is Map<String, dynamic>) {
-          crimeAlertNotifier.value = {
-            'message': data['message'] ?? '',
-            'perpetrator': data['perpetrator'] ?? '',
-          };
+    socket?.on(SocketEvents.init, (data) {
+      if (data is Map) {
+        normalLocations = List<String>.from(data['locations'] ?? []);
+        travelCosts = Map<String, int>.from(data['travelCosts'] ?? {});
+        hospitalCounts = Map<String, int>.from(data['hospitalCounts'] ?? {});
+        hospitalOwnershipNotifier.value = Map<String, dynamic>.from(data['hospitalOwnership'] ?? {});
+        properties = List<Map<String, dynamic>>.from(data['properties'] ?? []);
+        statsNotifier.value = Map.from(data['player'] ?? {});
+        deathNotifier.value = (data['player']?['dead'] == true);
+        final bool isDeadNow = (data['player']?['dead'] == true) || (data['player']?['health'] ?? 100) <= 0;
+        if (isDeadNow) {
+          deathNotifier.value = true;
         }
-      });
+        statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
+        statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
+        statsNotifier.value['overallPower'] = statsNotifier.value['overallPower'] ?? 0;
+        statsNotifier.value['weapon'] = statsNotifier.value['weapon'] ?? null;
 
-      // Peter the Beggar sighting (sent by server every 20s to up to 5 random online players)
-      socket?.on('peter-sighting', (data) {
-        if (data is Map<String, dynamic>) {
-          peterSightingNotifier.value = {
-            'message': data['message'] ?? 'You see Peter the Beggar walking by...',
-            'hunger': data['hunger'] ?? 100,
-          };
-        }
-      });
+        loadMessages();
+        loadTransactions();
+        if ((statsNotifier.value['health'] ?? 100) <= 0) deathNotifier.value = true;
 
-      // Rescue celebration animation trigger
-      socket?.on('player-rescued', (data) {
-        if (data is Map<String, dynamic>) {
-          rescueNotifier.value = {
-            'rescuer': data['rescuer']?.toString() ?? 'Someone',
-            'message': data['message']?.toString() ?? 'You have been rescued!'
-          };
-        }
-      });
+        print('Got locations from server: $normalLocations');
 
-      socket?.on('special-op-party-update', (data) {
-        if (data is Map) {
-          final partyData = data['party'];
+        // ========== SAFETY NET FOR TAXI STATE ==========
+        Future.delayed(const Duration(milliseconds: 800), () {
+          if (statsNotifier.value['taxiFleet'] == null &&
+              statsNotifier.value['hiredDrivers'] == null) {
+            requestTaxiState();
+          }
+        });
+      }
+    });
+    
+    // ==================== UPDATE-STATS (protected) ====================
+    socket?.on(SocketEvents.updateStats, (data) {
+      if (data is Map<String, dynamic>) {
+        final cleaned = <String, dynamic>{...data};
 
-          if (partyData != null) {
-            // Force a completely new object to guarantee rebuild
-            final freshParty = Map<String, dynamic>.from(partyData);   // deep enough for our needs
-            specialOpPartyNotifier.value = freshParty;
+        const numericFields = [
+          'balance', 'health', 'bullets', 'experience', 'overallPower',
+          'kills', 'intelligence', 'skill', 'marksmanship', 'stealth', 'defense',
+          'lastLowLevelOp', 'lastMidLevelOp', 'lastHighLevelOp',
+          'prisonEndTime', 'sellBanEndTime', 'bonePenaltyEndTimeLow',
+          'bonePenaltyEndTimeMid', 'bonePenaltyEndTimeHigh'
+        ];
 
-            // Also sync to statsNotifier
-            final currentStats = Map<String, dynamic>.from(statsNotifier.value);
-            currentStats['activeSpecialOperationParty'] = freshParty;
-            statsNotifier.value = currentStats;
-          } else {
-            specialOpPartyNotifier.value = null;
-            final currentStats = Map<String, dynamic>.from(statsNotifier.value);
-            currentStats['activeSpecialOperationParty'] = null;
-            statsNotifier.value = currentStats;
+        for (var field in numericFields) {
+          if (cleaned.containsKey(field) && cleaned[field] is num) {
+            cleaned[field] = (cleaned[field] as num).toInt();
           }
         }
-      });
 
-      socket?.on('course-result', (data) {
-        if (data is Map) {
-          courseResultNotifier.value = data['message'] ?? 'Course action complete.';
+        final oldRank = statsNotifier.value['rank'] ?? 'Beggar';
+        final currentStats = {...statsNotifier.value, ...cleaned};
+
+        // CRITICAL: player document no longer carries taxi state.
+        // Never let update-stats wipe the live taxi data.
+        final previous = statsNotifier.value;
+        if (cleaned['taxiFleet'] == null && previous['taxiFleet'] != null) {
+          currentStats['taxiFleet'] = previous['taxiFleet'];
         }
-      });
+        if (cleaned['hiredDrivers'] == null && previous['hiredDrivers'] != null) {
+          currentStats['hiredDrivers'] = previous['hiredDrivers'];
+        }
+        if (cleaned['scoutedDrivers'] == null && previous['scoutedDrivers'] != null) {
+          currentStats['scoutedDrivers'] = previous['scoutedDrivers'];
+        }
+        if (cleaned['nextJobEventTime'] == null && previous['nextJobEventTime'] != null) {
+          currentStats['nextJobEventTime'] = previous['nextJobEventTime'];
+        }
 
-      socket?.on('special-op-join-result', (data) {
-        if (data is Map && data['success'] == true && data['party'] != null) {
-          final partyData = Map<String, dynamic>.from(data['party']);
+        final newRank = currentStats['rank'] ?? oldRank;
 
-          // Update the main notifier (this triggers the ValueListenableBuilder in operations_screen.dart)
-          specialOpPartyNotifier.value = partyData;
+        if (newRank != oldRank) {
+          rankUpNotifier.value = {
+            'oldRank': oldRank,
+            'newRank': newRank,
+          };
+        }
 
-          // Keep statsNotifier in sync (backward compatibility + safety)
+        statsNotifier.value = currentStats;
+
+        final bool isDeadNow = (statsNotifier.value['dead'] == true) || (statsNotifier.value['health'] ?? 100) <= 0;
+        if (isDeadNow) {
+          deathNotifier.value = true;
+          statsNotifier.value = {...statsNotifier.value, 'rank': 'Beggar'};
+        }
+
+        statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
+        statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
+        statsNotifier.value['overallPower'] = statsNotifier.value['overallPower'] ?? 0;
+        statsNotifier.value['weapon'] = statsNotifier.value['weapon'] ?? null;
+        statsNotifier.value['kills'] = statsNotifier.value['kills'] ?? 0;
+
+        if ((statsNotifier.value['health'] ?? 100) <= 0) {
+          deathNotifier.value = true;
+        }
+      }
+    });
+
+    // ==================== TAXI-UPDATE (new data model) ====================
+    socket?.on('taxi-update', (data) {
+      if (data is! Map) return;
+
+      final current = Map<String, dynamic>.from(statsNotifier.value);
+
+      // Backend sends "fleet", UI still expects "taxiFleet"
+      if (data['fleet'] != null) {
+        current['taxiFleet'] = List<dynamic>.from(data['fleet'] as List);
+      }
+      if (data['hiredDrivers'] != null) {
+        current['hiredDrivers'] = List<dynamic>.from(data['hiredDrivers'] as List);
+      }
+      if (data['scoutedDrivers'] != null) {
+        current['scoutedDrivers'] = List<dynamic>.from(data['scoutedDrivers'] as List);
+      }
+      if (data.containsKey('nextJobEventTime')) {
+        current['nextJobEventTime'] = data['nextJobEventTime'];
+      }
+      if (data['effectiveBalance'] != null) {
+        current['balance'] = (data['effectiveBalance'] as num).toInt();
+      }
+
+      statsNotifier.value = current;
+    });
+
+    // Private message received
+    socket?.on(SocketEvents.privateMessage, (data) {
+      if (data is Map<String, dynamic>) {
+        final normalized = Map<String, dynamic>.from(data);
+        if (!normalized.containsKey('isFromMe')) normalized['isFromMe'] = false;
+        if (!normalized.containsKey('id')) {
+          normalized['id'] = DateTime.now().millisecondsSinceEpoch.toString();
+        }
+
+        if (inboxNotifier.value.any((m) => m['data']?['id'] == normalized['id'])) return;
+
+        final newItem = <String, dynamic>{
+          'type': 'private',
+          'data': normalized,
+          'timestamp': DateTime.now().toIso8601String(),
+          'isRead': false,
+        };
+
+        inboxNotifier.value = [newItem, ...inboxNotifier.value];
+        _saveMessagesToFirestore();
+        _updateUnreadStatus();
+      }
+    });
+
+    // Announcement from mods
+    socket?.on(SocketEvents.announcement, (data) {
+      if (data is Map && data['text'] is String && data['text'].isNotEmpty && data['id'] is String) {
+        if (inboxNotifier.value.any((m) => m['id'] == data['id'])) return;
+
+        final newItem = <String, dynamic>{
+          'type': 'announcement',
+          'text': data['text'],
+          'id': data['id'],
+          'timestamp': DateTime.now().toIso8601String(),
+          'isRead': false,
+        };
+
+        inboxNotifier.value = [newItem, ...inboxNotifier.value];
+        _saveMessagesToFirestore();
+        _updateUnreadStatus();
+      }
+    });
+
+    // Bond market listener
+    socket?.on('bond-market-update', (data) {
+      if (data is Map) {
+        if (data['bonds'] is List) {
+          _bondMarketNotifier.value = List<Map<String, dynamic>>.from(data['bonds']);
+        }
+        if (data['cooldownEndTime'] is num) {
+          bondMarketCooldownEndNotifier.value = (data['cooldownEndTime'] as num).toInt();
+        }
+      }
+    });
+
+    socket?.on('hospital-ownership-update', (data) {
+      if (data is Map<String, dynamic>) {
+        hospitalOwnershipNotifier.value = Map<String, dynamic>.from(data);
+        print('✅ Hospital ownership updated live (${data.length} hospitals)');
+      }
+    });
+
+    socket?.on('research-result', (data) {
+      if (data is Map<String, dynamic>) {
+        print('[RESEARCH RESULT] ${data['success']} - ${data['message']}');
+      }
+    });
+
+    socket?.on('courses-list', (data) {
+      if (data is List) {
+        coursesNotifier.value = List<Map<String, dynamic>>.from(data);
+      }
+    });
+
+    socket?.on('vehicles-list', (data) {
+      if (data is List) {
+        vehicleListNotifier.value = List<Map<String, dynamic>>.from(data);
+      }
+    });
+
+    socket?.on('weapons-list', (data) {
+      if (data is List) {
+        weaponListNotifier.value = List<Map<String, dynamic>>.from(data);
+      }
+    });
+
+    // Prison list updates
+    socket?.on('prison-list-update', (payload) {
+      if (payload is Map<String, dynamic>) {
+        final list = payload['list'] as List<dynamic>? ?? [];
+        final serverTime = payload['serverTime'] as int? ?? DateTime.now().millisecondsSinceEpoch;
+
+        final localNow = DateTime.now().millisecondsSinceEpoch;
+        serverTimeOffset = serverTime - localNow;
+
+        imprisonedPlayersNotifier.value = List<Map<String, dynamic>>.from(
+          list.map((e) => Map<String, dynamic>.from(e as Map))
+        );
+      }
+    });
+
+    socket?.on('crime-alert', (data) {
+      if (data is Map<String, dynamic>) {
+        crimeAlertNotifier.value = {
+          'message': data['message'] ?? '',
+          'perpetrator': data['perpetrator'] ?? '',
+        };
+      }
+    });
+
+    socket?.on('peter-sighting', (data) {
+      if (data is Map<String, dynamic>) {
+        peterSightingNotifier.value = {
+          'message': data['message'] ?? 'You see Peter the Beggar walking by...',
+          'hunger': data['hunger'] ?? 100,
+        };
+      }
+    });
+
+    socket?.on('player-rescued', (data) {
+      if (data is Map<String, dynamic>) {
+        rescueNotifier.value = {
+          'rescuer': data['rescuer']?.toString() ?? 'Someone',
+          'message': data['message']?.toString() ?? 'You have been rescued!'
+        };
+      }
+    });
+
+    socket?.on('special-op-party-update', (data) {
+      if (data is Map) {
+        final partyData = data['party'];
+
+        if (partyData != null) {
+          final freshParty = Map<String, dynamic>.from(partyData);
+          specialOpPartyNotifier.value = freshParty;
+
           final currentStats = Map<String, dynamic>.from(statsNotifier.value);
-          currentStats['activeSpecialOperationParty'] = partyData;
-          currentStats['activeSpecialOperation'] = partyData['operation'] ?? '';
+          currentStats['activeSpecialOperationParty'] = freshParty;
           statsNotifier.value = currentStats;
-
-          print('✅ Special op join confirmed — party UI updated live');
+        } else {
+          specialOpPartyNotifier.value = null;
+          final currentStats = Map<String, dynamic>.from(statsNotifier.value);
+          currentStats['activeSpecialOperationParty'] = null;
+          statsNotifier.value = currentStats;
         }
-      });
+      }
+    });
 
-      socket?.on('income-claimed', (data) {
-        if (data is Map && data['amount'] is int) {
-          incomeClaimedNotifier.value = data['amount'];  // Trigger snackbar in main.dart
-        }
-      });
+    socket?.on('course-result', (data) {
+      if (data is Map) {
+        courseResultNotifier.value = data['message'] ?? 'Course action complete.';
+      }
+    });
 
-      socket?.on('player-died', (_) {
-        deathNotifier.value = true;  // Trigger death UI
-      });
+    socket?.on('special-op-join-result', (data) {
+      if (data is Map && data['success'] == true && data['party'] != null) {
+        final partyData = Map<String, dynamic>.from(data['party']);
 
-      // NEW: Hitlist updates (screen will refresh automatically via StreamBuilder)
-      socket?.on('hitlist-update', (data) {});
+        specialOpPartyNotifier.value = partyData;
 
-      // NEW: Hit claimed notification
-      socket?.on('hit-claimed', (data) {
-        if (data is Map<String, dynamic>) {
-          hitClaimedNotifier.value = {
-            'target': data['target'] ?? '',
-            'reward': data['reward'] ?? 0
+        final currentStats = Map<String, dynamic>.from(statsNotifier.value);
+        currentStats['activeSpecialOperationParty'] = partyData;
+        currentStats['activeSpecialOperation'] = partyData['operation'] ?? '';
+        statsNotifier.value = currentStats;
+
+        print('✅ Special op join confirmed — party UI updated live');
+      }
+    });
+
+    socket?.on('income-claimed', (data) {
+      if (data is Map && data['amount'] is int) {
+        incomeClaimedNotifier.value = data['amount'];
+      }
+    });
+
+    socket?.on('player-died', (_) {
+      deathNotifier.value = true;
+    });
+
+    socket?.on('hitlist-update', (data) {});
+
+    socket?.on('hit-claimed', (data) {
+      if (data is Map<String, dynamic>) {
+        hitClaimedNotifier.value = {
+          'target': data['target'] ?? '',
+          'reward': data['reward'] ?? 0
           };
         }
       });
@@ -725,23 +750,32 @@ void stopGlobalCourseCompletionWatcher() {
     }
   }
 
-  void assignDriverToVehicle(Map<String, dynamic> driver, Map<String, dynamic> vehicle) {
-    socket?.emit('assign-driver-to-vehicle', {
-      'driverName': driver['name'],
-      'driverId': driver['driverId'],
-      'vehicle': {
-        'name': vehicle['name'],        // keep for display/debug
-        'power': vehicle['power'],
-        'health': vehicle['health'] ?? 100,
-        'fleetId': vehicle['fleetId'],   // ← ADD THIS
-      },
-    });
-  }
+    void assignDriverToVehicle(
+      Map<String, dynamic> driver,
+      Map<String, dynamic> vehicle,
+      int contractHours,
+    ) {
+      socket?.emit('assign-driver-to-vehicle', {
+        'driverName': driver['name'],
+        'driverId': driver['driverId'],
+        'contractHours': contractHours,
+        'vehicle': {
+          'name': vehicle['name'],
+          'power': vehicle['power'],
+          'health': vehicle['health'] ?? 100,
+          'fleetId': vehicle['fleetId'],
+        },
+      });
+    }
 
   void unassignDriverFromVehicle(String driverName) {
     socket?.emit('unassign-driver-from-vehicle', {
       'driverName': driverName,
     });
+  }
+
+  void requestTaxiState() {
+    socket?.emit('request-taxi-state');
   }
 
   void attemptRescue(String targetDisplayName) {

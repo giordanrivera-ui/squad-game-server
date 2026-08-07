@@ -21,7 +21,7 @@ const { handleExecuteOperation } = require('./operations.js');
 const { handleRequestBondMarket, handleRefreshBondMarket, handleBuyBond, startBondScheduler, rebuildBondScheduler, processOverdueForPlayer } = require('./bonds.js');
 const { weaponTemplates, handleRequestWeapons, handlePurchaseWeapons } = require('./weapons.js');
 const { vehicleTemplates, handleRequestVehicles, handlePurchaseVehicles } = require('./vehicles.js');
-const { startTaxiScheduler, processOverdueTaxiForPlayer, registerTaxiHandlers } = require('./taxi_tycoon.js');
+const { startTaxiScheduler, registerTaxiHandlers, taxiService, scheduler } = require('./taxi');
 const { 
   startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH, handleUpdateHospitalStaminaCost, handleUpdateHospitalConstitutionCost, handlePurchaseEnhancedStamina, 
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership} = require('./hospital.js');
@@ -432,9 +432,6 @@ io.on('connection', (socket) => {
       if (playerData.bonePenaltyEndTimeHigh === undefined) playerData.bonePenaltyEndTimeHigh = 0;
       if (playerData.dead === undefined) playerData.dead = false;
       if (playerData.unallocatedAttributePoints === undefined) playerData.unallocatedAttributePoints = 0;
-      if (playerData.taxiFleet === undefined) playerData.taxiFleet = [];
-      if (playerData.scoutedDrivers === undefined) playerData.scoutedDrivers = [];
-      if (playerData.hiredDrivers === undefined) playerData.hiredDrivers = [];
       if (playerData.activeSpecialOperation === undefined) playerData.activeSpecialOperation = null;
       if (playerData.activeSpecialOperationParty === undefined) playerData.activeSpecialOperationParty = null;
       if (playerData.usedAdForHealing === undefined) playerData.usedAdForHealing = false;
@@ -510,10 +507,6 @@ io.on('connection', (socket) => {
         usedAdForHealing: false,
         ownedUpgrades: {},
         unallocatedAttributePoints: 0,
-        taxiFleet: [],
-        scoutedDrivers: [],
-        hiredDrivers: [],
-        hasActiveTaxiJobs: false,
         activeSpecialOperation: null,
         activeSpecialOperationParty: null,
         pendingLootDecision: null,
@@ -573,13 +566,56 @@ io.on('connection', (socket) => {
     console.log(`[SERVER] ${socket.data.displayName} joined - online now: ${onlinePlayers.size}`);
 
     await processOverduePropertiesForPlayer(db, email, onlineSockets);
-    await processOverdueTaxiForPlayer(db, email, onlineSockets);
 
-    const freshSnap = await db.collection('players').doc(email).get();
-    const freshPlayer = freshSnap.exists ? freshSnap.data() : playerData;
+    // Taxi catch-up + inject live state into init payload
+    // emitLive = false → we put everything into the single init packet
+    let taxiResult = null;
+    try {
+      taxiResult = await taxiService.processOverdueForPlayer(
+        email,
+        onlineSockets,
+        socket.data.displayName,
+        false
+      );
+    } catch (err) {
+      console.error('[TAXI] Overdue catch-up failed on register:', err);
+    }
+
+    const playerForInit = { ...playerData };
+
+    if (taxiResult?.runtime) {
+      const rt = taxiResult.runtime;
+      playerForInit.taxiFleet = rt.fleet;
+      playerForInit.hiredDrivers = rt.hiredDrivers;
+      playerForInit.scoutedDrivers = rt.scoutedDrivers;
+      playerForInit.nextJobEventTime = rt.nextJobEventTime;
+
+      // Critical: use the balance that includes any offline taxi earnings
+      if (taxiResult.finalBalance != null) {
+        playerForInit.balance = taxiResult.finalBalance;
+      }
+    } else {
+      // Fallback: hot cache (rare error path)
+      const cached = scheduler.runtimes.get(email);
+      if (cached) {
+        playerForInit.taxiFleet = cached.fleet;
+        playerForInit.hiredDrivers = cached.hiredDrivers;
+        playerForInit.scoutedDrivers = cached.scoutedDrivers;
+        playerForInit.nextJobEventTime = cached.nextJobEventTime;
+      }
+    }
+
+    // Optional but recommended: still notify the player if drivers left while offline
+    if (taxiResult?.leftDrivers?.length > 0) {
+      const names = taxiResult.leftDrivers.map(d => d.name).join(', ');
+      socket.emit('fleet-result', {
+        success: true,
+        message: `${names} left your roster due to low job satisfaction.`,
+      });
+    }
 
     socket.emit('init', {
-      player: playerData,
+      player: playerForInit,
       locations: normalLocations,
       travelCosts: travelCosts,
       properties: properties,
@@ -1250,8 +1286,6 @@ socket.on('private-message', async (data) => {
   if (socket.data.displayName) {
     const name = socket.data.displayName;
 
-    // === STEP 1: Check if this is still the CURRENT connection ===
-    // We look up what socket the server currently thinks belongs to this player
     const currentSocket = onlineSockets.get(name);
 
     // Only continue with removal if this disconnecting socket
@@ -1283,6 +1317,12 @@ socket.on('private-message', async (data) => {
           pendingLootDecision: admin.firestore.FieldValue.delete()
         }).catch(() => {
           // We ignore any error
+        });
+      }
+
+      if (socket.data.email) {
+        taxiService.onPlayerDisconnect(socket.data.email).catch(err => {
+          console.error('[TAXI] Disconnect flush failed:', err);
         });
       }
 
@@ -1382,6 +1422,25 @@ setInterval(async () => {
     console.error('[HUMANS] Failed to save Peter to Firestore:', err);
   }
 }, 5 * 60 * 1000);
+
+async function gracefulShutdown(signal) {
+  console.log(`[SERVER] ${signal} received – flushing all taxi runtimes…`);
+  try {
+    const emails = [...scheduler.runtimes.keys()];
+
+    await Promise.allSettled(
+      emails.map(email => taxiService.onPlayerDisconnect(email))
+    );
+
+    console.log(`[TAXI] Flushed ${emails.length} runtime(s)`);
+  } catch (err) {
+    console.error('[TAXI] Shutdown flush error:', err);
+  }
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT',  () => gracefulShutdown('SIGINT'));
 
 const port = process.env.PORT || 3000;
 server.listen(port, () => console.log(`Server running on ${port}`));

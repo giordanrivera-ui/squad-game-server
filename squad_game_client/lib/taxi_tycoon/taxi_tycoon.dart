@@ -20,57 +20,23 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
 
   String _time = 'Loading...';
 
-  int? _getNextSalaryTime() {
-    final hired = SocketService().statsNotifier.value['hiredDrivers'] as List<dynamic>? ?? [];
-    if (hired.isEmpty) return null;
-
-    int? earliest;
-    for (final driver in hired) {
-      final nextTime = driver['nextSalaryPaymentTime'] as int?;
-      if (nextTime != null && (earliest == null || nextTime < earliest)) {
-        earliest = nextTime;
-      }
-    }
-    return earliest;
-  }
-
-  // Individual live salary countdown for each driver
-  String _formatRemainingSalaryTime(Map<String, dynamic> driver) {
-    final nextTime = driver['nextSalaryPaymentTime'] as int?;
-    if (nextTime == null) return '';
-
-    final now = SocketService().currentServerTime;
-    final remainingMs = nextTime - now;
-
-    if (remainingMs <= 0) {
-      return 'Salary due now';
-    }
-
-    final minutes = (remainingMs / 60000).floor();
-    final seconds = ((remainingMs % 60000) / 1000).floor();
-
-    return 'Salary due in ${minutes}m ${seconds.toString().padLeft(2, '0')}s';
-  }
-
   Timer? _jobRefreshTimer;
 
   @override
   void initState() {
     super.initState();
-    
+
     // Refresh UI every second so countdowns are live
     _jobRefreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
     });
 
-    // Listen for real-time server time (exactly like main.dart)
     SocketService().socket?.on(SocketEvents.time, (data) {
       if (data is String && mounted) {
         setState(() => _time = data);
       }
     });
 
-    // NEW: Listen for real server response (fleet-result)
     SocketService().socket?.on('fleet-result', (data) {
       if (data is Map && mounted) {
         final bool success = data['success'] ?? false;
@@ -87,13 +53,12 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
 
   @override
   void dispose() {
-    _jobRefreshTimer?.cancel();   // ← NEW: Clean up timer
+    _jobRefreshTimer?.cancel();
     SocketService().socket?.off(SocketEvents.time);
     SocketService().socket?.off('fleet-result');
     super.dispose();
   }
 
-  // ==================== NEW: Toggle driver selection on tap ====================
   void _toggleDriverSelection(int index) {
     setState(() {
       if (_selectedDriverIndices.contains(index)) {
@@ -104,36 +69,85 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
     });
   }
 
-  // ==================== NEW: Clear driver selection (when tapping "fire driver") ====================
   void _clearDriverSelection() {
     setState(() => _selectedDriverIndices.clear());
   }
 
   bool _isDriverAssigned(int index) {
-    final hired = SocketService().statsNotifier.value['hiredDrivers'] as List<dynamic>? ?? [];
+    final hired =
+        SocketService().statsNotifier.value['hiredDrivers'] as List<dynamic>? ??
+            [];
     if (index >= hired.length) return false;
     final driver = hired[index] as Map<String, dynamic>;
 
-    final fleet = SocketService().statsNotifier.value['taxiFleet'] as List<dynamic>? ?? [];
+    final fleet =
+        SocketService().statsNotifier.value['taxiFleet'] as List<dynamic>? ??
+            [];
     return fleet.any((v) {
       final vehicle = v as Map<String, dynamic>;
-      // Strict: Use driverId if available. Name fallback ONLY for legacy drivers without driverId
-      return (driver['driverId'] != null && 
+      return (driver['driverId'] != null &&
               vehicle['assignedDriverId'] == driver['driverId']) ||
-             (driver['driverId'] == null && 
+          (driver['driverId'] == null &&
               vehicle['assignedDriverName'] == driver['name']);
     });
   }
 
   void _unassignSelectedDriver(String driverName) {
     SocketService().unassignDriverFromVehicle(driverName);
-    _clearDriverSelection(); // optional: clear selection after unassign
+    _clearDriverSelection();
   }
 
-    // ==================== FIRE CONFIRMATION + ACTUAL FIRING ====================
+  String _formatContractRemaining(Map<String, dynamic> vehicle) {
+    final endTime = (vehicle['contractEndTime'] as num?)?.toInt();
+    if (endTime == null) return '';
+
+    final now = SocketService().currentServerTime;
+    final remainingMs = endTime - now;
+
+    if (remainingMs <= 0) return 'Contract ended';
+
+    final totalMinutes = (remainingMs / 60000).floor();
+    final hours = totalMinutes ~/ 60;
+    final minutes = totalMinutes % 60;
+
+    if (hours >= 24) {
+      final days = hours ~/ 24;
+      final remHours = hours % 24;
+      return 'Contract: ${days}d ${remHours}h left';
+    }
+    if (hours > 0) {
+      return 'Contract: ${hours}h ${minutes}m left';
+    }
+    return 'Contract: ${minutes}m left';
+  }
+
+  String _formatStatus(Map<String, dynamic> vehicle) {
+    final status = vehicle['status'] as String?;
+    final contractEnd = (vehicle['contractEndTime'] as num?)?.toInt();
+    final now = SocketService().currentServerTime;
+
+    // Contract has ended but the driver is still finishing the current job
+    if (contractEnd != null &&
+        now >= contractEnd &&
+        status == 'Job ongoing') {
+      return 'Finishing last job...';
+    }
+
+    return status ?? 'Finding customer';
+  }
+
+  String _formatSatisfaction(Map<String, dynamic> driver) {
+    final sat = (driver['jobSatisfaction'] as num?)?.toInt() ?? 150;
+    return 'Satisfaction: $sat';
+  }
+
   void _showFireConfirmation() {
-    final hired = SocketService().statsNotifier.value['hiredDrivers'] as List<dynamic>? ?? [];
-    final fleet = SocketService().statsNotifier.value['taxiFleet'] as List<dynamic>? ?? [];
+    final hired =
+        SocketService().statsNotifier.value['hiredDrivers'] as List<dynamic>? ??
+            [];
+    final fleet =
+        SocketService().statsNotifier.value['taxiFleet'] as List<dynamic>? ??
+            [];
 
     final selectedDrivers = _selectedDriverIndices
         .map((index) => hired[index] as Map<String, dynamic>)
@@ -143,7 +157,9 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
-          _selectedDriverIndices.length > 1 ? 'Fire Selected Drivers?' : 'Fire Driver?',
+          _selectedDriverIndices.length > 1
+              ? 'Fire Selected Drivers?'
+              : 'Fire Driver?',
           style: const TextStyle(fontWeight: FontWeight.bold),
         ),
         content: SizedBox(
@@ -161,7 +177,7 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                 title: Text(driver['name'] ?? 'Unknown Driver'),
                 subtitle: Text(
                   'Skill: ${driver['drivingSkill'] ?? 0} • Salary: \$${driver['salary'] ?? 0}\n'
-                  'Assigned to vehicle: ${isAssigned ? 'Yes' : 'No'}',
+                  'Assigned: ${isAssigned ? 'Yes' : 'No'}',
                 ),
               );
             }).toList(),
@@ -175,7 +191,6 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              // === ACTUAL FIRING ===
               SocketService().fireDrivers(selectedDrivers);
               _clearDriverSelection();
             },
@@ -216,24 +231,24 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                 children: [
                   Expanded(
                     child: _buildBigButton(
-                      context, 
-                      title: "Vehicles", 
-                      icon: Icons.directions_car, 
-                      color: Colors.blue, 
-                      onTap: () => _openGarage(context)
+                      context,
+                      title: "Vehicles",
+                      icon: Icons.directions_car,
+                      color: Colors.blue,
+                      onTap: () => _openGarage(context),
                     ),
                   ),
                   const SizedBox(width: 20),
                   Expanded(
                     child: _buildBigButton(
-                      context, 
-                      title: "HR", 
-                      icon: Icons.people_alt, 
-                      color: Colors.purple, 
+                      context,
+                      title: "HR",
+                      icon: Icons.people_alt,
+                      color: Colors.purple,
                       onTap: () {
                         showDialog(
                           context: context,
-                          barrierDismissible: true,   // Allows tapping outside to close 
+                          barrierDismissible: true,
                           builder: (context) => const HrScreen(),
                         );
                       },
@@ -245,66 +260,45 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
 
             const Divider(height: 2, thickness: 2),
 
-                        // ==================== DRIVERS SECTION ====================
+            // ==================== DRIVERS SECTION ====================
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Drivers', style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+                  const Text('Drivers',
+                      style:
+                          TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
 
-                  // Live salary countdown when nothing is selected
-                  if (_selectedDriverIndices.isEmpty)
-                    ValueListenableBuilder<Map<String, dynamic>>(
-                      valueListenable: SocketService().statsNotifier,
-                      builder: (context, stats, child) {
-                        final nextSalary = _getNextSalaryTime();
-                        if (nextSalary == null) return const SizedBox.shrink();
-
-                        final now = SocketService().currentServerTime;
-                        final remainingMs = nextSalary - now;
-                        if (remainingMs <= 0) {
-                          return const Text(
-                            'Salaries due now',
-                            style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold),
-                          );
-                        }
-
-                        final minutes = (remainingMs / 60000).floor();
-                        final seconds = ((remainingMs % 60000) / 1000).floor();
-
-                        return Text(
-                          'Next salaries in ${minutes}m ${seconds.toString().padLeft(2, '0')}s',
-                          style: const TextStyle(
-                            color: Colors.orange,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                          ),
-                        );
-                      },
-                    )
-
-                  // Selection options (shown only when drivers are selected)
-                  else if (_selectedDriverIndices.isNotEmpty)
+                  if (_selectedDriverIndices.isNotEmpty)
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (_selectedDriverIndices.length == 1)
                           GestureDetector(
                             onTap: () {
-                              final selectedIndex = _selectedDriverIndices.first;
-                              final hired = SocketService().statsNotifier.value['hiredDrivers'] as List<dynamic>? ?? [];
-                              final driver = hired[selectedIndex] as Map<String, dynamic>;
+                              final selectedIndex =
+                                  _selectedDriverIndices.first;
+                              final hired = SocketService()
+                                      .statsNotifier
+                                      .value['hiredDrivers'] as List<dynamic>? ??
+                                  [];
+                              final driver =
+                                  hired[selectedIndex] as Map<String, dynamic>;
 
-                              final fleet = SocketService().statsNotifier.value['taxiFleet'] as List<dynamic>? ?? [];
+                              final fleet = SocketService()
+                                      .statsNotifier
+                                      .value['taxiFleet'] as List<dynamic>? ??
+                                  [];
 
-                              // FIXED: Strict driverId matching (same logic as card rendering)
                               bool isAssigned = fleet.any((v) {
                                 final vehicle = v as Map<String, dynamic>;
                                 return (driver['driverId'] != null &&
-                                        vehicle['assignedDriverId'] == driver['driverId']) ||
-                                       (driver['driverId'] == null &&
-                                        vehicle['assignedDriverName'] == driver['name']);
+                                        vehicle['assignedDriverId'] ==
+                                            driver['driverId']) ||
+                                    (driver['driverId'] == null &&
+                                        vehicle['assignedDriverName'] ==
+                                            driver['name']);
                               });
 
                               if (isAssigned) {
@@ -320,7 +314,9 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                               }
                             },
                             child: Text(
-                              _isDriverAssigned(_selectedDriverIndices.first) ? 'unassign' : 'assign vehicle',
+                              _isDriverAssigned(_selectedDriverIndices.first)
+                                  ? 'unassign'
+                                  : 'assign vehicle',
                               style: const TextStyle(
                                 color: Colors.green,
                                 fontWeight: FontWeight.normal,
@@ -332,11 +328,12 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                         if (_selectedDriverIndices.length == 1)
                           const SizedBox(width: 16),
 
-                        // FIRE BUTTON – now shows confirmation dialog
                         GestureDetector(
                           onTap: _showFireConfirmation,
                           child: Text(
-                            _selectedDriverIndices.length > 1 ? 'fire drivers' : 'fire driver',
+                            _selectedDriverIndices.length > 1
+                                ? 'fire drivers'
+                                : 'fire driver',
                             style: const TextStyle(
                               color: Colors.red,
                               fontWeight: FontWeight.normal,
@@ -354,8 +351,10 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
               child: ValueListenableBuilder<Map<String, dynamic>>(
                 valueListenable: SocketService().statsNotifier,
                 builder: (context, stats, child) {
-                  final hired = stats['hiredDrivers'] as List<dynamic>? ?? [];
-                  final fleet = stats['taxiFleet'] as List<dynamic>? ?? [];
+                  final hired =
+                      stats['hiredDrivers'] as List<dynamic>? ?? [];
+                  final fleet =
+                      stats['taxiFleet'] as List<dynamic>? ?? [];
 
                   if (hired.isEmpty) {
                     return const Center(
@@ -367,28 +366,30 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                     );
                   }
 
-                                    return ListView.builder(
+                  return ListView.builder(
                     padding: const EdgeInsets.all(16),
                     itemCount: hired.length,
                     itemBuilder: (context, index) {
                       final d = hired[index] as Map<String, dynamic>;
-                      final bool isSelected = _selectedDriverIndices.contains(index);
+                      final bool isSelected =
+                          _selectedDriverIndices.contains(index);
 
-                      // FIXED: Strict driverId matching + name fallback ONLY for legacy drivers
                       String? assignedVehicleName;
+                      Map<String, dynamic>? assignedVehicle;
+
                       for (final v in fleet) {
                         final vehicle = v as Map<String, dynamic>;
-
-                        final bool matches = 
-                            // If this driver has a driverId, ONLY match on ID
-                            (d['driverId'] != null && 
-                             vehicle['assignedDriverId'] == d['driverId']) ||
-                            // Only fall back to name if this driver has NO driverId (legacy data)
-                            (d['driverId'] == null && 
-                             vehicle['assignedDriverName'] == d['name']);
+                        final bool matches =
+                            (d['driverId'] != null &&
+                                    vehicle['assignedDriverId'] ==
+                                        d['driverId']) ||
+                                (d['driverId'] == null &&
+                                    vehicle['assignedDriverName'] ==
+                                        d['name']);
 
                         if (matches) {
                           assignedVehicleName = vehicle['name'];
+                          assignedVehicle = vehicle;
                           break;
                         }
                       }
@@ -400,34 +401,43 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(16),
                             side: isSelected
-                                ? const BorderSide(color: Colors.blue, width: 3)
+                                ? const BorderSide(
+                                    color: Colors.blue, width: 3)
                                 : BorderSide.none,
                           ),
-                          color: isSelected ? Colors.blue.withOpacity(0.1) : null,
+                          color: isSelected
+                              ? Colors.blue.withOpacity(0.1)
+                              : null,
                           child: Padding(
                             padding: const EdgeInsets.all(16),
                             child: Row(
                               children: [
-                                const Icon(Icons.person, size: 48, color: Colors.purple),
+                                const Icon(Icons.person,
+                                    size: 48, color: Colors.purple),
                                 const SizedBox(width: 16),
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(
                                         d['name'] ?? 'Driver',
-                                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                                        style: const TextStyle(
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.bold),
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        'Skill: ${d['drivingSkill'] ?? 0} • Salary: \$${d['salary'] ?? 0} • Potential: ${d['potential'] ?? 0}',
+                                        'Skill: ${d['drivingSkill'] ?? 0} • Rate: \$${d['salary'] ?? 0}/h • ${_formatSatisfaction(d)}',
                                       ),
                                       const SizedBox(height: 8),
 
-                                      if (assignedVehicleName != null)
+                                      if (assignedVehicleName != null) ...[
                                         Row(
                                           children: [
-                                            const Icon(Icons.directions_car, size: 18, color: Colors.green),
+                                            const Icon(Icons.directions_car,
+                                                size: 18,
+                                                color: Colors.green),
                                             const SizedBox(width: 6),
                                             Text(
                                               'Assigned to $assignedVehicleName',
@@ -438,22 +448,39 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                                               ),
                                             ),
                                           ],
-                                        )
-                                      else
+                                        ),
+                                        if (assignedVehicle != null) ...[
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            _formatContractRemaining(
+                                                assignedVehicle),
+                                            style: const TextStyle(
+                                              fontSize: 14,
+                                              color: Colors.orange,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                          if (_formatStatus(assignedVehicle) ==
+                                              'Finishing last job...')
+                                            const Padding(
+                                              padding: EdgeInsets.only(top: 2),
+                                              child: Text(
+                                                'Finishing last job...',
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  color: Colors.deepOrange,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ] else
                                         const Text(
                                           'No vehicle assigned',
-                                          style: TextStyle(fontSize: 15, color: Colors.grey),
+                                          style: TextStyle(
+                                              fontSize: 15,
+                                              color: Colors.grey),
                                         ),
-
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        _formatRemainingSalaryTime(d),
-                                        style: const TextStyle(
-                                          fontSize: 14,
-                                          color: Colors.orange,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
                                     ],
                                   ),
                                 ),
@@ -464,30 +491,30 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                       );
                     },
                   );
-                  
                 },
               ),
             ),
             const Divider(height: 2, thickness: 2),
 
-            // ==================== FLEET SECTION  ====================
+            // ==================== FLEET SECTION ====================
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 24, 24, 12),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const Text(
-                    'Fleet', 
-                    style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
-                    ),
+                    'Fleet',
+                    style:
+                        TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+                  ),
                   if (_selectedIndices.isNotEmpty)
                     GestureDetector(
                       onTap: _showRemoveConfirmation,
                       child: const Text(
-                        'remove from fleet', 
+                        'remove from fleet',
                         style: TextStyle(
-                          color: Colors.red, 
-                          fontWeight: FontWeight.normal, 
+                          color: Colors.red,
+                          fontWeight: FontWeight.normal,
                           fontSize: 14,
                         ),
                       ),
@@ -500,7 +527,8 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
               child: ValueListenableBuilder<Map<String, dynamic>>(
                 valueListenable: SocketService().statsNotifier,
                 builder: (context, stats, child) {
-                  final fleet = stats['taxiFleet'] as List<dynamic>? ?? [];
+                  final fleet =
+                      stats['taxiFleet'] as List<dynamic>? ?? [];
 
                   if (fleet.isEmpty) {
                     return const Center(
@@ -517,10 +545,17 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                     itemCount: fleet.length,
                     itemBuilder: (context, index) {
                       final v = fleet[index] as Map<String, dynamic>;
-                      final bool isSelected = _selectedIndices.contains(index);
+                      final bool isSelected =
+                          _selectedIndices.contains(index);
 
-                      // NEW: Extract both ID and name for accurate assignment display
-                      final String? assignedDriverName = v['assignedDriverName'];
+                      final String? assignedDriverName =
+                          v['assignedDriverName'];
+
+                      final String statusText = _formatStatus(v);
+                      final bool isFinishingLastJob =
+                          statusText == 'Finishing last job...';
+                      final bool isJobOngoing =
+                          v['status'] == 'Job ongoing' || isFinishingLastJob;
 
                       return GestureDetector(
                         onLongPress: () {
@@ -534,81 +569,137 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                         },
                         child: Card(
                           elevation: isSelected ? 0 : 6,
-                          color: isSelected ? Colors.yellow.withOpacity(0.25) : null,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          color: isSelected
+                              ? Colors.yellow.withOpacity(0.25)
+                              : null,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16)),
                           child: Padding(
                             padding: const EdgeInsets.all(16),
                             child: Row(
                               children: [
-                                const Icon(Icons.directions_car, size: 60, color: Colors.blue),
+                                const Icon(Icons.directions_car,
+                                    size: 60, color: Colors.blue),
                                 const SizedBox(width: 20),
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(
                                         v['name'] ?? 'Vehicle',
-                                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                                        style: const TextStyle(
+                                            fontSize: 22,
+                                            fontWeight: FontWeight.bold),
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
                                         'Power: ${v['power'] ?? 0} • Defense: ${v['defense'] ?? 0} • Health: ${v['health'] ?? 100}/100',
-                                        style: const TextStyle(fontSize: 15, color: Colors.grey),
+                                        style: const TextStyle(
+                                            fontSize: 15,
+                                            color: Colors.grey),
                                       ),
                                       const SizedBox(height: 8),
-                                      Text(v['description'] ?? '', style: const TextStyle(fontSize: 14)),
+                                      Text(v['description'] ?? '',
+                                          style:
+                                              const TextStyle(fontSize: 14)),
 
-                                      // ==================== STATUS + LIVE COUNTDOWN (UPDATED) ====================
-                                      if (assignedDriverName != null && assignedDriverName.isNotEmpty)
+                                      if (assignedDriverName != null &&
+                                          assignedDriverName.isNotEmpty)
                                         Padding(
-                                          padding: const EdgeInsets.only(top: 12),
+                                          padding:
+                                              const EdgeInsets.only(top: 12),
                                           child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
                                             children: [
-                                              // Status
                                               Row(
                                                 children: [
                                                   Icon(
-                                                    v['status'] == 'Job ongoing' ? Icons.work : Icons.search,
+                                                    isJobOngoing
+                                                        ? Icons.work
+                                                        : Icons.search,
                                                     size: 18,
-                                                    color: v['status'] == 'Job ongoing' ? Colors.orange : Colors.green,
+                                                    color: isJobOngoing
+                                                        ? Colors.orange
+                                                        : Colors.green,
                                                   ),
                                                   const SizedBox(width: 6),
                                                   Text(
-                                                    v['status'] ?? 'Finding customer',
+                                                    statusText,
                                                     style: TextStyle(
                                                       fontSize: 15,
-                                                      color: v['status'] == 'Job ongoing' ? Colors.orange : Colors.green,
-                                                      fontWeight: FontWeight.bold,
+                                                      color: isJobOngoing
+                                                          ? Colors.orange
+                                                          : Colors.green,
+                                                      fontWeight:
+                                                          FontWeight.bold,
                                                     ),
                                                   ),
                                                 ],
                                               ),
 
+                                              // Contract remaining
+                                              if (v['contractEndTime'] != null)
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                          top: 4),
+                                                  child: Text(
+                                                    _formatContractRemaining(v),
+                                                    style: const TextStyle(
+                                                      fontSize: 14,
+                                                      color: Colors.orange,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                    ),
+                                                  ),
+                                                ),
+
                                               // Live Job Countdown
-                                              if (v['status'] == 'Job ongoing' && v['jobEndTime'] != null)
-                                                ValueListenableBuilder<Map<String, dynamic>>(
-                                                  valueListenable: SocketService().statsNotifier,
-                                                  builder: (context, stats, child) {
-                                                    final now = DateTime.now().millisecondsSinceEpoch;
-                                                    final endTime = (v['jobEndTime'] as num?)?.toInt() ?? 0;
-                                                    final remainingMs = endTime - now;
+                                              if (isJobOngoing &&
+                                                  v['jobEndTime'] != null)
+                                                Builder(
+                                                  builder: (context) {
+                                                    final now = SocketService()
+                                                        .currentServerTime;
+                                                    final endTime =
+                                                        (v['jobEndTime']
+                                                                as num?)
+                                                            ?.toInt() ??
+                                                            0;
+                                                    final remainingMs =
+                                                        endTime - now;
 
                                                     if (remainingMs <= 0) {
-                                                      return const SizedBox.shrink();
+                                                      return const SizedBox
+                                                          .shrink();
                                                     }
 
-                                                    final minutes = (remainingMs / 60000).floor();
-                                                    final seconds = ((remainingMs % 60000) / 1000).floor();
+                                                    final minutes =
+                                                        (remainingMs /
+                                                                60000)
+                                                            .floor();
+                                                    final seconds =
+                                                        ((remainingMs %
+                                                                    60000) /
+                                                                1000)
+                                                            .floor();
 
                                                     return Padding(
-                                                      padding: const EdgeInsets.only(top: 4),
+                                                      padding:
+                                                          const EdgeInsets
+                                                              .only(top: 4),
                                                       child: Text(
                                                         'Job ends in ${minutes}m ${seconds}s',
-                                                        style: const TextStyle(
+                                                        style:
+                                                            const TextStyle(
                                                           fontSize: 14,
-                                                          color: Colors.orange,
-                                                          fontWeight: FontWeight.bold,
+                                                          color:
+                                                              Colors.orange,
+                                                          fontWeight:
+                                                              FontWeight
+                                                                  .bold,
                                                         ),
                                                       ),
                                                     );
@@ -636,7 +727,6 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
     );
   }
 
-  // ==================== CONFIRMATION DIALOG ====================
   void _showRemoveConfirmation() {
     final selectedCount = _selectedIndices.length;
 
@@ -666,40 +756,36 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
     );
   }
 
-    // ==================== ACTUAL REMOVAL (MINIMAL DATA FIX) ====================
-    void _performRemoveFromFleet() {
-      final stats = SocketService().statsNotifier.value;
-      final fleet = stats['taxiFleet'] as List<dynamic>? ?? [];
+  void _performRemoveFromFleet() {
+    final stats = SocketService().statsNotifier.value;
+    final fleet = stats['taxiFleet'] as List<dynamic>? ?? [];
 
-      final vehiclesToRemove = _selectedIndices
-          .map((index) {
-            final v = fleet[index] as Map<String, dynamic>;
-            // Send ONLY the fields the server matches on – eliminates all serialization issues
-            return {
-              'name': v['name'],
-              'power': v['power'],
-              'health': v['health'] ?? 100,
-            };
-          })
-          .toList();
+    final vehiclesToRemove = _selectedIndices
+        .map((index) {
+          final v = fleet[index] as Map<String, dynamic>;
+          return {
+            'name': v['name'],
+            'power': v['power'],
+            'health': v['health'] ?? 100,
+          };
+        })
+        .toList();
 
-      if (vehiclesToRemove.isEmpty) return;
+    if (vehiclesToRemove.isEmpty) return;
 
-      // Send to server
-      SocketService().removeFromFleet(vehiclesToRemove);
+    SocketService().removeFromFleet(vehiclesToRemove);
+    setState(() => _selectedIndices.clear());
 
-      // Clear selection immediately
-      setState(() => _selectedIndices.clear());
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Removing vehicles from fleet...'),
+        backgroundColor: Colors.orange,
+      ),
+    );
+  }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Removing vehicles from fleet...'),
-          backgroundColor: Colors.orange,
-        ),
-      );
-    }
-
-  Widget _buildBigButton(BuildContext context, {
+  Widget _buildBigButton(
+    BuildContext context, {
     required String title,
     required IconData icon,
     required Color color,
@@ -713,7 +799,10 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
           gradient: LinearGradient(colors: [color, color.withOpacity(0.8)]),
           borderRadius: BorderRadius.circular(24),
           boxShadow: [
-            BoxShadow(color: color.withOpacity(0.4), blurRadius: 20, offset: const Offset(0, 10)),
+            BoxShadow(
+                color: color.withOpacity(0.4),
+                blurRadius: 20,
+                offset: const Offset(0, 10)),
           ],
         ),
         child: Column(
@@ -721,7 +810,11 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
           children: [
             Icon(icon, size: 52, color: Colors.white),
             const SizedBox(height: 6),
-            Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white)),
+            Text(title,
+                style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white)),
           ],
         ),
       ),

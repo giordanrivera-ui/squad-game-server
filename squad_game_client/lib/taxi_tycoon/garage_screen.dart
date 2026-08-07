@@ -131,6 +131,21 @@ class _GarageScreenState extends State<GarageScreen> {
                             onPressed: () {
                               if (_selectedVehicle == null) return;
 
+                              // === NEW: Check fleet size limit ===
+                              final currentFleet = SocketService().statsNotifier.value['taxiFleet'] as List<dynamic>? ?? [];
+                              if (currentFleet.length >= 12) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Your taxi fleet is full (maximum 12 vehicles)!'),
+                                    backgroundColor: Colors.red,
+                                  ),
+                                );
+                                return;
+                              }
+                              // ==================================
+
+                              final vehicleName = _selectedVehicle!['name'] ?? 'Vehicle';
+
                               // Call server
                               SocketService().assignToFleet(_selectedVehicle!);
 
@@ -139,7 +154,7 @@ class _GarageScreenState extends State<GarageScreen> {
 
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: Text('${_selectedVehicle!['name']} assigned to fleet!'),
+                                  content: Text('$vehicleName assigned to fleet!'),
                                   backgroundColor: Colors.green,
                                 ),
                               );

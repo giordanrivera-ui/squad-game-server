@@ -2,8 +2,8 @@ const admin = require('firebase-admin');
 const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze } = require('./utils');
 
 // ==================== BOND CONFIGURATION ====================
-const BOND_MATURITY_MS = 8 * 60 * 1000;
-const BOND_PAYMENT_INTERVAL_MS = 2 * 60 * 1000;
+const BOND_MATURITY_MS = 64 * 60 * 1000;
+const BOND_PAYMENT_INTERVAL_MS = 16 * 60 * 1000;
 const BOND_NUM_PAYMENTS = 4;
 const BOND_MARKET_COOLDOWN_MS = 2 * 60 * 1000;
 const PROCESS_CONCURRENCY = 15;
@@ -286,7 +286,7 @@ async function handleBuyBond(db, socket, bondData) {
     socket.emit('update-stats', fresh);
     socket.emit('bond-result', {
       success: true,
-      message: `✅ Bought ${bondData.title}! Coupon $${result.couponAmount.toFixed(0)} will be paid in ${BOND_NUM_PAYMENTS} installments every 2 minutes.`
+      message: `✅ Bought ${bondData.title}! Coupon $${result.couponAmount.toFixed(0)} will be paid in ${BOND_NUM_PAYMENTS} installments every 4 minutes.`
     });
 
     // Update in-memory scheduler immediately
