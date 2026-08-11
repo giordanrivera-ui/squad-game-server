@@ -3,7 +3,7 @@ const { logTransaction } = require('./utils');
 const { syncPartyTeamSynergy } = require('./specialOperations.js');
 
 const courseTemplates = [
-    {
+  {
     id: "team-synergy",
     name: "Team Synergy",
     cost: 2000,
@@ -130,6 +130,23 @@ const courseTemplates = [
     durationMinutes: 240,
     effect: "+22 Intelligence • +10% hit success chance",
     requirements: "Rank: Major+"
+  },
+  // ==================== NEW BOOKKEEPING COURSES ====================
+  {
+    id: "bookkeeping",
+    name: "Bookkeeping",
+    cost: 4500,
+    durationMinutes: 15,
+    effect: "Unlocks the Transaction History widget on your dashboard (summarised view)",
+    requirements: "None"
+  },
+  {
+    id: "advanced-bookkeeping",
+    name: "Advanced Bookkeeping",
+    cost: 6000,
+    durationMinutes: 15,
+    effect: "Unlocks fully detailed Transaction History",
+    requirements: "Bookkeeping completed"
   }
 ];
 
@@ -160,7 +177,7 @@ function getUnifiedCourses(playerData) {
       };
     }
 
-    // HR chain logic – now also used by server validation
+    // HR chain logic
     if (template.id === "hr-research-advanced") {
       const basicCompleted = (playerData.completedCourses || [])
         .some(c => c.id === "hr-research" && c.completionTime <= now);
@@ -173,7 +190,7 @@ function getUnifiedCourses(playerData) {
       if (!advancedCompleted) return null;
     }
 
-    // ==================== Street Tactics chain logic (exact mirror of HR) ====================
+    // Street Tactics chain logic
     if (template.id === "advanced-street-tactics") {
       const basicCompleted = (playerData.completedCourses || [])
         .some(c => c.id === "street-tactics" && c.completionTime <= now);
@@ -186,7 +203,7 @@ function getUnifiedCourses(playerData) {
       if (!advancedCompleted) return null;
     }
 
-        // ==================== TEAM SYNERGY CHAIN LOGIC (now matches HR & Street Tactics) ====================
+    // Team Synergy chain logic
     if (template.id === "advanced-team-synergy") {
       const basicCompleted = (playerData.completedCourses || [])
         .some(c => c.id === "team-synergy" && c.completionTime <= now);
@@ -197,6 +214,13 @@ function getUnifiedCourses(playerData) {
       const advancedCompleted = (playerData.completedCourses || [])
         .some(c => c.id === "advanced-team-synergy" && c.completionTime <= now);
       if (!advancedCompleted) return null;
+    }
+
+    // ==================== BOOKKEEPING CHAIN ====================
+    if (template.id === "advanced-bookkeeping") {
+      const basicCompleted = (playerData.completedCourses || [])
+        .some(c => c.id === "bookkeeping" && c.completionTime <= now);
+      if (!basicCompleted) return null;
     }
 
     return { 
@@ -243,7 +267,7 @@ async function handlePurchaseCourse(db, socket, courseId, { onlineSockets, syncP
     return;
   }
 
-
+  // ==================== HR Advanced validation ====================
   if (course.id === "hr-research-advanced") {
     const errors = [];
 
@@ -284,6 +308,7 @@ async function handlePurchaseCourse(db, socket, courseId, { onlineSockets, syncP
     }
   }
 
+  // ==================== Street Tactics validation ====================
   if (course.id === "advanced-street-tactics") {
     const errors = [];
 
@@ -328,6 +353,27 @@ async function handlePurchaseCourse(db, socket, courseId, { onlineSockets, syncP
     }
   }
 
+  // ==================== NEW: Advanced Bookkeeping validation ====================
+  if (course.id === "advanced-bookkeeping") {
+    const errors = [];
+
+    if ((p.balance || 0) < 6000) errors.push("$6000");
+
+    const basicCompleted = (p.completedCourses || []).some(c => 
+      c.id === "bookkeeping" && c.completionTime <= Date.now()
+    );
+    if (!basicCompleted) errors.push("completed Bookkeeping");
+
+    if (errors.length > 0) {
+      const message = errors.length === 1 
+        ? `You need ${errors[0]} to enroll in Advanced Bookkeeping.`
+        : `You are missing: ${errors.join(', ')} to enroll in Advanced Bookkeeping.`;
+
+      socket.emit('course-result', { success: false, message });
+      return;
+    }
+  }
+
   // Normal balance check (applies to all courses)
   if ((p.balance || 0) < course.cost) {
     socket.emit('course-result', { success: false, message: 'Not enough money.' });
@@ -348,9 +394,7 @@ async function handlePurchaseCourse(db, socket, courseId, { onlineSockets, syncP
     completionTime: completionTime
   });
 
-  // ==================== Team Synergy family handling ====================
-  // If this was any of the three Team Synergy courses AND the player is currently
-  // leading a party, immediately recalculate and broadcast the new power.
+  // Team Synergy family handling
   const isTeamSynergyCourse = 
     course.id === "team-synergy" ||
     course.id === "advanced-team-synergy" ||

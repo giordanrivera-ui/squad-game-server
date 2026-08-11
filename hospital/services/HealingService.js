@@ -2,10 +2,12 @@
  * HealingService – public healing, private hospital healing, broken-bone,
  * ad reduction, and claim handlers.
  * Every cost, duration, message and security check is identical to the original.
+ *
+ * Updated: Owner income history is now buffered / batched.
  */
 
 const admin = require('firebase-admin');
-const { logTransaction, getAvailableBalance } = require('../../utils');
+const { logTransaction, getAvailableBalance, hasAdvancedBookkeeping } = require('../../utils');
 const {
   PUBLIC_HEAL_COST,
   PUBLIC_HEAL_DURATION_MS,
@@ -18,6 +20,7 @@ const {
   DEFAULT_ENHANCED_STAMINA_MINUTES
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
+const { bufferHospitalIncome } = require('./HospitalIncomeBuffer');
 
 class HealingService {
   // ==================== PUBLIC HEALING ====================
@@ -75,7 +78,6 @@ class HealingService {
 
     let p = doc.data();
 
-    // CRITICAL SECURITY CHECK – exact original
     if (!p.healingEndTime || p.healingEndTime > Date.now()) {
       socket.emit('heal-result', { success: false, message: 'Healing is not finished yet.' });
       return;
@@ -211,7 +213,7 @@ class HealingService {
     const ownerRef = db.collection('players').doc(ownerEmail);
     const hospitalRef = db.collection('hospitals').doc(hospitalDocId);
 
-    // Pre-checks (exact original)
+    // Pre-checks
     const patientDocCheck = await patientRef.get();
     if (patientDocCheck.exists) {
       const patientData = patientDocCheck.data();
@@ -256,6 +258,9 @@ class HealingService {
     }
 
     try {
+      let actualHealCost = DEFAULT_PRIVATE_HEAL_COST;
+      let actualDurationMs = DEFAULT_PRIVATE_HEAL_DURATION_MS;
+
       await db.runTransaction(async (transaction) => {
         const patientDoc = await transaction.get(patientRef);
         if (!patientDoc.exists) return;
@@ -288,6 +293,9 @@ class HealingService {
         const healCost = hospitalData.customHealCost ?? DEFAULT_PRIVATE_HEAL_COST;
         const healingDuration = hospitalData.customHealingDuration ?? DEFAULT_PRIVATE_HEAL_DURATION_MS;
 
+        actualHealCost = healCost;
+        actualDurationMs = healingDuration;
+
         const ownerDoc = await transaction.get(ownerRef);
         if (!ownerDoc.exists) return;
 
@@ -301,15 +309,18 @@ class HealingService {
         const newPatientBalance = (patient.balance || 0) - healCost;
         const newOwnerBalance = (owner.balance || 0) + healCost;
 
+        // Patient side
         transaction.update(patientRef, {
           balance: newPatientBalance,
           healingEndTime: Date.now() + healingDuration
         });
 
+        // Owner side – balance only (history is buffered)
         transaction.update(ownerRef, {
           balance: newOwnerBalance
         });
 
+        // Patient always gets a detailed receipt
         const patientTxRef = patientRef.collection('transactions').doc();
         transaction.set(patientTxRef, {
           amount: -healCost,
@@ -318,25 +329,23 @@ class HealingService {
           timestamp: admin.firestore.FieldValue.serverTimestamp()
         });
 
-        const ownerTxRef = ownerRef.collection('transactions').doc();
-        transaction.set(ownerTxRef, {
-          amount: healCost,
-          description: `Private Hospital Healing Fee ($${healCost})`,
-          balanceAfter: newOwnerBalance,
-          timestamp: admin.firestore.FieldValue.serverTimestamp()
-        });
+        // NOTE: Owner transaction history is NO LONGER written here.
+        // It is buffered and flushed later by HospitalIncomeBuffer.
       });
 
-      // Post-transaction notifications (exact original)
-      const freshHospital = await hospitalRef.get();
-      const actualHealCost = freshHospital.exists
-        ? (freshHospital.data().customHealCost ?? DEFAULT_PRIVATE_HEAL_COST)
-        : DEFAULT_PRIVATE_HEAL_COST;
+      // ===== AFTER successful transaction =====
 
-      const actualDurationMs = freshHospital.exists
-        ? (freshHospital.data().customHealingDuration ?? DEFAULT_PRIVATE_HEAL_DURATION_MS)
-        : DEFAULT_PRIVATE_HEAL_DURATION_MS;
+      // Buffer the owner's history entry
+      bufferHospitalIncome(
+        db,
+        ownerEmail,
+        actualHealCost,
+        `Private Hospital Healing Fee ($${actualHealCost})`,
+        hospitalDocId,
+        onlineSockets
+      );
 
+      // Notify patient
       const durationMinutes = Math.floor(actualDurationMs / 60000);
       const durationSeconds = Math.floor((actualDurationMs % 60000) / 1000);
       const durationText = durationSeconds > 0
@@ -355,35 +364,31 @@ class HealingService {
         message: `Healing started for $${actualHealCost} (${durationText})`
       });
 
+      // Notify owner of new balance only (history comes later via buffer flush)
       const ownerDoc = await ownerRef.get();
       const owner = ownerDoc.data();
-      if (owner && owner.displayName) {
+      if (owner && owner.displayName && onlineSockets) {
         const ownerSocket = onlineSockets.get(owner.displayName);
         if (ownerSocket) {
           ownerSocket.emit('update-stats', ownerDoc.data());
-          ownerSocket.emit('new-transaction', {
-            amount: actualHealCost,
-            description: `Private Hospital Healing Fee ($${actualHealCost})`,
-            balanceAfter: ownerDoc.data().balance
-          });
         }
       }
 
       console.log(
-        `[PRIVATE HEAL] ${patientEmail} paid $${actualHealCost} to ${ownerEmail} — duration: ${actualDurationMs}ms`
+        `[PRIVATE HEAL] ${patientEmail} paid $${actualHealCost} to ${ownerEmail} — duration: ${actualDurationMs}ms (history buffered)`
       );
     } catch (error) {
       console.error('Private healing error:', error);
 
       if (error.message === 'Not enough money') {
         const freshHospital = await hospitalRef.get();
-        const actualHealCost = freshHospital.exists
+        const cost = freshHospital.exists
           ? (freshHospital.data().customHealCost ?? DEFAULT_PRIVATE_HEAL_COST)
           : DEFAULT_PRIVATE_HEAL_COST;
 
         socket.emit('heal-result', {
           success: false,
-          message: `Not enough money ($${actualHealCost} required).`
+          message: `Not enough money ($${cost} required).`
         });
       } else if (error.message === 'Already healing') {
         socket.emit('heal-result', { success: false, message: 'You are already healing.' });
@@ -438,6 +443,7 @@ class HealingService {
     const hospitalRef = db.collection('hospitals').doc(hospitalDocId);
 
     let buffDurationMinutes = DEFAULT_ENHANCED_STAMINA_MINUTES;
+    let actualCost = 150;
 
     try {
       await db.runTransaction(async (transaction) => {
@@ -460,6 +466,7 @@ class HealingService {
         }
 
         const cost = hospitalData.customStaminaCost ?? 150;
+        actualCost = cost;
 
         const availableBalance = getAvailableBalance(patient);
         if (availableBalance < cost) {
@@ -491,15 +498,18 @@ class HealingService {
 
         const buffEndTime = Date.now() + (buffDurationMinutes * 60 * 1000);
 
+        // Patient
         transaction.update(patientRef, {
           balance: newPatientBalance,
           enhancedStaminaEndTime: buffEndTime
         });
 
+        // Owner – balance only
         transaction.update(ownerRef, {
           balance: newOwnerBalance
         });
 
+        // Patient receipt
         const patientTxRef = patientRef.collection('transactions').doc();
         transaction.set(patientTxRef, {
           amount: -cost,
@@ -508,14 +518,18 @@ class HealingService {
           timestamp: admin.firestore.FieldValue.serverTimestamp()
         });
 
-        const ownerTxRef = ownerRef.collection('transactions').doc();
-        transaction.set(ownerTxRef, {
-          amount: cost,
-          description: `Enhanced Stamina Service Fee`,
-          balanceAfter: newOwnerBalance,
-          timestamp: admin.firestore.FieldValue.serverTimestamp()
-        });
+        // Owner history is buffered – NOT written here
       });
+
+      // ===== AFTER successful transaction =====
+      bufferHospitalIncome(
+        db,
+        ownerEmail,
+        actualCost,
+        `Enhanced Stamina Service Fee`,
+        hospitalDocId,
+        onlineSockets
+      );
 
       const freshPatient = await patientRef.get();
       const freshOwnerDoc = await ownerRef.get();
@@ -523,9 +537,11 @@ class HealingService {
 
       socket.emit('update-stats', freshPatient.data());
 
-      const ownerSocket = onlineSockets.get(ownerData.displayName);
-      if (ownerSocket) {
-        ownerSocket.emit('update-stats', ownerData);
+      if (ownerData && ownerData.displayName && onlineSockets) {
+        const ownerSocket = onlineSockets.get(ownerData.displayName);
+        if (ownerSocket) {
+          ownerSocket.emit('update-stats', ownerData);
+        }
       }
 
       socket.emit('enhanced-stamina-purchased', {

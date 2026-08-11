@@ -765,94 +765,112 @@ if (hasHealing && healingEndTime != null) {
                 balance: (stats['balance'] as num?)?.toInt() ?? 0,
                 netWorth: netWorth,
               ),
-              // Transaction History
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: Colors.grey[800],
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Text(
-                            'Transaction History',
-                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
-                          ),
-                          const Spacer(),
-                          IconButton(
-                            icon: Icon(
-                              _isTxHistoryMinimized ? Icons.expand_more : Icons.expand_less,
-                              color: Colors.white70,
-                              size: 24,
-                            ),
-                            onPressed: () {
-                              setState(() => _isTxHistoryMinimized = !_isTxHistoryMinimized);
-                            },
-                            tooltip: _isTxHistoryMinimized ? 'Expand' : 'Minimize',
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
+              // Transaction History – only visible after completing Bookkeeping
+Builder(
+  builder: (context) {
+    final stats = _socketService.statsNotifier.value;
+    final completedCourses = stats['completedCourses'] as List<dynamic>? ?? [];
+    final now = SocketService().currentServerTime;
 
-                      if (!_isTxHistoryMinimized)
-                        SizedBox(
-                          height: 220,
-                          child: ValueListenableBuilder<List<Map<String, dynamic>>>(
-                            valueListenable: _socketService.transactionHistoryNotifier,
-                            builder: (context, history, child) {
-                              if (history.isEmpty) {
-                                return const Center(
-                                  child: Text('No transactions yet', style: TextStyle(color: Colors.grey)),
-                                );
-                              }
-                              return ListView.builder(
-                                itemCount: history.length,
-                                itemBuilder: (context, index) {
-                                  final tx = history[index];
-                                  final amount = tx['amount'] as int;
-                                  final isPositive = amount > 0;
-                                  final balanceAfter = tx['balanceAfter'] ?? 0;
+    final hasBookkeeping = completedCourses.any((c) =>
+        c is Map &&
+        c['id'] == 'bookkeeping' &&
+        (c['completionTime'] as int? ?? 0) <= now);
 
-                                  return Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 4),
-                                    child: Row(
-                                      children: [
-                                        Text(
-                                          isPositive ? '+$amount' : '$amount',
-                                          style: TextStyle(
-                                            color: isPositive ? Colors.green : Colors.red,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Text(
-                                            tx['description'] as String,
-                                            style: const TextStyle(color: Colors.white70),
-                                          ),
-                                        ),
-                                        Text(
-                                          '→ \$${NumberFormat("#,###").format(balanceAfter)}',
-                                          style: const TextStyle(fontSize: 12, color: Colors.grey),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              );
-                            },
-                          ),
-                        ),
-                    ],
+    if (!hasBookkeeping) {
+      return const SizedBox.shrink(); // Hide completely
+    }
+
+    // ----- existing Transaction History widget -----
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: Colors.grey[800],
+          borderRadius: BorderRadius.circular(20),
+        ),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  'Transaction History',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                ),
+                const Spacer(),
+                IconButton(
+                  icon: Icon(
+                    _isTxHistoryMinimized ? Icons.expand_more : Icons.expand_less,
+                    color: Colors.white70,
+                    size: 24,
                   ),
+                  onPressed: () {
+                    setState(() => _isTxHistoryMinimized = !_isTxHistoryMinimized);
+                  },
+                  tooltip: _isTxHistoryMinimized ? 'Expand' : 'Minimize',
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+
+            if (!_isTxHistoryMinimized)
+              SizedBox(
+                height: 220,
+                child: ValueListenableBuilder<List<Map<String, dynamic>>>(
+                  valueListenable: _socketService.transactionHistoryNotifier,
+                  builder: (context, history, child) {
+                    if (history.isEmpty) {
+                      return const Center(
+                        child: Text('No transactions yet', style: TextStyle(color: Colors.grey)),
+                      );
+                    }
+                    return ListView.builder(
+                      itemCount: history.length,
+                      itemBuilder: (context, index) {
+                        final tx = history[index];
+                        final amount = tx['amount'] as int;
+                        final isPositive = amount > 0;
+                        final balanceAfter = tx['balanceAfter'] ?? 0;
+
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              Text(
+                                isPositive ? '+$amount' : '$amount',
+                                style: TextStyle(
+                                  color: isPositive ? Colors.green : Colors.red,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  tx['description'] as String,
+                                  style: const TextStyle(color: Colors.white70),
+                                ),
+                              ),
+                              Text(
+                                '→ \$${NumberFormat("#,###").format(balanceAfter)}',
+                                style: const TextStyle(fontSize: 12, color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    );
+                  },
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  },
+),
 
               // Chat Messages
               Expanded(

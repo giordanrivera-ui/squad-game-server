@@ -22,7 +22,7 @@ function getAvailableBalance(player) {
 
 /**
  * Centralized transaction logger.
- *
+ * 
  * @param {object} socket
  * @param {number} amount
  * @param {string} description
@@ -50,13 +50,6 @@ async function logTransaction(socket, amount, description, playerData, docRef, t
     timestamp: admin.firestore.FieldValue.serverTimestamp()
   };
 
-  // ------------------------------------------------------------------
-  // Emit path
-  // ------------------------------------------------------------------
-  // When we are inside a Firestore transaction we must NOT emit yet.
-  // Firestore may retry the callback; emitting early would send phantom
-  // “new-transaction” events to the client. The caller is responsible
-  // for emitting after the outer transaction promise resolves.
   if (!transaction) {
     socket.emit('new-transaction', {
       amount: amount,
@@ -65,16 +58,11 @@ async function logTransaction(socket, amount, description, playerData, docRef, t
     });
   }
 
-  // ------------------------------------------------------------------
-  // Write path
-  // ------------------------------------------------------------------
   try {
     if (transaction) {
-      // Atomic path – used by PropertyService (and any future caller that wants durability)
       const txRef = docRef.collection('transactions').doc();
       transaction.set(txRef, txData);
     } else {
-      // Legacy / non-transactional path – keeps every existing caller working unchanged
       await docRef.collection('transactions').add(txData);
     }
     console.log(`[TX SAVED] ${description} | $${amount} → Balance: $${newBalance}`);
@@ -111,7 +99,6 @@ function getRankTitle(exp) {
   return 'Supreme Commander';
 }
 
-// ==================== CENTRALIZED EXP + ATTRIBUTE POINTS HELPER ====================
 async function addExperienceAndGrantPoints(docRef, playerData, amount, { onlineSockets } = {}) {
   const oldExp = playerData.experience || 0;
   playerData.experience = oldExp + amount;
@@ -143,16 +130,12 @@ function cleanupExpiredCrimeFreeze(player) {
   if (player.crimeFreezeUntil && player.crimeFreezeUntil <= now) {
     delete player.crimeFreezeUntil;
     delete player.frozenCrimeMoney;
-    return true; // We cleaned something
+    return true;
   }
 
-  return false; // Nothing to clean
+  return false;
 }
 
-// ==================== HELPER: Clear frozen loot from a criminal ====================
-// This runs when justice opportunity expires, witness loses justice, witness disconnects,
-// or when the criminal dies.
-// It unfreezes the criminal's money and items so they are not stuck forever.
 async function clearCrimeFreezeForPlayer(db, identifier, isEmail = false) {
   if (!identifier) return;
 
@@ -161,10 +144,8 @@ async function clearCrimeFreezeForPlayer(db, identifier, isEmail = false) {
     let resolvedDisplayName = identifier;
 
     if (isEmail) {
-      // Lookup directly by document ID (email) — used in death path
       playerRef = db.collection('players').doc(identifier);
     } else {
-      // Find the criminal in the database by displayName
       const query = await db.collection('players')
         .where('displayName', '==', identifier)
         .limit(1)
@@ -175,13 +156,11 @@ async function clearCrimeFreezeForPlayer(db, identifier, isEmail = false) {
       resolvedDisplayName = identifier;
     }
 
-    // Remove the frozen money and freeze timer (safe even if fields don't exist)
     await playerRef.update({
       frozenCrimeMoney: admin.firestore.FieldValue.delete(),
       crimeFreezeUntil: admin.firestore.FieldValue.delete()
     });
 
-    // Also remove any "frozenUntil" tags from items in their inventory
     const snap = await playerRef.get();
     if (snap.exists) {
       let data = snap.data();
@@ -201,10 +180,27 @@ async function clearCrimeFreezeForPlayer(db, identifier, isEmail = false) {
       }
     }
 
-    console.log(`[CRIME FREEZE] Cleared frozen loot for ${resolvedDisplayName} (justice window closed, lost, or player died)`);
+    console.log(`[CRIME FREEZE] Cleared frozen loot for ${resolvedDisplayName}`);
   } catch (err) {
     console.error(`[CRIME FREEZE] Failed to clear freeze for ${identifier}:`, err);
   }
+}
+
+// ==================== NEW BOOKKEEPING HELPERS ====================
+function hasBookkeeping(player) {
+  if (!player || !Array.isArray(player.completedCourses)) return false;
+  const now = Date.now();
+  return player.completedCourses.some(c => 
+    c.id === "bookkeeping" && (c.completionTime ?? 0) <= now
+  );
+}
+
+function hasAdvancedBookkeeping(player) {
+  if (!player || !Array.isArray(player.completedCourses)) return false;
+  const now = Date.now();
+  return player.completedCourses.some(c => 
+    c.id === "advanced-bookkeeping" && (c.completionTime ?? 0) <= now
+  );
 }
 
 module.exports = { 
@@ -215,4 +211,6 @@ module.exports = {
   getAvailableBalance,
   cleanupExpiredCrimeFreeze,
   clearCrimeFreezeForPlayer,
+  hasBookkeeping,
+  hasAdvancedBookkeeping,
 };

@@ -64,7 +64,7 @@ class TaxiService {
   // ------------------------------------------------------------------
   async _resyncRuntime(email) {
     try {
-      const data = await this.repo.loadTaxiState(email);
+      const data = await this.repo.loadTaxiState(email); // already tries Redis first
       if (!data) {
         scheduler.unregisterRuntime(email);
         scheduler.notifyJobChanged(email, null);
@@ -95,11 +95,9 @@ class TaxiService {
     scheduler.onJobDue = (email, now) => this._onJobDue(email, now);
 
     await this.rebuildPendingTimestamps();
-
-    // Start the periodic cleanup of abandoned accounts
     scheduler.startCleanup();
 
-    console.log('[TAXI] Contract + Satisfaction taxi service started');
+    console.log('[TAXI] Contract + Satisfaction taxi service started (Redis enabled)');
   }
 
   async rebuildPendingTimestamps() {
@@ -112,7 +110,6 @@ class TaxiService {
 
     console.log(`[TAXI] Restored ${entries.length} players with pending events`);
 
-    // Force-process any that are already overdue (including expired leaves)
     const now = Date.now();
     const overdue = entries.filter(e => e.nextJobEventTime <= now);
     if (overdue.length > 0) {
@@ -137,6 +134,7 @@ class TaxiService {
       return runtime;
     }
 
+    // loadTaxiState already tries Redis first, then Firestore
     const data = await this.repo.ensureTaxiState(email, {
       displayName: displayName || null,
     });
@@ -150,7 +148,7 @@ class TaxiService {
     let runtime = scheduler.runtimes.get(email);
     if (runtime) return runtime;
 
-    const data = await this.repo.loadTaxiState(email);
+    const data = await this.repo.loadTaxiState(email); // Redis first
     if (!data) return null;
 
     runtime = new TaxiRuntime(email, data);
@@ -172,7 +170,6 @@ class TaxiService {
       const jobEvents = runtime.advanceJobs(now);
       const leftDrivers = runtime.advanceSatisfaction(now);
 
-      // force refresh after both advances
       runtime.nextJobEventTime = runtime.getEarliestJobEventTime();
       scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
 
@@ -182,6 +179,7 @@ class TaxiService {
           runtime,
           jobEvents
         );
+        // commitRuntime already saves to Redis + Firestore
         this._emitLive(runtime, safeEvents, finalBalance, leftDrivers);
       } catch (err) {
         console.error(`[TAXI JOB COMMIT] ${email}:`, err);
@@ -193,12 +191,11 @@ class TaxiService {
   }
 
   // ------------------------------------------------------------------
-  // Live emission – HARDENED with email fallback
+  // Live emission
   // ------------------------------------------------------------------
-  _emitLive(runtime, moneyEvents = [], finalBalance = null, leftDrivers = []) {
+  _emitLive(runtime, moneyEvents = [], finalBalance = null, leftDrivers = [], fullPlayerUpdate = null) {
     if (!this.onlineSockets) return;
 
-    // Prefer displayName, fall back to searching by email
     let socket = null;
     if (runtime.displayName) {
       socket = this.onlineSockets.get(runtime.displayName);
@@ -221,12 +218,12 @@ class TaxiService {
       hiredDrivers: runtime.hiredDrivers,
       scoutedDrivers: runtime.scoutedDrivers,
       nextJobEventTime: runtime.nextJobEventTime,
+      balance: finalBalance,
       effectiveBalance: finalBalance,
     });
 
     if (moneyEvents.length && finalBalance != null) {
-      let running =
-        finalBalance - moneyEvents.reduce((s, e) => s + e.amount, 0);
+      let running = finalBalance - moneyEvents.reduce((s, e) => s + e.amount, 0);
 
       for (const ev of moneyEvents) {
         running += ev.amount;
@@ -246,67 +243,59 @@ class TaxiService {
       });
     }
 
-    this.db
-      .collection('players')
-      .doc(runtime.email)
-      .get()
-      .then(snap => {
-        if (snap.exists) {
-          socket.emit('update-stats', snap.data());
-        }
-      })
-      .catch(() => {});
+    if (fullPlayerUpdate) {
+      socket.emit('update-stats', fullPlayerUpdate);
+    }
   }
 
   // ------------------------------------------------------------------
-  // Login / reconnect catch-up – ALWAYS emits state
+  // Login / reconnect catch-up
   // ------------------------------------------------------------------
   async processOverdueForPlayer(email, onlineSockets, displayName = null, emitLive = true) {
-  if (!email) return null;
-  if (onlineSockets) this.onlineSockets = onlineSockets;
+    if (!email) return null;
+    if (onlineSockets) this.onlineSockets = onlineSockets;
 
-  return await this._withLock(email, async () => {
-    const runtime = await this.getOrCreateRuntime(email, displayName);
-    const now = Date.now();
+    return await this._withLock(email, async () => {
+      const runtime = await this.getOrCreateRuntime(email, displayName);
+      const now = Date.now();
 
-    const jobEvents = runtime.advanceJobs(now);
-    const leftDrivers = runtime.advanceSatisfaction(now);
+      const jobEvents = runtime.advanceJobs(now);
+      const leftDrivers = runtime.advanceSatisfaction(now);
 
-    runtime.nextJobEventTime = runtime.getEarliestJobEventTime();
+      runtime.nextJobEventTime = runtime.getEarliestJobEventTime();
 
-    let finalBalance = null;
-    let safeEvents = [];
+      let finalBalance = null;
+      let safeEvents = [];
 
-    try {
-      const result = await this.repo.commitRuntime(email, runtime, jobEvents);
-      finalBalance = result.finalBalance;
-      safeEvents = result.safeEvents;
+      try {
+        const result = await this.repo.commitRuntime(email, runtime, jobEvents);
+        finalBalance = result.finalBalance;
+        safeEvents = result.safeEvents;
 
-      scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
+        scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
 
-      if (emitLive) {
-        this._emitLive(runtime, safeEvents, finalBalance, leftDrivers);
-      }
-    } catch (err) {
-      console.error(`[TAXI OVERDUE COMMIT] ${email}:`, err);
-      await this._resyncRuntime(email);
+        if (emitLive) {
+          this._emitLive(runtime, safeEvents, finalBalance, leftDrivers);
+        }
+      } catch (err) {
+        console.error(`[TAXI OVERDUE COMMIT] ${email}:`, err);
+        await this._resyncRuntime(email);
 
-      if (emitLive) {
-        const recovered = scheduler.runtimes.get(email);
-        if (recovered) {
-          this._emitLive(recovered, [], null, []);
+        if (emitLive) {
+          const recovered = scheduler.runtimes.get(email);
+          if (recovered) {
+            this._emitLive(recovered, [], null, []);
+          }
         }
       }
-    }
 
-    // Always return the data the caller needs (even when emitLive === false)
-    return {
-      runtime,
-      finalBalance,
-      leftDrivers,
-    };
-  });
-}
+      return {
+        runtime,
+        finalBalance,
+        leftDrivers,
+      };
+    });
+  }
 
   // ------------------------------------------------------------------
   // Handlers
@@ -321,10 +310,7 @@ class TaxiService {
 
     try {
       await this._withLock(email, async () => {
-        const runtime = await this.getOrCreateRuntime(
-          email,
-          socket.data.displayName
-        );
+        const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
 
         const playerSnap = await this.db.collection('players').doc(email).get();
         if (!playerSnap.exists) throw new Error('Player not found');
@@ -363,8 +349,14 @@ class TaxiService {
           }
         );
 
+        const freshPlayer = (await this.db.collection('players').doc(email).get()).data();
+        const fullPlayerUpdate = {
+          ...freshPlayer,
+          balance: finalBalance,
+        };
+
         scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
-        this._emitLive(runtime, safeEvents, finalBalance);
+        this._emitLive(runtime, safeEvents, finalBalance, [], fullPlayerUpdate);
 
         socket.emit('fleet-result', {
           success: true,
@@ -388,19 +380,13 @@ class TaxiService {
     let items = payload?.vehicles || payload;
     if (!Array.isArray(items)) items = [items];
     if (!items.length) {
-      socket.emit('fleet-result', {
-        success: false,
-        message: 'No vehicles selected',
-      });
+      socket.emit('fleet-result', { success: false, message: 'No vehicles selected' });
       return;
     }
 
     try {
       await this._withLock(email, async () => {
-        const runtime = await this.getOrCreateRuntime(
-          email,
-          socket.data.displayName
-        );
+        const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
         const keys = new Set(
           items.map(i => `${i.name}|${i.power}|${i.health ?? 100}`)
         );
@@ -424,8 +410,14 @@ class TaxiService {
           }
         );
 
+        const freshPlayer = (await this.db.collection('players').doc(email).get()).data();
+        const fullPlayerUpdate = {
+          ...freshPlayer,
+          balance: finalBalance,
+        };
+
         scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
-        this._emitLive(runtime, safeEvents, finalBalance);
+        this._emitLive(runtime, safeEvents, finalBalance, [], fullPlayerUpdate);
 
         socket.emit('fleet-result', {
           success: true,
@@ -480,10 +472,7 @@ class TaxiService {
 
     try {
       await this._withLock(email, async () => {
-        const runtime = await this.getOrCreateRuntime(
-          email,
-          socket.data.displayName
-        );
+        const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
 
         const newDrivers = [];
         for (let i = 0; i < count; i++) {
@@ -546,16 +535,9 @@ class TaxiService {
 
     try {
       await this._withLock(email, async () => {
-        const runtime = await this.getOrCreateRuntime(
-          email,
-          socket.data.displayName
-        );
+        const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
         runtime.scoutedDrivers = [];
-        const { finalBalance, safeEvents } = await this.repo.commitRuntime(
-          email,
-          runtime,
-          []
-        );
+        const { finalBalance, safeEvents } = await this.repo.commitRuntime(email, runtime, []);
         this._emitLive(runtime, safeEvents, finalBalance);
 
         socket.emit('fleet-result', {
@@ -594,10 +576,7 @@ class TaxiService {
 
     try {
       await this._withLock(email, async () => {
-        const runtime = await this.getOrCreateRuntime(
-          email,
-          socket.data.displayName
-        );
+        const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
         const fleetId = data.vehicle.fleetId;
         const driverKey = data.driverId || data.driverName;
 
@@ -653,16 +632,9 @@ class TaxiService {
 
     try {
       await this._withLock(email, async () => {
-        const runtime = await this.getOrCreateRuntime(
-          email,
-          socket.data.displayName
-        );
+        const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
         runtime.unassignDriver(data.driverId || data.driverName);
-        const { finalBalance, safeEvents } = await this.repo.commitRuntime(
-          email,
-          runtime,
-          []
-        );
+        const { finalBalance, safeEvents } = await this.repo.commitRuntime(email, runtime, []);
         scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
         this._emitLive(runtime, safeEvents, finalBalance);
 
@@ -693,26 +665,16 @@ class TaxiService {
 
     try {
       await this._withLock(email, async () => {
-        const runtime = await this.getOrCreateRuntime(
-          email,
-          socket.data.displayName
-        );
+        const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
         runtime.hireDrivers(driversToHire);
-        const { finalBalance, safeEvents } = await this.repo.commitRuntime(
-          email,
-          runtime,
-          []
-        );
+        const { finalBalance, safeEvents } = await this.repo.commitRuntime(email, runtime, []);
 
-        // CRITICAL: notify scheduler so satisfaction decay starts immediately
         scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
         this._emitLive(runtime, safeEvents, finalBalance);
 
         socket.emit('fleet-result', {
           success: true,
-          message: `Hired ${driversToHire.length} driver${
-            driversToHire.length > 1 ? 's' : ''
-          }!`,
+          message: `Hired ${driversToHire.length} driver${driversToHire.length > 1 ? 's' : ''}!`,
         });
       });
     } catch (err) {
@@ -737,25 +699,16 @@ class TaxiService {
 
     try {
       await this._withLock(email, async () => {
-        const runtime = await this.getOrCreateRuntime(
-          email,
-          socket.data.displayName
-        );
+        const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
         const ids = driversToFire.map(d => d.driverId).filter(Boolean);
         runtime.fireDrivers(ids);
-        const { finalBalance, safeEvents } = await this.repo.commitRuntime(
-          email,
-          runtime,
-          []
-        );
+        const { finalBalance, safeEvents } = await this.repo.commitRuntime(email, runtime, []);
         scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
         this._emitLive(runtime, safeEvents, finalBalance);
 
         socket.emit('fleet-result', {
           success: true,
-          message: `Fired ${driversToFire.length} driver${
-            driversToFire.length > 1 ? 's' : ''
-          }!`,
+          message: `Fired ${driversToFire.length} driver${driversToFire.length > 1 ? 's' : ''}!`,
         });
       });
     } catch (err) {
@@ -797,7 +750,6 @@ class TaxiService {
       await this.handleFireDrivers(db, socket, payload);
     });
 
-    // Safety-net request from client
     socket.on('request-taxi-state', async () => {
       const email = socket.data.email;
       if (!email) return;
@@ -816,7 +768,7 @@ class TaxiService {
       const runtime = scheduler.runtimes.get(email);
       if (runtime) {
         try {
-          await this.repo.commitRuntime(email, runtime, []);
+          await this.repo.commitRuntime(email, runtime, []); // also saves to Redis
         } catch (err) {
           console.error(`[TAXI DISCONNECT COMMIT] ${email}:`, err);
           await this._resyncRuntime(email);

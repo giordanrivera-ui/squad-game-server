@@ -2,25 +2,82 @@
 
 const admin = require('firebase-admin');
 const { prepareMoneyEvents } = require('../domain/formulas');
+const { hasAdvancedBookkeeping } = require('../../utils');
+const { redisClient } = require('../../redis');   // ← adjust path if needed
 
 /**
- * All Firestore I/O for the taxi system lives here.
+ * All Firestore + Redis I/O for the taxi system lives here.
  */
 class TaxiRepository {
   constructor(db) {
     this.db = db;
   }
 
+  // ------------------------------------------------------------------
+  // REDIS HELPERS
+  // ------------------------------------------------------------------
+
+  async saveToRedis(email, runtime) {
+    try {
+      const key = `taxi:state:${email}`;
+      const data = runtime.toFirestore();
+      await redisClient.set(key, JSON.stringify(data));
+    } catch (err) {
+      console.error(`[TAXI REDIS SAVE] ${email}:`, err.message);
+    }
+  }
+
+  async loadFromRedis(email) {
+    try {
+      const key = `taxi:state:${email}`;
+      const raw = await redisClient.get(key);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch (err) {
+      console.error(`[TAXI REDIS LOAD] ${email}:`, err.message);
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // FIRESTORE METHODS (kept for money + permanent data)
+  // ------------------------------------------------------------------
+
   async loadTaxiState(email) {
+    // 1. Try Redis first (fast)
+    const fromRedis = await this.loadFromRedis(email);
+    if (fromRedis) return fromRedis;
+
+    // 2. Fallback to Firestore
     const snap = await this.db.collection('taxiStates').doc(email).get();
     if (!snap.exists) return null;
-    return snap.data();
+
+    const data = snap.data();
+
+    // Also put it into Redis for next time
+    try {
+      await redisClient.set(`taxi:state:${email}`, JSON.stringify(data));
+    } catch (e) {}
+
+    return data;
   }
 
   async ensureTaxiState(email, initial = {}) {
+    // Try Redis first
+    const fromRedis = await this.loadFromRedis(email);
+    if (fromRedis) return fromRedis;
+
     const ref = this.db.collection('taxiStates').doc(email);
     const snap = await ref.get();
-    if (snap.exists) return snap.data();
+
+    if (snap.exists) {
+      const data = snap.data();
+      // Cache in Redis
+      try {
+        await redisClient.set(`taxi:state:${email}`, JSON.stringify(data));
+      } catch (e) {}
+      return data;
+    }
 
     const data = {
       fleet: [],
@@ -30,95 +87,85 @@ class TaxiRepository {
       updatedAt: Date.now(),
       ...initial,
     };
+
     await ref.set(data);
+
+    // Also save to Redis
+    try {
+      await redisClient.set(`taxi:state:${email}`, JSON.stringify(data));
+    } catch (e) {}
+
     return data;
   }
 
-  /**
-   * Lightweight rebuild helper.
-   * Returns every taxiStates document that currently has at least one
-   * pending job/contract/satisfaction event. Also forces discovery of
-   * already-expired leave times so offline drivers leave on time.
-   */
   async getAllPendingTimestamps() {
-  const snap = await this.db
-    .collection('taxiStates')
-    .where('nextJobEventTime', '!=', null)
-    .get();
-  const result = [];
-  const now = Date.now();
+    const snap = await this.db
+      .collection('taxiStates')
+      .where('nextJobEventTime', '!=', null)
+      .get();
 
-  for (const doc of snap.docs) {
-    const d = doc.data();
-    let nextJob =
-      typeof d.nextJobEventTime === 'number' && d.nextJobEventTime > 0
-        ? d.nextJobEventTime
-        : null;
+    const result = [];
+    const now = Date.now();
 
-    // Always recompute the earliest satisfaction event from the real data.
-    // This is the core fix for the offline discovery hole.
-    const hired = Array.isArray(d.hiredDrivers) ? d.hiredDrivers : [];
-    const fleet = Array.isArray(d.fleet) ? d.fleet : [];
-    let satEarliest = null;
+    for (const doc of snap.docs) {
+      const d = doc.data();
+      let nextJob =
+        typeof d.nextJobEventTime === 'number' && d.nextJobEventTime > 0
+          ? d.nextJobEventTime
+          : null;
 
-    for (const driver of hired) {
-      const isAssigned = fleet.some(
-        v =>
-          (v.assignedDriverId && v.assignedDriverId === driver.driverId) ||
-          (v.assignedDriverName && v.assignedDriverName === driver.name)
-      );
-      if (isAssigned) continue;
+      const hired = Array.isArray(d.hiredDrivers) ? d.hiredDrivers : [];
+      const fleet = Array.isArray(d.fleet) ? d.fleet : [];
+      let satEarliest = null;
 
-      const last = driver.lastSatisfactionUpdate || now;
-      const sat = driver.jobSatisfaction ?? 150;
+      for (const driver of hired) {
+        const isAssigned = fleet.some(
+          v =>
+            (v.assignedDriverId && v.assignedDriverId === driver.driverId) ||
+            (v.assignedDriverName && v.assignedDriverName === driver.name)
+        );
+        if (isAssigned) continue;
 
-      if (sat <= 0) {
-        if (typeof driver.satisfactionZeroSince === 'number') {
-          const leaveAt = driver.satisfactionZeroSince + 24 * 60 * 60 * 1000;
-          if (satEarliest === null || leaveAt < satEarliest) {
-            satEarliest = leaveAt;
+        const last = driver.lastSatisfactionUpdate || now;
+        const sat = driver.jobSatisfaction ?? 150;
+
+        if (sat <= 0) {
+          if (typeof driver.satisfactionZeroSince === 'number') {
+            const leaveAt = driver.satisfactionZeroSince + 24 * 60 * 60 * 1000;
+            if (satEarliest === null || leaveAt < satEarliest) {
+              satEarliest = leaveAt;
+            }
+          } else {
+            if (satEarliest === null || now < satEarliest) {
+              satEarliest = now;
+            }
           }
         } else {
-          // Force immediate process
-          if (satEarliest === null || now < satEarliest) {
-            satEarliest = now;
+          const nextDrop = last + 3_600_000;
+          const effective = nextDrop <= now ? now : nextDrop;
+          if (satEarliest === null || effective < satEarliest) {
+            satEarliest = effective;
           }
         }
-      } else {
-        const nextDrop = last + 3_600_000;
-        const effective = nextDrop <= now ? now : nextDrop;
-        if (satEarliest === null || effective < satEarliest) {
-          satEarliest = effective;
+      }
+
+      if (satEarliest !== null) {
+        if (nextJob === null || satEarliest < nextJob) {
+          nextJob = satEarliest;
         }
       }
-    }
 
-    // Take the earliest of the stored timestamp and the freshly calculated one
-    if (satEarliest !== null) {
-      if (nextJob === null || satEarliest < nextJob) {
-        nextJob = satEarliest;
+      if (nextJob) {
+        result.push({
+          email: doc.id,
+          nextJobEventTime: nextJob,
+        });
       }
     }
 
-    if (nextJob) {
-      result.push({
-        email: doc.id,
-        nextJobEventTime: nextJob,
-      });
-    }
+    return result;
   }
 
-  return result;
-}
-
-  /**
-   * Atomically:
-   * 1. Write the new taxi state
-   * 2. Apply balance delta
-   * 3. Write one transaction document per money event (with safety valve)
-   *
-   * @returns {{ finalBalance: number, safeEvents: Array }}
-   */
   async commitRuntime(email, runtime, moneyEvents = []) {
     const taxiRef = this.db.collection('taxiStates').doc(email);
     const playerRef = this.db.collection('players').doc(email);
@@ -126,6 +173,7 @@ class TaxiRepository {
     const safeEvents = prepareMoneyEvents(moneyEvents);
 
     let finalBalance = 0;
+    let eventsForClient = safeEvents;
 
     await this.db.runTransaction(async tx => {
       const playerSnap = await tx.get(playerRef);
@@ -133,21 +181,45 @@ class TaxiRepository {
         throw new Error('Player not found');
       }
 
-      const currentBalance = playerSnap.data().balance || 0;
+      const playerData = playerSnap.data();
+      const currentBalance = playerData.balance || 0;
       let running = currentBalance;
       let totalDelta = 0;
 
-      for (const ev of safeEvents) {
-        running += ev.amount;
-        totalDelta += ev.amount;
+      const hasAdvanced = hasAdvancedBookkeeping(playerData);
+
+      if (hasAdvanced || safeEvents.length <= 1) {
+        for (const ev of safeEvents) {
+          running += ev.amount;
+          totalDelta += ev.amount;
+
+          const txRef = playerRef.collection('transactions').doc();
+          tx.set(txRef, {
+            amount: ev.amount,
+            description: ev.description,
+            balanceAfter: running,
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        }
+      } else {
+        const totalAmount = safeEvents.reduce((sum, e) => sum + e.amount, 0);
+        running += totalAmount;
+        totalDelta = totalAmount;
+
+        const jobCount = safeEvents.filter(e => e.amount > 0).length;
+        const description = jobCount > 0
+          ? `Taxi activity (${jobCount} jobs)`
+          : 'Taxi activity';
 
         const txRef = playerRef.collection('transactions').doc();
         tx.set(txRef, {
-          amount: ev.amount,
-          description: ev.description,
+          amount: totalAmount,
+          description,
           balanceAfter: running,
           timestamp: admin.firestore.FieldValue.serverTimestamp(),
         });
+
+        eventsForClient = [{ amount: totalAmount, description }];
       }
 
       if (totalDelta !== 0) {
@@ -160,15 +232,12 @@ class TaxiRepository {
       finalBalance = running;
     });
 
-    return { finalBalance, safeEvents };
+    // Also save the live state to Redis
+    await this.saveToRedis(email, runtime);
+
+    return { finalBalance, safeEvents: eventsForClient };
   }
 
-  /**
-   * Used by handlers that also need to touch the player document
-   * (inventory moves, scouting cost, etc.).
-   *
-   * @returns {{ finalBalance: number, safeEvents: Array }}
-   */
   async runPlayerAndTaxiTransaction(email, runtime, moneyEvents, playerMutator) {
     const taxiRef = this.db.collection('taxiStates').doc(email);
     const playerRef = this.db.collection('players').doc(email);
@@ -176,6 +245,7 @@ class TaxiRepository {
     const safeEvents = prepareMoneyEvents(moneyEvents);
 
     let finalBalance = 0;
+    let eventsForClient = safeEvents;
 
     await this.db.runTransaction(async tx => {
       const playerSnap = await tx.get(playerRef);
@@ -188,21 +258,42 @@ class TaxiRepository {
       let running = currentBalance;
       let totalDelta = 0;
 
-      // Taxi money events first
-      for (const ev of safeEvents) {
-        running += ev.amount;
-        totalDelta += ev.amount;
+      const hasAdvanced = hasAdvancedBookkeeping(playerData);
+
+      if (hasAdvanced || safeEvents.length <= 1) {
+        for (const ev of safeEvents) {
+          running += ev.amount;
+          totalDelta += ev.amount;
+
+          const txRef = playerRef.collection('transactions').doc();
+          tx.set(txRef, {
+            amount: ev.amount,
+            description: ev.description,
+            balanceAfter: running,
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        }
+      } else {
+        const totalAmount = safeEvents.reduce((sum, e) => sum + e.amount, 0);
+        running += totalAmount;
+        totalDelta += totalAmount;
+
+        const jobCount = safeEvents.filter(e => e.amount > 0).length;
+        const description = jobCount > 0
+          ? `Taxi activity (${jobCount} jobs)`
+          : 'Taxi activity';
 
         const txRef = playerRef.collection('transactions').doc();
         tx.set(txRef, {
-          amount: ev.amount,
-          description: ev.description,
+          amount: totalAmount,
+          description,
           balanceAfter: running,
           timestamp: admin.firestore.FieldValue.serverTimestamp(),
         });
+
+        eventsForClient = [{ amount: totalAmount, description }];
       }
 
-      // Let the caller mutate the player document (inventory, extra cost, etc.)
       const extra = playerMutator
         ? playerMutator(tx, playerRef, playerData, running)
         : { extraDelta: 0, extraDescription: null };
@@ -232,7 +323,10 @@ class TaxiRepository {
       finalBalance = running;
     });
 
-    return { finalBalance, safeEvents };
+    // Also save the live state to Redis
+    await this.saveToRedis(email, runtime);
+
+    return { finalBalance, safeEvents: eventsForClient };
   }
 }
 

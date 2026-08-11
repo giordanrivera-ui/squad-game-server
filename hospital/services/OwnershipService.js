@@ -2,6 +2,8 @@
  * OwnershipService – claim, release, service toggles, custom costs/durations,
  * epinephrine quality selection.
  * All validation rules and messages match the original exactly.
+ *
+ * Updated: Flushes hospital income buffer on release.
  */
 
 const { getAvailableBalance } = require('../../utils');
@@ -12,6 +14,7 @@ const {
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
 const { timerService } = require('./TimerService');
+const { flushOrClearBufferForOwner } = require('./HospitalIncomeBuffer');
 
 class OwnershipService {
   async claimHospital(socket, data) {
@@ -41,7 +44,6 @@ class OwnershipService {
       return;
     }
 
-    // Claim it (exact original defaults)
     timerService.cancelAllForHospital(docId);
 
     await hospitalRepository.update(docId, (h) => {
@@ -69,6 +71,13 @@ class OwnershipService {
     if (!hospital.isOwnedBy(email)) {
       socket.emit('error', { message: 'You do not own this hospital.' });
       return;
+    }
+
+    // Flush any pending income history before ownership is cleared
+    // (we pass null for onlineSockets here – the flush will still write to Firestore)
+    const db = hospitalRepository.db; // assumes repository has .db after initialize
+    if (db) {
+      await flushOrClearBufferForOwner(db, email, null);
     }
 
     await hospitalRepository.update(docId, (h) => {
@@ -100,7 +109,6 @@ class OwnershipService {
       return;
     }
 
-    // Special check when enabling Injury Healing
     if (field === 'offerInjuryHealing' && value === true) {
       const playerDoc = await db.collection('players').doc(email).get();
       const playerData = playerDoc.exists ? playerDoc.data() : {};

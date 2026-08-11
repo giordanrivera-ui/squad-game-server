@@ -226,7 +226,11 @@ class SocketService {
       if (data.containsKey('nextJobEventTime')) {
         current['nextJobEventTime'] = data['nextJobEventTime'];
       }
-      if (data['effectiveBalance'] != null) {
+
+      // Prefer the new "balance" field, fall back to old "effectiveBalance"
+      if (data['balance'] != null) {
+        current['balance'] = (data['balance'] as num).toInt();
+      } else if (data['effectiveBalance'] != null) {
         current['balance'] = (data['effectiveBalance'] as num).toInt();
       }
 

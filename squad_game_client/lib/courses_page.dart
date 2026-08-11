@@ -33,9 +33,12 @@ class _CoursesPageState extends State<CoursesPage> {
         return 'assets/Advanced Team Synergy.jpg';
       case "exceptional-team-synergy":
         return 'assets/Exceptional Team Synergy.jpg';
-      // Add more courses here if you add images later
+      case "bookkeeping":
+        return 'assets/Bookkeeping.jpg';
+      case "advanced-bookkeeping":
+        return 'assets/Advanced Bookkeeping.jpg';
       default:
-        return 'assets/default_course.jpg'; // fallback (you can remove this line if you want)
+        return 'assets/default_course.jpg';
     }
   }
 
@@ -57,6 +60,11 @@ class _CoursesPageState extends State<CoursesPage> {
     "exceptional-street-tactics",
   ];
 
+  final List<String> _bookkeepingChainIds = const [
+    "bookkeeping",
+    "advanced-bookkeeping",
+  ];
+
   // Offset used when stacking completed chain courses
   static const double _hrStackOffset = -48.0;
 
@@ -64,13 +72,15 @@ class _CoursesPageState extends State<CoursesPage> {
   bool _isChainCourse(String id) {
     return _hrChainIds.contains(id) ||
            _streetTacticsChainIds.contains(id) ||
-           _teamSynergyChainIds.contains(id);
+           _teamSynergyChainIds.contains(id) ||
+           _bookkeepingChainIds.contains(id);
   }
 
   bool _areInSameChain(String id1, String id2) {
     if (_hrChainIds.contains(id1) && _hrChainIds.contains(id2)) return true;
     if (_streetTacticsChainIds.contains(id1) && _streetTacticsChainIds.contains(id2)) return true;
-    if (_teamSynergyChainIds.contains(id1) && _teamSynergyChainIds.contains(id2)) return true;  // ← ADD THIS
+    if (_teamSynergyChainIds.contains(id1) && _teamSynergyChainIds.contains(id2)) return true;
+    if (_bookkeepingChainIds.contains(id1) && _bookkeepingChainIds.contains(id2)) return true;
     return false;
   }
 
@@ -91,12 +101,10 @@ class _CoursesPageState extends State<CoursesPage> {
           final remainingMs = completionTime - SocketService().currentServerTime;
 
           if (remainingMs <= 0) {
-            // This course just finished on the client
             anyJustCompleted = true;
 
             if (["team-synergy", "advanced-team-synergy", "exceptional-team-synergy"]
                 .contains(course['id'])) {
-              // ← THIS IS THE KEY EVENT
               SocketService().notifyCourseCompleted(course['id'] as String);
             }
           }
@@ -104,10 +112,10 @@ class _CoursesPageState extends State<CoursesPage> {
       }
 
       if (anyJustCompleted || courses.any((c) => (c['status'] as String?) == 'inProgress')) {
-        SocketService().requestCourses(); // refresh list
+        SocketService().requestCourses();
       }
 
-      setState(() {}); // rebuild UI
+      setState(() {});
     });
   }
 
@@ -117,7 +125,7 @@ class _CoursesPageState extends State<CoursesPage> {
     super.dispose();
   }
 
-  // ── OVERLAY LOGIC (HR logic untouched + Street Tactics added) ──
+  // ── OVERLAY LOGIC ──
   double _getOverlayOpacity(String courseId) {
     if (!_isChainCourse(courseId)) return 0.0;
 
@@ -127,13 +135,13 @@ class _CoursesPageState extends State<CoursesPage> {
         .map((c) => c['id'] as String)
         .toSet();
 
-    // HR chain (100% unchanged)
+    // HR chain
     if (courseId == "hr-research") {
       if (completedIds.contains("hr-research-exceptional")) {
-        return 0.65; // darker overlay
+        return 0.65;
       }
       if (completedIds.contains("hr-research-advanced")) {
-        return 0.35; // normal semi-transparent
+        return 0.35;
       }
     } else if (courseId == "hr-research-advanced") {
       if (completedIds.contains("hr-research-exceptional")) {
@@ -141,7 +149,7 @@ class _CoursesPageState extends State<CoursesPage> {
       }
     }
 
-    // Street Tactics chain (exact mirror of HR)
+    // Street Tactics chain
     else if (courseId == "street-tactics") {
       if (completedIds.contains("exceptional-street-tactics")) return 0.65;
       if (completedIds.contains("advanced-street-tactics")) return 0.35;
@@ -149,6 +157,7 @@ class _CoursesPageState extends State<CoursesPage> {
       if (completedIds.contains("exceptional-street-tactics")) return 0.35;
     }
 
+    // Team Synergy chain
     else if (courseId == "team-synergy") {
       if (completedIds.contains("exceptional-team-synergy")) return 0.65;
       if (completedIds.contains("advanced-team-synergy")) return 0.35;
@@ -156,10 +165,15 @@ class _CoursesPageState extends State<CoursesPage> {
       if (completedIds.contains("exceptional-team-synergy")) return 0.35;
     }
 
+    // Bookkeeping chain
+    else if (courseId == "bookkeeping") {
+      if (completedIds.contains("advanced-bookkeeping")) return 0.35;
+    }
+
     return 0.0;
   }
 
-  // ── TIGHTER CONNECTOR LINE (unchanged) ──
+  // ── CONNECTOR LINE ──
   Widget _buildHRConnectorLine() {
     return Padding(
       padding: const EdgeInsets.only(left: 39, top: 0),
@@ -180,8 +194,8 @@ class _CoursesPageState extends State<CoursesPage> {
     );
   }
 
-  // ── BUILD LIST WITH STACKING + NODES + SMART CONNECTOR (now supports BOTH chains) ──
-    List<Widget> _buildCoursesWithConnector(List<Map<String, dynamic>> courses) {
+  // ── BUILD LIST WITH STACKING + NODES + CONNECTOR ──
+  List<Widget> _buildCoursesWithConnector(List<Map<String, dynamic>> courses) {
     final List<Widget> widgets = [];
     double accumulatedCompensation = 0.0;
 
@@ -202,7 +216,6 @@ class _CoursesPageState extends State<CoursesPage> {
         }
       }
 
-      // Node visibility (unchanged)
       bool showBottomNode = false;
       bool showTopNode = false;
 
@@ -210,7 +223,7 @@ class _CoursesPageState extends State<CoursesPage> {
         final nextCourse = courses[i + 1];
         final nextId = nextCourse['id'] as String;
 
-        if (_areInSameChain(id, nextId) && 
+        if (_areInSameChain(id, nextId) &&
             (nextCourse['status'] as String?) != 'completed') {
           showBottomNode = true;
         }
@@ -239,17 +252,14 @@ class _CoursesPageState extends State<CoursesPage> {
         accumulatedCompensation += _hrStackOffset;
       }
 
-      // ==================== FIXED: Connector now gets the same offset ====================
       if (isChain && isCompleted && i < courses.length - 1) {
         final nextCourse = courses[i + 1];
         final nextId = nextCourse['id'] as String;
 
-        if (_areInSameChain(id, nextId) && 
+        if (_areInSameChain(id, nextId) &&
             (nextCourse['status'] as String?) != 'completed') {
-          
-          // Apply the exact same vertical shift that the next card will receive
           final connector = _buildHRConnectorLine();
-          final double totalOffset = accumulatedCompensation;   // this is the key
+          final double totalOffset = accumulatedCompensation;
 
           widgets.add(
             totalOffset != 0.0
@@ -264,7 +274,7 @@ class _CoursesPageState extends State<CoursesPage> {
     }
     return widgets;
   }
-  
+
   @override
   Widget build(BuildContext context) {
     final courses = SocketService().coursesNotifier.value;
@@ -297,7 +307,7 @@ class _CoursesPageState extends State<CoursesPage> {
     double stackOffset = 0.0,
     double topCompensationOffset = 0.0,
     double overlayOpacity = 0.0,
-    }) {
+  }) {
     String status = course['status'] as String? ?? 'available';
     int? completionTime = course['completionTime'] as int?;
 
@@ -306,7 +316,7 @@ class _CoursesPageState extends State<CoursesPage> {
       if (remainingMs <= 0) status = 'completed';
     }
 
-    // ── NODE BUILDER (amber circles) ──
+    // ── NODE BUILDER ──
     Widget buildNode({required bool isTop}) {
       return Positioned(
         top: isTop ? -10 : null,
@@ -402,7 +412,7 @@ class _CoursesPageState extends State<CoursesPage> {
           : card;
     }
 
-    // ── COMPLETED CARD (with requested semi-transparent overlay) ──
+    // ── COMPLETED CARD ──
     if (status == 'completed') {
       Widget card = Card(
         margin: EdgeInsets.only(
@@ -433,8 +443,6 @@ class _CoursesPageState extends State<CoursesPage> {
                 ],
               ),
             ),
-            
-            // ── SEMI-TRANSPARENT OVERLAY (applied only to completed chain courses) ──
             if (overlayOpacity > 0.0)
               Positioned.fill(
                 child: Container(
@@ -443,7 +451,6 @@ class _CoursesPageState extends State<CoursesPage> {
                   ),
                 ),
               ),
-            
             if (showTopConnectorNode) buildNode(isTop: true),
             if (showBottomConnectorNode) buildNode(isTop: false),
           ],
@@ -454,11 +461,9 @@ class _CoursesPageState extends State<CoursesPage> {
       return totalOffset != 0.0
           ? Transform.translate(offset: Offset(0, totalOffset), child: card)
           : card;
-
-      
     }
 
-        // ── AVAILABLE CARD (with image) ──
+    // ── AVAILABLE CARD ──
     Widget card = Card(
       margin: EdgeInsets.only(
         bottom: showBottomConnectorNode ? -4 : (stackOffset < 0 ? 8 : 16),
@@ -469,7 +474,7 @@ class _CoursesPageState extends State<CoursesPage> {
         children: [
           InkWell(
             onTap: () async {
-              // Validation for Advanced HR (UNTOUCHED)
+              // Validation for Advanced HR
               if (course['id'] == "hr-research-advanced") {
                 final stats = SocketService().statsNotifier.value;
                 final List<String> missing = [];
@@ -481,7 +486,7 @@ class _CoursesPageState extends State<CoursesPage> {
                 if (!basicCompleted) missing.add("completed Human Resource Research");
 
                 if (missing.isNotEmpty) {
-                  final message = missing.length == 1 
+                  final message = missing.length == 1
                       ? "You need ${missing[0]} to enroll in Advanced Human Resource Research."
                       : "You are missing: ${missing.join(', ')} to enroll in Advanced Human Resource Research.";
 
@@ -492,7 +497,7 @@ class _CoursesPageState extends State<CoursesPage> {
                 }
               }
 
-              // Validation for Exceptional HR (UNTOUCHED)
+              // Validation for Exceptional HR
               if (course['id'] == "hr-research-exceptional") {
                 final stats = SocketService().statsNotifier.value;
                 final List<String> missing = [];
@@ -506,7 +511,7 @@ class _CoursesPageState extends State<CoursesPage> {
                 if (!advancedCompleted) missing.add("completed Advanced Human Resource Research");
 
                 if (missing.isNotEmpty) {
-                  final message = missing.length == 1 
+                  final message = missing.length == 1
                       ? "You need ${missing[0]} to enroll in Exceptional Human Resource Research."
                       : "You are missing: ${missing.join(', ')} to enroll in Exceptional Human Resource Research.";
 
@@ -517,7 +522,7 @@ class _CoursesPageState extends State<CoursesPage> {
                 }
               }
 
-              // ==================== NEW: Street Tactics client validation (exact mirror) ====================
+              // Street Tactics validation
               if (course['id'] == "advanced-street-tactics") {
                 final stats = SocketService().statsNotifier.value;
                 final List<String> missing = [];
@@ -532,7 +537,7 @@ class _CoursesPageState extends State<CoursesPage> {
                 if (!basicCompleted) missing.add("completed Street Tactics");
 
                 if (missing.isNotEmpty) {
-                  final message = missing.length == 1 
+                  final message = missing.length == 1
                       ? "You need ${missing[0]} to enroll in Advanced Street Tactics."
                       : "You are missing: ${missing.join(', ')} to enroll in Advanced Street Tactics.";
 
@@ -557,9 +562,34 @@ class _CoursesPageState extends State<CoursesPage> {
                 if (!advancedCompleted) missing.add("completed Advanced Street Tactics");
 
                 if (missing.isNotEmpty) {
-                  final message = missing.length == 1 
+                  final message = missing.length == 1
                       ? "You need ${missing[0]} to enroll in Exceptional Street Tactics."
                       : "You are missing: ${missing.join(', ')} to enroll in Exceptional Street Tactics.";
+
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(message), backgroundColor: Colors.orange),
+                  );
+                  return;
+                }
+              }
+
+              // ==================== Bookkeeping validation ====================
+              if (course['id'] == "advanced-bookkeeping") {
+                final stats = SocketService().statsNotifier.value;
+                final List<String> missing = [];
+
+                if ((stats['balance'] ?? 0) < 6000) missing.add("\$6000");
+
+                final basicCompleted = (stats['completedCourses'] ?? [])
+                    .any((c) => c['id'] == "bookkeeping" &&
+                        (c['completionTime'] ?? 0) <= SocketService().currentServerTime);
+
+                if (!basicCompleted) missing.add("completed Bookkeeping");
+
+                if (missing.isNotEmpty) {
+                  final message = missing.length == 1
+                      ? "You need ${missing[0]} to enroll in Advanced Bookkeeping."
+                      : "You are missing: ${missing.join(', ')} to enroll in Advanced Bookkeeping.";
 
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text(message), backgroundColor: Colors.orange),
@@ -573,10 +603,9 @@ class _CoursesPageState extends State<CoursesPage> {
             borderRadius: BorderRadius.circular(16),
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: Row(   // ← Changed to Row so image sits nicely on the left
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // NEW: Course Image (only appears on available cards)
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
                     child: Image.asset(
@@ -593,8 +622,6 @@ class _CoursesPageState extends State<CoursesPage> {
                     ),
                   ),
                   const SizedBox(width: 16),
-
-                  // Text content (unchanged layout, just shifted right)
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -642,7 +669,7 @@ class _CoursesPageState extends State<CoursesPage> {
         ],
       ),
     );
-    
+
     final double totalOffset = stackOffset + topCompensationOffset;
     return totalOffset != 0.0
         ? Transform.translate(offset: Offset(0, totalOffset), child: card)

@@ -1,9 +1,9 @@
 const admin = require('firebase-admin');
-const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze } = require('./utils');
+const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, hasAdvancedBookkeeping } = require('./utils');
 
 // ==================== BOND CONFIGURATION ====================
-const BOND_MATURITY_MS = 64 * 60 * 1000;
-const BOND_PAYMENT_INTERVAL_MS = 16 * 60 * 1000;
+const BOND_MATURITY_MS = 80 * 60 * 1000;
+const BOND_PAYMENT_INTERVAL_MS = 20 * 60 * 1000;
 const BOND_NUM_PAYMENTS = 4;
 const BOND_MARKET_COOLDOWN_MS = 2 * 60 * 1000;
 const PROCESS_CONCURRENCY = 15;
@@ -349,7 +349,7 @@ async function processPlayerBondPayments(email, now) {
       const totalRefund = couponOnlyTotal + maturityTotal;
       const nextPaymentTime = getEarliestNextPaymentTime(updatedBonds);
 
-      if (totalRefund > 0) {
+            if (totalRefund > 0) {
         transaction.update(playerDocRef, {
           balance: admin.firestore.FieldValue.increment(totalRefund),
           ownedBonds: updatedBonds,
@@ -358,22 +358,37 @@ async function processPlayerBondPayments(email, now) {
         });
 
         const oldBalance = p.balance || 0;
+        const hasAdvanced = hasAdvancedBookkeeping(p);
 
-        if (couponOnlyTotal > 0) {
+        if (hasAdvanced) {
+          // Player has Advanced Bookkeeping → write detailed entries
+          if (couponOnlyTotal > 0) {
+            const txRef = playerDocRef.collection('transactions').doc();
+            transaction.set(txRef, {
+              amount: couponOnlyTotal,
+              description: 'Bond Coupon Payment',
+              balanceAfter: oldBalance + couponOnlyTotal,
+              timestamp: admin.firestore.FieldValue.serverTimestamp()
+            });
+          }
+
+          if (maturityTotal > 0) {
+            const txRef = playerDocRef.collection('transactions').doc();
+            transaction.set(txRef, {
+              amount: maturityTotal,
+              description: 'Bond Coupon Payment & Maturity',
+              balanceAfter: oldBalance + totalRefund,
+              timestamp: admin.firestore.FieldValue.serverTimestamp()
+            });
+          }
+        } else {
+          // Player has only Basic Bookkeeping (or none) → write one summarised entry
           const txRef = playerDocRef.collection('transactions').doc();
           transaction.set(txRef, {
-            amount: couponOnlyTotal,
-            description: 'Bond Coupon Payment',
-            balanceAfter: oldBalance + couponOnlyTotal,
-            timestamp: admin.firestore.FieldValue.serverTimestamp()
-          });
-        }
-
-        if (maturityTotal > 0) {
-          const txRef = playerDocRef.collection('transactions').doc();
-          transaction.set(txRef, {
-            amount: maturityTotal,
-            description: 'Bond Coupon Payment & Maturity',
+            amount: totalRefund,
+            description: maturityTotal > 0 
+              ? 'Bond payments (coupons + maturity)' 
+              : 'Bond Coupon Payment',
             balanceAfter: oldBalance + totalRefund,
             timestamp: admin.firestore.FieldValue.serverTimestamp()
           });

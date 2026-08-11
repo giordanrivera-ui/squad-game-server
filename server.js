@@ -12,6 +12,7 @@ const io = new Server(server, {
   pingInterval: 5000   // Ping every 5 sec to check alive
 });
 
+const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
 const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer } = require('./utils');
 const {
   properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome,
@@ -25,7 +26,7 @@ const { startTaxiScheduler, registerTaxiHandlers, taxiService, scheduler } = req
 const { 
   startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH, handleUpdateHospitalStaminaCost, handleUpdateHospitalConstitutionCost, handlePurchaseEnhancedStamina, 
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership} = require('./hospital.js');
-const { hospitalCounts } = require('./hospital_constants');
+const { hospitalCounts } = require('./hospital_constants.js');
 const { handleInitiateSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
 const { handleRequestCourses, handlePurchaseCourse } = require('./courses.js');
 const { normalLocations, travelCosts, handleTravel } = require('./travel.js');
@@ -34,7 +35,7 @@ const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetM
 const { registerRespawnHandler } = require('./respawn.js');
 const { registerSellHandlers } = require('./sell.js');
 const Human = require('./human');
-const { setupPeterTheBeggar } = require('./peterthebeggar');
+const { setupPeterTheBeggar } = require('./peterthebeggar.js');
 const { registerDeliverJusticeHandlers, cleanupExpiredLootDecision, processLootDecision } = require('./deliver_justice');
 
 // Firebase Admin
@@ -338,6 +339,8 @@ const onlineSockets = new Map();
 // ==================== START ALL AUTO-CHECKERS ====================
 (async () => {
   try {
+    await connectRedis();
+    
     await initializeHospitalSystem(db, io);
 
     await rebuildBondScheduler(db);
