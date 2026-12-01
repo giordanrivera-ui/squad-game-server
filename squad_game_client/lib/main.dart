@@ -231,6 +231,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   Timer? _incomeTimer;
   Timer? _globalIncomeTimer;  // App-wide per-second checker
   Timer? _dashboardTimer;
+  bool _incomeClaimWaiting = false;
+  DateTime? _lastIncomeClaimAttempt;
 
   bool _isTxHistoryMinimized = false;   // Controls minimize state
 
@@ -1210,25 +1212,39 @@ void _showPeterSighting() {
     );
   }
 
-  // Check if any property is due and claim (using server sync)
+  // Ask the server to pay rent that is actually due.
+  // Asks once, then waits. A lost reply is retried after 20 seconds, not every second.
   void _checkForDueIncome() {
-    final currentStats = _socketService.statsNotifier.value;  // NEW: Use the smart box
+    final currentStats = _socketService.statsNotifier.value;
     final claims = currentStats['propertyClaims'] as List<dynamic>? ?? [];
     final nowMs = _socketService.currentServerTime;
+    final interval = _socketService.claimIntervalMs;
 
     bool isDue = false;
     for (final claim in claims) {
-      final lastClaim = claim['lastClaim'] as int? ?? 0;
-      final elapsedMs = nowMs - lastClaim;
-      if (elapsedMs >= 120000) {  // Use 2 min ms (match server)
+      if (claim is! Map) continue;
+      final lastClaim = (claim['lastClaim'] as num?)?.toInt() ?? 0;
+      if (nowMs - lastClaim >= interval) {
         isDue = true;
         break;
       }
     }
 
-    if (isDue) {
-      _socketService.claimIncome();  // Trigger if any due
+    if (!isDue) {
+      _incomeClaimWaiting = false;
+      return;
     }
+
+    final now = DateTime.now();
+    if (_incomeClaimWaiting &&
+        _lastIncomeClaimAttempt != null &&
+        now.difference(_lastIncomeClaimAttempt!) < const Duration(seconds: 20)) {
+      return;
+    }
+
+    _incomeClaimWaiting = true;
+    _lastIncomeClaimAttempt = now;
+    _socketService.claimIncome();
   }
 
   @override

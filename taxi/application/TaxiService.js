@@ -4,7 +4,12 @@ const { generateRandomDriver } = require('../../drivers'); // adjust path if nee
 const { TaxiRuntime } = require('../domain/TaxiRuntime');
 const { scheduler } = require('../infrastructure/Scheduler');
 const { TaxiRepository } = require('../infrastructure/TaxiRepository');
-const { CONTRACT_OPTIONS_HOURS } = require('../constants');
+const {
+  CONTRACT_OPTIONS_HOURS,
+  TAXI_OFFLINE_FLUSH_INTERVAL_MS,
+  TAXI_OFFLINE_FLUSH_BATCH_SIZE,
+  PROCESS_CONCURRENCY,
+} = require('../constants');
 
 class TaxiService {
   constructor() {
@@ -14,6 +19,8 @@ class TaxiService {
 
     /** @type {Map<string, Promise>} */
     this._locks = new Map();
+
+    this._flushInterval = null;
   }
 
   // ------------------------------------------------------------------
@@ -54,8 +61,10 @@ class TaxiService {
   }
 
   _maybeReleaseRuntime(email) {
+    // Keep the pending timestamp so offline simulation continues,
+    // but drop the heavy in-memory runtime object to avoid leaks.
     if (!this._isPlayerOnline(email)) {
-      scheduler.unregisterRuntime(email);
+      scheduler.runtimes.delete(email);
     }
   }
 
@@ -64,7 +73,7 @@ class TaxiService {
   // ------------------------------------------------------------------
   async _resyncRuntime(email) {
     try {
-      const data = await this.repo.loadTaxiState(email); // already tries Redis first
+      const data = await this.repo.loadTaxiState(email);
       if (!data) {
         scheduler.unregisterRuntime(email);
         scheduler.notifyJobChanged(email, null);
@@ -97,7 +106,18 @@ class TaxiService {
     await this.rebuildPendingTimestamps();
     scheduler.startCleanup();
 
-    console.log('[TAXI] Contract + Satisfaction taxi service started (Redis enabled)');
+    // Durable offline flush every 5 minutes
+    this._flushInterval = setInterval(() => {
+      this._flushAllOfflinePlayers().catch(err => {
+        console.error('[TAXI FLUSH INTERVAL]', err);
+      });
+    }, TAXI_OFFLINE_FLUSH_INTERVAL_MS);
+
+    if (this._flushInterval.unref) {
+      this._flushInterval.unref();
+    }
+
+    console.log('[TAXI] Service started (Redis + Offline deferral + strong Flush enabled)');
   }
 
   async rebuildPendingTimestamps() {
@@ -112,13 +132,19 @@ class TaxiService {
 
     const now = Date.now();
     const overdue = entries.filter(e => e.nextJobEventTime <= now);
+
     if (overdue.length > 0) {
-      console.log(`[TAXI] Force-processing ${overdue.length} overdue leave/job event(s)…`);
-      const PROCESS_CONCURRENCY = 15;
-      for (let i = 0; i < overdue.length; i += PROCESS_CONCURRENCY) {
-        const batch = overdue.slice(i, i + PROCESS_CONCURRENCY);
+      console.log(`[TAXI] Force-flushing ${overdue.length} overdue offline player(s) on startup…`);
+
+      // Use the durable flush path (not the lightweight _onJobDue)
+      for (let i = 0; i < overdue.length; i += TAXI_OFFLINE_FLUSH_BATCH_SIZE) {
+        const batch = overdue.slice(i, i + TAXI_OFFLINE_FLUSH_BATCH_SIZE);
         await Promise.all(
-          batch.map(({ email }) => this._onJobDue(email, now))
+          batch.map(({ email }) =>
+            this._flushOfflinePlayer(email).catch(err => {
+              console.error(`[TAXI STARTUP FLUSH] ${email}:`, err);
+            })
+          )
         );
       }
     }
@@ -134,7 +160,6 @@ class TaxiService {
       return runtime;
     }
 
-    // loadTaxiState already tries Redis first, then Firestore
     const data = await this.repo.ensureTaxiState(email, {
       displayName: displayName || null,
     });
@@ -148,7 +173,7 @@ class TaxiService {
     let runtime = scheduler.runtimes.get(email);
     if (runtime) return runtime;
 
-    const data = await this.repo.loadTaxiState(email); // Redis first
+    const data = await this.repo.loadTaxiState(email);
     if (!data) return null;
 
     runtime = new TaxiRuntime(email, data);
@@ -157,7 +182,7 @@ class TaxiService {
   }
 
   // ------------------------------------------------------------------
-  // Core advancement
+  // Core advancement – OPTION 2 (cheap offline path)
   // ------------------------------------------------------------------
   async _onJobDue(email, now) {
     await this._withLock(email, async () => {
@@ -167,20 +192,29 @@ class TaxiService {
         return;
       }
 
+      // Always simulate (mechanics stay identical)
       const jobEvents = runtime.advanceJobs(now);
       const leftDrivers = runtime.advanceSatisfaction(now);
 
       runtime.nextJobEventTime = runtime.getEarliestJobEventTime();
       scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
 
+      const isOnline = this._isPlayerOnline(email);
+
       try {
-        const { finalBalance, safeEvents } = await this.repo.commitRuntime(
-          email,
-          runtime,
-          jobEvents
-        );
-        // commitRuntime already saves to Redis + Firestore
-        this._emitLive(runtime, safeEvents, finalBalance, leftDrivers);
+        if (isOnline) {
+          // ===== ONLINE PATH =====
+          const { finalBalance, safeEvents } = await this.repo.commitRuntime(
+            email,
+            runtime,
+            jobEvents
+          );
+          this._emitLive(runtime, safeEvents, finalBalance, leftDrivers);
+        } else {
+          // ===== OFFLINE PATH =====
+          // Only update Redis – durable write is the job of the flush
+          await this.repo.saveToRedis(email, runtime);
+        }
       } catch (err) {
         console.error(`[TAXI JOB COMMIT] ${email}:`, err);
         await this._resyncRuntime(email);
@@ -249,7 +283,7 @@ class TaxiService {
   }
 
   // ------------------------------------------------------------------
-  // Login / reconnect catch-up
+  // Login / reconnect catch-up (always commits)
   // ------------------------------------------------------------------
   async processOverdueForPlayer(email, onlineSockets, displayName = null, emitLive = true) {
     if (!email) return null;
@@ -268,7 +302,9 @@ class TaxiService {
       let safeEvents = [];
 
       try {
-        const result = await this.repo.commitRuntime(email, runtime, jobEvents);
+        const result = await this.repo.commitRuntime(email, runtime, jobEvents, {
+          forceSummarize: true,
+        });
         finalBalance = result.finalBalance;
         safeEvents = result.safeEvents;
 
@@ -295,6 +331,72 @@ class TaxiService {
         leftDrivers,
       };
     });
+  }
+
+  // ------------------------------------------------------------------
+  // Offline flush (durability) – FIXED
+  // ------------------------------------------------------------------
+  async _flushOfflinePlayer(email) {
+    return this._withLock(email, async () => {
+      // Skip if the player came online while we were waiting for the lock
+      if (this._isPlayerOnline(email)) return;
+
+      const runtime = await this._loadRuntimeForTick(email);
+      if (!runtime) {
+        scheduler.notifyJobChanged(email, null);
+        return;
+      }
+
+      const now = Date.now();
+      const jobEvents = runtime.advanceJobs(now);
+      const leftDrivers = runtime.advanceSatisfaction(now);
+      runtime.nextJobEventTime = runtime.getEarliestJobEventTime();
+
+      try {
+        // Durable write – money + state go to Firestore + Redis
+        await this.repo.commitRuntime(email, runtime, jobEvents, {
+          forceSummarize: true,
+        });
+        scheduler.notifyJobChanged(email, runtime.nextJobEventTime);
+      } catch (err) {
+        console.error(`[TAXI OFFLINE FLUSH] ${email}:`, err);
+        await this._resyncRuntime(email);
+      } finally {
+        this._maybeReleaseRuntime(email);
+      }
+    });
+  }
+
+  async _flushAllOfflinePlayers() {
+    const now = Date.now();
+    const candidates = [];
+
+    for (const [email, time] of scheduler.jobPending) {
+      if (!this._isPlayerOnline(email)) {
+        candidates.push({ email, time });
+      }
+    }
+
+    if (candidates.length === 0) return;
+
+    // Oldest first so the most overdue players are prioritised
+    candidates.sort((a, b) => a.time - b.time);
+
+    console.log(`[TAXI] Offline flush starting for ${candidates.length} player(s)`);
+
+    // Process in concurrent batches – no artificial tiny limit
+    for (let i = 0; i < candidates.length; i += TAXI_OFFLINE_FLUSH_BATCH_SIZE) {
+      const chunk = candidates.slice(i, i + TAXI_OFFLINE_FLUSH_BATCH_SIZE);
+      await Promise.all(
+        chunk.map(({ email }) =>
+          this._flushOfflinePlayer(email).catch(err => {
+            console.error(`[TAXI FLUSH BATCH] ${email}:`, err);
+          })
+        )
+      );
+    }
+
+    console.log(`[TAXI] Offline flush completed`);
   }
 
   // ------------------------------------------------------------------
@@ -768,13 +870,15 @@ class TaxiService {
       const runtime = scheduler.runtimes.get(email);
       if (runtime) {
         try {
-          await this.repo.commitRuntime(email, runtime, []); // also saves to Redis
+          // Persist last known state (no new money events)
+          await this.repo.commitRuntime(email, runtime, []);
         } catch (err) {
           console.error(`[TAXI DISCONNECT COMMIT] ${email}:`, err);
           await this._resyncRuntime(email);
         }
       }
-      scheduler.unregisterRuntime(email);
+      // Do not drop pending timestamps – offline simulation continues
+      this._maybeReleaseRuntime(email);
     });
   }
 }

@@ -177,9 +177,17 @@ const CLAIM_INTERVAL_MS = (typeof process !== 'undefined' && process.env && proc
   ? 4 * 60 * 60 * 1000
   : 2 * 60 * 1000;
 
+/** Properties whose due times fall within this window are merged for Basic Bookkeeping. */
+const PROPERTY_INCOME_BATCH_WINDOW_MS = 60 * 1000;
+
+/** If Advanced Bookkeeping would create more than this many lines in one run, fall back to a single summary. */
+const ADVANCED_PROPERTY_HISTORY_CAP = 15;
+
 module.exports = {
   PROPERTIES,
   UPGRADE_COSTS,
   UPGRADE_BOOSTS,
   CLAIM_INTERVAL_MS,
+  PROPERTY_INCOME_BATCH_WINDOW_MS,
+  ADVANCED_PROPERTY_HISTORY_CAP,
 };

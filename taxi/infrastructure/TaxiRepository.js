@@ -3,7 +3,7 @@
 const admin = require('firebase-admin');
 const { prepareMoneyEvents } = require('../domain/formulas');
 const { hasAdvancedBookkeeping } = require('../../utils');
-const { redisClient } = require('../../redis');   // ← adjust path if needed
+const { redisClient } = require('../../redis'); // ← adjust path if needed
 
 /**
  * All Firestore + Redis I/O for the taxi system lives here.
@@ -40,7 +40,7 @@ class TaxiRepository {
   }
 
   // ------------------------------------------------------------------
-  // FIRESTORE METHODS (kept for money + permanent data)
+  // FIRESTORE METHODS
   // ------------------------------------------------------------------
 
   async loadTaxiState(email) {
@@ -54,7 +54,7 @@ class TaxiRepository {
 
     const data = snap.data();
 
-    // Also put it into Redis for next time
+    // Cache in Redis for next time
     try {
       await redisClient.set(`taxi:state:${email}`, JSON.stringify(data));
     } catch (e) {}
@@ -72,7 +72,6 @@ class TaxiRepository {
 
     if (snap.exists) {
       const data = snap.data();
-      // Cache in Redis
       try {
         await redisClient.set(`taxi:state:${email}`, JSON.stringify(data));
       } catch (e) {}
@@ -90,7 +89,6 @@ class TaxiRepository {
 
     await ref.set(data);
 
-    // Also save to Redis
     try {
       await redisClient.set(`taxi:state:${email}`, JSON.stringify(data));
     } catch (e) {}
@@ -166,7 +164,18 @@ class TaxiRepository {
     return result;
   }
 
-  async commitRuntime(email, runtime, moneyEvents = []) {
+  /**
+   * Persist runtime + apply money events.
+   *
+   * @param {string} email
+   * @param {object} runtime
+   * @param {Array}  moneyEvents
+   * @param {object} [options]
+   * @param {boolean} [options.forceSummarize] - Force a single summarized history entry
+   */
+  async commitRuntime(email, runtime, moneyEvents = [], options = {}) {
+    const forceSummarize = options.forceSummarize === true;
+
     const taxiRef = this.db.collection('taxiStates').doc(email);
     const playerRef = this.db.collection('players').doc(email);
 
@@ -188,7 +197,35 @@ class TaxiRepository {
 
       const hasAdvanced = hasAdvancedBookkeeping(playerData);
 
-      if (hasAdvanced || safeEvents.length <= 1) {
+      // Decide whether to write detailed entries or a single summary
+      const shouldSummarize =
+        forceSummarize || !hasAdvanced || safeEvents.length <= 1;
+
+      if (safeEvents.length === 0) {
+        // No money movement
+      } else if (shouldSummarize) {
+        // Single summarized entry (used for offline flush / reconnect / basic bookkeeping)
+        const totalAmount = safeEvents.reduce((sum, e) => sum + e.amount, 0);
+        running += totalAmount;
+        totalDelta = totalAmount;
+
+        const jobCount = safeEvents.filter(e => e.amount > 0).length;
+        const description =
+          jobCount > 0
+            ? `Taxi activity (${jobCount} jobs)`
+            : 'Taxi activity';
+
+        const txRef = playerRef.collection('transactions').doc();
+        tx.set(txRef, {
+          amount: totalAmount,
+          description,
+          balanceAfter: running,
+          timestamp: admin.firestore.FieldValue.serverTimestamp(),
+        });
+
+        eventsForClient = [{ amount: totalAmount, description }];
+      } else {
+        // Detailed entries (Advanced Bookkeeping + live online jobs)
         for (const ev of safeEvents) {
           running += ev.amount;
           totalDelta += ev.amount;
@@ -201,25 +238,6 @@ class TaxiRepository {
             timestamp: admin.firestore.FieldValue.serverTimestamp(),
           });
         }
-      } else {
-        const totalAmount = safeEvents.reduce((sum, e) => sum + e.amount, 0);
-        running += totalAmount;
-        totalDelta = totalAmount;
-
-        const jobCount = safeEvents.filter(e => e.amount > 0).length;
-        const description = jobCount > 0
-          ? `Taxi activity (${jobCount} jobs)`
-          : 'Taxi activity';
-
-        const txRef = playerRef.collection('transactions').doc();
-        tx.set(txRef, {
-          amount: totalAmount,
-          description,
-          balanceAfter: running,
-          timestamp: admin.firestore.FieldValue.serverTimestamp(),
-        });
-
-        eventsForClient = [{ amount: totalAmount, description }];
       }
 
       if (totalDelta !== 0) {
@@ -232,12 +250,15 @@ class TaxiRepository {
       finalBalance = running;
     });
 
-    // Also save the live state to Redis
+    // Always keep Redis in sync
     await this.saveToRedis(email, runtime);
 
     return { finalBalance, safeEvents: eventsForClient };
   }
 
+  /**
+   * Combined player + taxi transaction (used by fleet / hire / contract handlers).
+   */
   async runPlayerAndTaxiTransaction(email, runtime, moneyEvents, playerMutator) {
     const taxiRef = this.db.collection('taxiStates').doc(email);
     const playerRef = this.db.collection('players').doc(email);
@@ -279,9 +300,10 @@ class TaxiRepository {
         totalDelta += totalAmount;
 
         const jobCount = safeEvents.filter(e => e.amount > 0).length;
-        const description = jobCount > 0
-          ? `Taxi activity (${jobCount} jobs)`
-          : 'Taxi activity';
+        const description =
+          jobCount > 0
+            ? `Taxi activity (${jobCount} jobs)`
+            : 'Taxi activity';
 
         const txRef = playerRef.collection('transactions').doc();
         tx.set(txRef, {
@@ -294,11 +316,12 @@ class TaxiRepository {
         eventsForClient = [{ amount: totalAmount, description }];
       }
 
+      // Allow the caller to mutate the player document (inventory, balance delta, etc.)
       const extra = playerMutator
         ? playerMutator(tx, playerRef, playerData, running)
         : { extraDelta: 0, extraDescription: null };
 
-      if (extra.extraDelta) {
+      if (extra && extra.extraDelta) {
         running += extra.extraDelta;
         totalDelta += extra.extraDelta;
 
@@ -323,7 +346,7 @@ class TaxiRepository {
       finalBalance = running;
     });
 
-    // Also save the live state to Redis
+    // Keep Redis in sync
     await this.saveToRedis(email, runtime);
 
     return { finalBalance, safeEvents: eventsForClient };

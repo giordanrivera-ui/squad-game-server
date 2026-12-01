@@ -37,6 +37,12 @@ class _CoursesPageState extends State<CoursesPage> {
         return 'assets/Bookkeeping.jpg';
       case "advanced-bookkeeping":
         return 'assets/Advanced Bookkeeping.jpg';
+      case "property-acumen":
+        return 'assets/Estate Management.jpg';
+      case "advanced-property-acumen":
+        return 'assets/Advanced Estate Management.jpg';
+      case "exceptional-property-acumen":
+        return 'assets/Exceptional Estate Management.jpg';
       default:
         return 'assets/default_course.jpg';
     }
@@ -65,6 +71,12 @@ class _CoursesPageState extends State<CoursesPage> {
     "advanced-bookkeeping",
   ];
 
+  final List<String> _estateChainIds = const [
+    "property-acumen",
+    "advanced-property-acumen",
+    "exceptional-property-acumen",
+  ];
+
   // Offset used when stacking completed chain courses
   static const double _hrStackOffset = -48.0;
 
@@ -73,7 +85,8 @@ class _CoursesPageState extends State<CoursesPage> {
     return _hrChainIds.contains(id) ||
            _streetTacticsChainIds.contains(id) ||
            _teamSynergyChainIds.contains(id) ||
-           _bookkeepingChainIds.contains(id);
+           _bookkeepingChainIds.contains(id) ||
+           _estateChainIds.contains(id);
   }
 
   bool _areInSameChain(String id1, String id2) {
@@ -81,6 +94,7 @@ class _CoursesPageState extends State<CoursesPage> {
     if (_streetTacticsChainIds.contains(id1) && _streetTacticsChainIds.contains(id2)) return true;
     if (_teamSynergyChainIds.contains(id1) && _teamSynergyChainIds.contains(id2)) return true;
     if (_bookkeepingChainIds.contains(id1) && _bookkeepingChainIds.contains(id2)) return true;
+    if (_estateChainIds.contains(id1) && _estateChainIds.contains(id2)) return true;
     return false;
   }
 
@@ -103,8 +117,15 @@ class _CoursesPageState extends State<CoursesPage> {
           if (remainingMs <= 0) {
             anyJustCompleted = true;
 
-            if (["team-synergy", "advanced-team-synergy", "exceptional-team-synergy"]
-                .contains(course['id'])) {
+            const watched = [
+              "team-synergy",
+              "advanced-team-synergy",
+              "exceptional-team-synergy",
+              "property-acumen",
+              "advanced-property-acumen",
+              "exceptional-property-acumen",
+            ];
+            if (watched.contains(course['id'])) {
               SocketService().notifyCourseCompleted(course['id'] as String);
             }
           }
@@ -168,6 +189,14 @@ class _CoursesPageState extends State<CoursesPage> {
     // Bookkeeping chain
     else if (courseId == "bookkeeping") {
       if (completedIds.contains("advanced-bookkeeping")) return 0.35;
+    }
+
+    // Estate Management chain
+    else if (courseId == "property-acumen") {
+      if (completedIds.contains("exceptional-property-acumen")) return 0.65;
+      if (completedIds.contains("advanced-property-acumen")) return 0.35;
+    } else if (courseId == "advanced-property-acumen") {
+      if (completedIds.contains("exceptional-property-acumen")) return 0.35;
     }
 
     return 0.0;
@@ -568,6 +597,57 @@ class _CoursesPageState extends State<CoursesPage> {
 
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text(message), backgroundColor: Colors.orange),
+                  );
+                  return;
+                }
+              }
+
+              if (course['id'] == "property-acumen") {
+                final stats = SocketService().statsNotifier.value;
+                if ((stats['intelligence'] ?? 0) < 2) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('You need Intelligence level of 2 to enroll in Estate Management.'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                  return;
+                }
+              }
+
+              if (course['id'] == "advanced-property-acumen") {
+                final stats = SocketService().statsNotifier.value;
+                final List<String> missing = [];
+                if ((stats['intelligence'] ?? 0) < 4) missing.add("Intelligence level of 4");
+                final basicDone = (stats['completedCourses'] ?? []).any((c) =>
+                    c['id'] == "property-acumen" &&
+                    (c['completionTime'] ?? 0) <= SocketService().currentServerTime);
+                if (!basicDone) missing.add("finished Estate Management");
+                if (missing.isNotEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('You need ${missing.join(' and ')} to enroll in Advanced Estate Management.'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                  return;
+                }
+              }
+
+              if (course['id'] == "exceptional-property-acumen") {
+                final stats = SocketService().statsNotifier.value;
+                final List<String> missing = [];
+                if ((stats['intelligence'] ?? 0) < 6) missing.add("Intelligence level of 6");
+                final advancedDone = (stats['completedCourses'] ?? []).any((c) =>
+                    c['id'] == "advanced-property-acumen" &&
+                    (c['completionTime'] ?? 0) <= SocketService().currentServerTime);
+                if (!advancedDone) missing.add("finished Advanced Estate Management");
+                if (missing.isNotEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('You need ${missing.join(' and ')} to enroll in Exceptional Estate Management.'),
+                      backgroundColor: Colors.orange,
+                    ),
                   );
                   return;
                 }

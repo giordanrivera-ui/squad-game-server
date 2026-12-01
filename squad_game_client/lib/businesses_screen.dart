@@ -108,7 +108,11 @@ class BusinessesScreen extends StatelessWidget {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => PropertiesScreen(initialStats: {}), // Pass stats if needed
+                                builder: (_) => PropertiesScreen(
+                                  initialStats: Map<String, dynamic>.from(
+                                    SocketService().statsNotifier.value,
+                                  ),
+                                ),
                               ),
                             );
                           },

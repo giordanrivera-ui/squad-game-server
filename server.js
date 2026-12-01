@@ -16,7 +16,8 @@ const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js
 const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer } = require('./utils');
 const {
   properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome,
-  rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer } = require('./properties');
+  rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
+  claimIntervalMs } = require('./properties');
 const { handleKillAttempt, markPlayerAsDead } = require('./combat.js');
 const { handleExecuteOperation } = require('./operations.js');
 const { handleRequestBondMarket, handleRefreshBondMarket, handleBuyBond, startBondScheduler, rebuildBondScheduler, processOverdueForPlayer } = require('./bonds.js');
@@ -28,7 +29,7 @@ const {
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership} = require('./hospital.js');
 const { hospitalCounts } = require('./hospital_constants.js');
 const { handleInitiateSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
-const { handleRequestCourses, handlePurchaseCourse } = require('./courses.js');
+const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect } = require('./courses.js');
 const { normalLocations, travelCosts, handleTravel } = require('./travel.js');
 const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
 const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt } = require('./test_handlers');
@@ -349,6 +350,12 @@ const onlineSockets = new Map();
     await rebuildPropertyScheduler(db);
     startPropertyScheduler(db, { onlineSockets });
 
+    try {
+      await startCourseEffectScheduler(db, { onlineSockets, syncPartyTeamSynergy });
+    } catch (err) {
+      console.error('[COURSE] Effect scheduler failed to start:', err.message || err);
+    }
+
     await startTaxiScheduler(db, { onlineSockets });
     startHospitalMaintenanceChecker(db, { onlineSockets, io });
   } catch (err) {
@@ -570,6 +577,12 @@ io.on('connection', (socket) => {
 
     await processOverduePropertiesForPlayer(db, email, onlineSockets);
 
+    try {
+      await catchUpCourseEffectsOnConnect(db, email, onlineSockets);
+    } catch (err) {
+      console.error('[COURSE] Connect catch-up failed:', err.message || err);
+    }
+
     // Taxi catch-up + inject live state into init payload
     // emitLive = false → we put everything into the single init packet
     let taxiResult = null;
@@ -584,7 +597,10 @@ io.on('connection', (socket) => {
       console.error('[TAXI] Overdue catch-up failed on register:', err);
     }
 
-    const playerForInit = { ...playerData };
+    const freshPlayerSnap = await docRef.get();
+    const playerForInit = freshPlayerSnap.exists
+      ? { ...freshPlayerSnap.data() }
+      : { ...playerData };
 
     if (taxiResult?.runtime) {
       const rt = taxiResult.runtime;
@@ -622,6 +638,7 @@ io.on('connection', (socket) => {
       locations: normalLocations,
       travelCosts: travelCosts,
       properties: properties,
+      claimIntervalMs: claimIntervalMs,
       vehicles: vehicleTemplates,
       weapons: weaponTemplates,
       hospitalCounts: hospitalCounts,
@@ -711,13 +728,8 @@ io.on('connection', (socket) => {
   socket.on('purchase-course', async (courseId) => {await handlePurchaseCourse(db, socket, courseId, { onlineSockets, syncPartyTeamSynergy });});
   socket.on('course-completed', async (courseId) => {
     const email = socket.data.email;
-    if (!email) return;
-
-    const isTeamSynergy = ["team-synergy", "advanced-team-synergy", "exceptional-team-synergy"].includes(courseId);
-    if (!isTeamSynergy) return;
-
-    console.log(`[COURSE] ${email} completed ${courseId} — triggering party refresh`);
-    await syncPartyTeamSynergy(db, email, { onlineSockets });
+    if (!email || typeof courseId !== 'string') return;
+    await handleCourseCompleted(db, email, onlineSockets, courseId);
   });
 
   // ==================== TAXI TYCOON, HOSPITAL & FITNESS ====================

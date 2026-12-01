@@ -45,6 +45,10 @@ class SocketService {
 
   final ValueNotifier<List<Map<String, dynamic>>> coursesNotifier = ValueNotifier([]);
 
+  /// Course ids already reported as finished. Stops a one-second loop from
+  /// asking the server to rewrite rent over and over.
+  final Set<String> _completedCoursePings = {};
+
   final ValueNotifier<String?> courseResultNotifier = ValueNotifier(null);
 
   final ValueNotifier<List<Map<String, dynamic>>> _bondMarketNotifier = ValueNotifier([]);
@@ -66,6 +70,10 @@ class SocketService {
   Map<String, int> travelCosts = {};
   Map<String, int> hospitalCounts = {};
   List<Map<String, dynamic>> properties = [];
+
+  /// Rent interval in milliseconds. The server sends the real value in `init`.
+  /// 2 minutes is only the fallback before that message arrives.
+  int claimIntervalMs = 2 * 60 * 1000;
 
   int serverTimeOffset = 0;
   int get currentServerTime => DateTime.now().millisecondsSinceEpoch + serverTimeOffset;
@@ -113,6 +121,9 @@ class SocketService {
         hospitalCounts = Map<String, int>.from(data['hospitalCounts'] ?? {});
         hospitalOwnershipNotifier.value = Map<String, dynamic>.from(data['hospitalOwnership'] ?? {});
         properties = List<Map<String, dynamic>>.from(data['properties'] ?? []);
+        if (data['claimIntervalMs'] is num && (data['claimIntervalMs'] as num) > 0) {
+          claimIntervalMs = (data['claimIntervalMs'] as num).toInt();
+        }
         statsNotifier.value = Map.from(data['player'] ?? {});
         deathNotifier.value = (data['player']?['dead'] == true);
         final bool isDeadNow = (data['player']?['dead'] == true) || (data['player']?['health'] ?? 100) <= 0;
@@ -132,10 +143,7 @@ class SocketService {
 
         // ========== SAFETY NET FOR TAXI STATE ==========
         Future.delayed(const Duration(milliseconds: 800), () {
-          if (statsNotifier.value['taxiFleet'] == null &&
-              statsNotifier.value['hiredDrivers'] == null) {
-            requestTaxiState();
-          }
+          requestTaxiState();
         });
       }
     });
@@ -176,6 +184,9 @@ class SocketService {
         }
         if (cleaned['nextJobEventTime'] == null && previous['nextJobEventTime'] != null) {
           currentStats['nextJobEventTime'] = previous['nextJobEventTime'];
+        }
+        if (cleaned['nextEventTime'] == null && previous['nextEventTime'] != null) {
+          currentStats['nextEventTime'] = previous['nextEventTime'];
         }
 
         final newRank = currentStats['rank'] ?? oldRank;
@@ -223,7 +234,11 @@ class SocketService {
       if (data['scoutedDrivers'] != null) {
         current['scoutedDrivers'] = List<dynamic>.from(data['scoutedDrivers'] as List);
       }
-      if (data.containsKey('nextJobEventTime')) {
+
+      // Support both the new name and the old name
+      if (data.containsKey('nextEventTime')) {
+        current['nextJobEventTime'] = data['nextEventTime'];
+      } else if (data.containsKey('nextJobEventTime')) {
         current['nextJobEventTime'] = data['nextJobEventTime'];
       }
 
@@ -657,6 +672,9 @@ class SocketService {
   }
 
   void notifyCourseCompleted(String courseId) {
+    if (_completedCoursePings.contains(courseId)) return;
+    if (socket == null || socket!.connected != true) return;
+    _completedCoursePings.add(courseId);
     socket?.emit('course-completed', courseId);
   }
 
@@ -681,9 +699,15 @@ void startGlobalCourseCompletionWatcher() {
 
       if (remainingMs <= 0) {
         final courseId = course['id'] as String?;
-        if (courseId != null && 
-            ["team-synergy", "advanced-team-synergy", "exceptional-team-synergy"].contains(courseId)) {
-          
+        const watched = [
+          "team-synergy",
+          "advanced-team-synergy",
+          "exceptional-team-synergy",
+          "property-acumen",
+          "advanced-property-acumen",
+          "exceptional-property-acumen",
+        ];
+        if (courseId != null && watched.contains(courseId)) {
           print('🔥 GLOBAL COURSE COMPLETED DETECTED: $courseId');
           notifyCourseCompleted(courseId);
           requestCourses(); // refresh list once

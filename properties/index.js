@@ -5,15 +5,16 @@
  * a path change.
  */
 
-const { PROPERTIES } = require('./constants');
+const { PROPERTIES, CLAIM_INTERVAL_MS } = require('./constants');
 const {
   propertyService,
   rebuildPropertyScheduler,
   startPropertyScheduler,
-  processOverduePropertiesForPlayer
+  stopPropertyScheduler,
+  processOverduePropertiesForPlayer,
+  restampPlayerEstateRates,
+  initPropertyService
 } = require('./PropertyService');
-
-// ---------- Backward-compatible handler signatures ----------
 
 async function handleBuyProperty(db, socket, propertyName) {
   return propertyService.buyProperty(db, socket, propertyName);
@@ -28,19 +29,19 @@ async function handleClaimIncome(db, socket) {
 }
 
 module.exports = {
-  // Original data export
   properties: PROPERTIES,
+  claimIntervalMs: CLAIM_INTERVAL_MS,
 
-  // Original handler names – identical signatures
   handleBuyProperty,
   handleBuyUpgrade,
   handleClaimIncome,
 
-  // New scheduler surface
   rebuildPropertyScheduler,
   startPropertyScheduler,
+  stopPropertyScheduler,
   processOverduePropertiesForPlayer,
+  restampPlayerEstateRates,
+  initPropertyService,
 
-  // Optional direct access
   propertyService,
 };

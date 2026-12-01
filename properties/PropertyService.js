@@ -1,218 +1,354 @@
 /**
- * PropertyService – all database mutations + the passive income scheduler.
+ * PropertyService – database mutations + passive income scheduler.
  *
- * - Every balance / ownership change is performed inside a Firestore transaction.
- * - Transaction history documents are written inside the same transaction.
- * - Socket emits happen only after the transaction has successfully committed.
- * - Mechanics, messages, data shape and client-visible payloads are identical
- *   to the original implementation.
- * - Income is now fully passive (mirrors the bonds scheduler).
+ * Compatible with:
+ *   - properties/index.js façade
+ *     handleBuyProperty(db, socket, propertyName)
+ *     handleBuyUpgrade(db, socket, propertyName, upgradeName)
+ *     handleClaimIncome(db, socket)
+ *   - PropertyCalculator.js (PROPERTIES as array, calculateClaimAward(player, now))
+ *   - constants.js
+ *   - utils.js freeze / balance / bookkeeping helpers
+ *
+ * Property income history policy:
+ *   - No Bookkeeping            → no history documents
+ *   - Basic Bookkeeping         → cluster by dueTime within 60s, description "Property Income"
+ *   - Advanced Bookkeeping      → one named line per property ("Property Income (Micropod)")
+ *                                 unless more than ADVANCED_PROPERTY_HISTORY_CAP properties
+ *                                 paid in one run, then a single summary
  */
 
 const admin = require('firebase-admin');
-const { getAvailableBalance, cleanupExpiredCrimeFreeze } = require('../utils');
 const {
-  PROPERTIES,
-  UPGRADE_COSTS,
+  getAvailableBalance,
+  cleanupExpiredCrimeFreeze,
+  hasBookkeeping,
+  hasAdvancedBookkeeping
+} = require('../utils');
+const {
+  PROPERTY_INCOME_BATCH_WINDOW_MS,
+  ADVANCED_PROPERTY_HISTORY_CAP,
   CLAIM_INTERVAL_MS
 } = require('./constants');
 const {
   getProperty,
   getUpgradeCost,
+  getRateStamp,
   calculateClaimAward,
+  settleOverdueForProperty,
   getEarliestNextClaimTime,
   validateBuyProperty,
   validateBuyUpgrade
 } = require('./PropertyCalculator');
 
-// ==================== IN-MEMORY SCHEDULER STATE ====================
-const propertyPending = new Map(); // email → nextClaimTime
-let propertyTimeout = null;
-let isProcessingProperties = false;
-let propertySchedulerDeps = null; // { onlineSockets, db }
 
-const PROCESS_CONCURRENCY = 15;
+function withEstateRates(player, now = Date.now()) {
+  const claims = Array.isArray(player.propertyClaims) ? player.propertyClaims : [];
+  const owned = Array.isArray(player.ownedProperties) ? player.ownedProperties : [];
+  const ownedUpgrades = player.ownedUpgrades || {};
+  let changed = false;
 
-// ==================== SCHEDULER CORE ====================
-function scheduleNextProperty() {
-  if (propertyTimeout) {
-    clearTimeout(propertyTimeout);
-    propertyTimeout = null;
+  const next = claims.map(claim => {
+    if (!owned.includes(claim.name)) return claim;
+
+    const lastClaim = claim.lastClaim || 0;
+    // Already payable. Leave the old price tag alone.
+    if (now - lastClaim >= CLAIM_INTERVAL_MS) return claim;
+
+    const stamp = getRateStamp(claim.name, ownedUpgrades[claim.name] || [], player, now);
+    if (claim.rate !== stamp.rate || claim.rateRaw !== stamp.rateRaw) changed = true;
+    return { ...claim, rate: stamp.rate, rateRaw: stamp.rateRaw };
+  });
+
+  return { claims: next, changed };
+}
+
+// ─── In-memory scheduler state ───────────────────────────────────────
+const pending = new Map();       // email → nextClaimTime
+const processing = new Set();    // emails currently being processed
+let timer = null;
+let deps = null;                 // { db, onlineSockets }
+
+const MAX_CONCURRENCY = 15;
+
+// ─── Bookkeeping policy ──────────────────────────────────────────────
+/**
+ * Build history documents for a property-income claim.
+ * Returns [{ amount, description }, ...]. Empty if the player has no bookkeeping.
+ *
+ * Grouping only looks at properties awarded in THIS run.
+ * It does not merge with previously written history documents.
+ */
+function buildPropertyIncomeHistory(details, player) {
+  if (!details || details.length === 0) return [];
+
+  const advanced = hasAdvancedBookkeeping(player);
+  const basic = hasBookkeeping(player);
+
+  if (!basic && !advanced) return [];
+
+  if (advanced) {
+    if (details.length > ADVANCED_PROPERTY_HISTORY_CAP) {
+      const total = details.reduce((s, d) => s + d.award, 0);
+      return [{ amount: total, description: 'Property Income' }];
+    }
+    return details.map(d => ({
+      amount: d.award,
+      description: `Property Income (${d.name})`
+    }));
   }
 
-  if (isProcessingProperties) return;
+  const sorted = [...details].sort((a, b) => a.dueTime - b.dueTime);
+  const groups = [];
+  let currentGroup = [sorted[0]];
+
+  for (let i = 1; i < sorted.length; i++) {
+    const groupStart = currentGroup[0];
+    const curr = sorted[i];
+    if (curr.dueTime - groupStart.dueTime <= PROPERTY_INCOME_BATCH_WINDOW_MS) {
+      currentGroup.push(curr);
+    } else {
+      groups.push(currentGroup);
+      currentGroup = [curr];
+    }
+  }
+  groups.push(currentGroup);
+
+  return groups.map(group => ({
+    amount: group.reduce((s, d) => s + d.award, 0),
+    description: 'Property Income'
+  }));
+}
+
+function getSocketEmail(socket) {
+  return (socket && socket.data && socket.data.email) || socket.email || null;
+}
+
+function getOnlineSocket(onlineSockets, displayName, email) {
+  if (!onlineSockets) return null;
+  if (displayName && onlineSockets.get(displayName)) return onlineSockets.get(displayName);
+  if (email && onlineSockets.get(email)) return onlineSockets.get(email);
+  return null;
+}
+
+// ─── Init ────────────────────────────────────────────────────────────
+function initPropertyService(schedulerDeps) {
+  deps = schedulerDeps || deps;
+}
+
+// ─── Scheduler core ──────────────────────────────────────────────────
+function scheduleNext() {
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  if (pending.size === 0) return;
 
   let earliest = Infinity;
-  let earliestEmail = null;
-  for (const [email, time] of propertyPending) {
-    if (time < earliest) {
-      earliest = time;
-      earliestEmail = email;
-    }
+  for (const t of pending.values()) {
+    if (t < earliest) earliest = t;
   }
-  if (!earliestEmail) return;
+  if (earliest === Infinity) return;
 
   const delay = Math.max(0, earliest - Date.now());
-  propertyTimeout = setTimeout(() => {
-    processDueProperties().catch(err => {
-      console.error('[PROPERTY SCHEDULER ERROR]', err);
-      isProcessingProperties = false;
-      scheduleNextProperty();
-    });
-  }, delay);
+  timer = setTimeout(async () => {
+    await processDueProperties();
+    scheduleNext();
+  }, Math.min(delay + 50, 2147483647));
 }
 
-function updatePlayerInPropertyScheduler(email, nextClaimTime) {
+function registerPlayer(email, nextClaimTime) {
+  if (!email) return;
   if (typeof nextClaimTime === 'number' && nextClaimTime > 0) {
-    propertyPending.set(email, nextClaimTime);
+    pending.set(email, nextClaimTime);
   } else {
-    propertyPending.delete(email);
+    pending.delete(email);
   }
-  scheduleNextProperty();
+  scheduleNext();
 }
 
-async function processDueProperties() {
-  if (isProcessingProperties) return;
-  isProcessingProperties = true;
+function unregisterPlayer(email) {
+  pending.delete(email);
+}
 
-  try {
-    const now = Date.now();
-    const dueEmails = [];
-    for (const [email, time] of propertyPending) {
-      if (time <= now) dueEmails.push(email);
-    }
+async function processDueProperties(now = Date.now()) {
+  const due = [];
+  for (const [email, nextTime] of pending) {
+    if (nextTime <= now) due.push(email);
+  }
+  if (due.length === 0) return;
 
-    if (dueEmails.length === 0) return;
-
-    console.log(`[PROPERTY SCHEDULER] Processing ${dueEmails.length} player(s) with due income`);
-
-    for (let i = 0; i < dueEmails.length; i += PROCESS_CONCURRENCY) {
-      const batch = dueEmails.slice(i, i + PROCESS_CONCURRENCY);
-      await Promise.all(
-        batch.map(email => processPlayerPropertyIncome(email, now))
-      );
-    }
-  } finally {
-    isProcessingProperties = false;
-    scheduleNextProperty();
+  for (let i = 0; i < due.length; i += MAX_CONCURRENCY) {
+    const batch = due.slice(i, i + MAX_CONCURRENCY);
+    await Promise.allSettled(batch.map(email => processPlayerPropertyIncome(email, now)));
   }
 }
 
-async function processPlayerPropertyIncome(email, now) {
-  if (!propertySchedulerDeps) return;
-  const { db, onlineSockets } = propertySchedulerDeps;
-  const docRef = db.collection('players').doc(email);
+async function processPlayerPropertyIncome(email, now = Date.now()) {
+  if (!deps || !deps.db) return;
+  if (processing.has(email)) return;
+  processing.add(email);
+
+  const { db, onlineSockets } = deps;
+  const playerRef = db.collection('players').doc(email);
 
   try {
-    const result = await db.runTransaction(async (transaction) => {
-      const snap = await transaction.get(docRef);
-      if (!snap.exists) return null;
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(playerRef);
+      if (!snap.exists) {
+        pending.delete(email);
+        return null;
+      }
 
-      let p = snap.data();
-      const owned = p.ownedProperties || [];
-      const claims = p.propertyClaims || [];
+      const player = snap.data();
+      const owned = Array.isArray(player.ownedProperties) ? player.ownedProperties : [];
 
       if (owned.length === 0) {
-        if (p.hasActiveProperties === true || p.nextPropertyClaimTime) {
-          transaction.update(docRef, {
+        if (player.hasActiveProperties === true || player.nextPropertyClaimTime != null) {
+          tx.update(playerRef, {
             hasActiveProperties: false,
             nextPropertyClaimTime: null
           });
         }
-        return { nextClaimTime: null, displayName: p.displayName };
+        return { nextClaimTime: null, displayName: player.displayName, award: 0, historyEntries: [] };
       }
 
-      const { totalAward, updatedClaims } = calculateClaimAward(p, now);
-      const nextClaimTime = getEarliestNextClaimTime(updatedClaims, owned);
+      // Pay overdue checks at the price tag already written down.
+      const awarded = calculateClaimAward(player, now);
 
-      if (totalAward > 0) {
-        const newBalance = (p.balance || 0) + totalAward;
+      // Only after that, rewrite tags that are still counting down.
+      player.propertyClaims = awarded.updatedClaims;
+      const restamped = withEstateRates(player, now);
+      const claimsToSave = restamped.claims;
 
-        transaction.update(docRef, {
-          balance: admin.firestore.FieldValue.increment(totalAward),
-          propertyClaims: updatedClaims,
-          hasActiveProperties: true,
-          nextPropertyClaimTime: nextClaimTime
-        });
+      const totalAward = awarded.totalAward;
+      const details = awarded.details;
+      const nextClaimTime = getEarliestNextClaimTime(claimsToSave, owned);
 
-        // History log written inside the same transaction
-        const txRef = docRef.collection('transactions').doc();
-        transaction.set(txRef, {
-          amount: totalAward,
-          description: 'Property Income',
-          balanceAfter: Math.round(newBalance),
-          timestamp: admin.firestore.FieldValue.serverTimestamp()
-        });
-
+      // Nothing is due. Still save the new tag on the countdown that has not finished.
+      if (totalAward <= 0) {
+        if (restamped.changed) {
+          tx.update(playerRef, { propertyClaims: claimsToSave });
+        }
         return {
-          totalAward,
+          award: 0,
           nextClaimTime,
-          displayName: p.displayName,
-          newBalance: Math.round(newBalance)
-        };
-      } else {
-        transaction.update(docRef, {
-          propertyClaims: updatedClaims,
+          displayName: player.displayName,
+          email,
+          historyEntries: [],
+          propertyClaims: claimsToSave,
           hasActiveProperties: true,
-          nextPropertyClaimTime: nextClaimTime
-        });
-        return {
-          totalAward: 0,
-          nextClaimTime,
-          displayName: p.displayName
+          newBalance: Math.round(player.balance || 0)
         };
       }
+
+      const updates = {
+        propertyClaims: claimsToSave,
+        hasActiveProperties: true,
+        nextPropertyClaimTime: nextClaimTime,
+        balance: admin.firestore.FieldValue.increment(totalAward)
+      };
+
+      tx.update(playerRef, updates);
+
+      const historyEntries = buildPropertyIncomeHistory(details || [], player);
+
+      if (historyEntries.length > 0) {
+        let runningBalance = Math.round(player.balance || 0);
+        for (const entry of historyEntries) {
+          runningBalance += entry.amount;
+          const txRef = playerRef.collection('transactions').doc();
+          tx.set(txRef, {
+            amount: entry.amount,
+            description: entry.description,
+            balanceAfter: runningBalance,
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
+            type: 'income'
+          });
+        }
+      }
+
+      return {
+        award: totalAward,
+        nextClaimTime,
+        displayName: player.displayName,
+        email,
+        newBalance: Math.round((player.balance || 0) + totalAward),
+        historyEntries,
+        propertyClaims: claimsToSave,
+        hasActiveProperties: true
+      };
     });
 
-    if (result) {
-      updatePlayerInPropertyScheduler(email, result.nextClaimTime);
+    if (!result) return;
+
+    if (result.nextClaimTime) {
+      registerPlayer(email, result.nextClaimTime);
     } else {
-      propertyPending.delete(email);
+      pending.delete(email);
     }
 
-    // Live push to player if online
-    if (result && result.totalAward > 0 && result.displayName && onlineSockets) {
-      const socket = onlineSockets.get(result.displayName);
+    if (onlineSockets && (result.award > 0 || result.propertyClaims)) {
+      const socket = getOnlineSocket(onlineSockets, result.displayName, email);
       if (socket) {
-        const fresh = (await docRef.get()).data();
-        socket.emit('update-stats', fresh);
-        socket.emit('new-transaction', {
-          amount: result.totalAward,
-          description: 'Property Income',
-          balanceAfter: result.newBalance
+        socket.emit('update-stats', {
+          balance: result.newBalance,
+          propertyClaims: result.propertyClaims,
+          nextPropertyClaimTime: result.nextClaimTime,
+          hasActiveProperties: result.hasActiveProperties === true
         });
-        socket.emit('income-claimed', { amount: result.totalAward });
+
+        if (result.award > 0 && result.historyEntries && result.historyEntries.length > 0) {
+          let running = (result.newBalance || 0) - result.award;
+          for (const entry of result.historyEntries) {
+            running += entry.amount;
+            socket.emit('new-transaction', {
+              amount: entry.amount,
+              description: entry.description,
+              balanceAfter: running
+            });
+          }
+        }
+
+        if (result.award > 0) {
+          socket.emit('income-claimed', { amount: result.award });
+        }
       }
     }
   } catch (err) {
-    console.error(`[PROPERTY INCOME ERROR] Player ${email}:`, err);
+    console.error(`[Properties] processPlayerPropertyIncome error (${email}):`, err.message || err);
+  } finally {
+    processing.delete(email);
   }
 }
 
-// ==================== STARTUP / REBUILD ====================
+// ─── Startup / rebuild / stop ────────────────────────────────────────
 async function rebuildPropertyScheduler(db) {
-  try {
-    console.log('[PROPERTIES] Rebuilding in-memory scheduler from active properties...');
-    propertyPending.clear();
+  console.log('[Properties] Rebuilding scheduler from active properties...');
+  pending.clear();
 
+  try {
     const snapshot = await db.collection('players')
       .where('hasActiveProperties', '==', true)
+      .select('propertyClaims', 'ownedProperties', 'nextPropertyClaimTime')
       .get();
 
-    let fixed = 0;
     let batch = db.batch();
     let batchCount = 0;
+    let fixed = 0;
+    let active = 0;
 
     for (const doc of snapshot.docs) {
-      const p = doc.data();
-      const owned = p.ownedProperties || [];
-      const claims = p.propertyClaims || [];
+      const data = doc.data();
+      const owned = Array.isArray(data.ownedProperties) ? data.ownedProperties : [];
+      const claims = Array.isArray(data.propertyClaims) ? data.propertyClaims : [];
       const correctTime = owned.length > 0 ? getEarliestNextClaimTime(claims, owned) : null;
 
       if (owned.length > 0 && correctTime) {
-        propertyPending.set(doc.id, correctTime);
+        pending.set(doc.id, correctTime);
+        active++;
 
-        if (p.hasActiveProperties !== true || p.nextPropertyClaimTime !== correctTime) {
+        if (data.hasActiveProperties !== true || data.nextPropertyClaimTime !== correctTime) {
           batch.update(doc.ref, {
             hasActiveProperties: true,
             nextPropertyClaimTime: correctTime
@@ -240,241 +376,369 @@ async function rebuildPropertyScheduler(db) {
       await batch.commit();
     }
 
-    console.log(`[PROPERTIES] Scheduler rebuilt. ${propertyPending.size} active player(s). Fixed ${fixed} flag(s).`);
-  } catch (e) {
-    console.error('[PROPERTIES] Rebuild error:', e);
+    console.log(`[Properties] Rebuilt: ${active} active player(s), fixed ${fixed} flag(s).`);
+    scheduleNext();
+  } catch (err) {
+    console.error('[Properties] rebuildPropertyScheduler error:', err.message || err);
   }
 }
 
-function startPropertyScheduler(db, deps) {
-  propertySchedulerDeps = { ...deps, db };
-  scheduleNextProperty();
-  console.log('[PROPERTIES] Event-driven property income scheduler started');
+function startPropertyScheduler(db, schedulerDeps) {
+  deps = { ...(schedulerDeps || {}), db };
+  scheduleNext();
+  console.log('[Properties] Event-driven property income scheduler started');
 }
 
-// ==================== INSTANT CATCH-UP ON LOGIN / RECONNECT ====================
+function stopPropertyScheduler() {
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  pending.clear();
+  processing.clear();
+  console.log('[Properties] Scheduler stopped');
+}
+
+/**
+ * Instant catch-up on login / reconnect.
+ * Signature matches index.js / server.js:
+ *   processOverduePropertiesForPlayer(db, email, onlineSockets)
+ */
 async function processOverduePropertiesForPlayer(db, email, onlineSockets) {
   if (!email) return;
 
-  if (!propertySchedulerDeps) {
-    propertySchedulerDeps = { onlineSockets, db };
+  if (!deps) {
+    deps = { db, onlineSockets };
   } else {
-    propertySchedulerDeps.onlineSockets = onlineSockets;
+    deps.db = db;
+    if (onlineSockets) deps.onlineSockets = onlineSockets;
   }
 
-  const doc = await db.collection('players').doc(email).get();
-  if (!doc.exists) return;
+  try {
+    const doc = await db.collection('players').doc(email)
+      .select('hasActiveProperties', 'nextPropertyClaimTime', 'propertyClaims', 'ownedProperties')
+      .get();
 
-  const p = doc.data();
-  const owned = p.ownedProperties || [];
-  if (owned.length === 0) {
-    if (p.hasActiveProperties || p.nextPropertyClaimTime) {
-      await doc.ref.update({
-        hasActiveProperties: false,
-        nextPropertyClaimTime: null
-      });
-      propertyPending.delete(email);
+    if (!doc.exists) return;
+
+    const data = doc.data();
+    const owned = Array.isArray(data.ownedProperties) ? data.ownedProperties : [];
+
+    if (owned.length === 0) {
+      if (data.hasActiveProperties || data.nextPropertyClaimTime != null) {
+        await doc.ref.update({
+          hasActiveProperties: false,
+          nextPropertyClaimTime: null
+        }).catch(() => {});
+      }
+      pending.delete(email);
+      return;
     }
-    return;
-  }
 
-  const earliest = getEarliestNextClaimTime(p.propertyClaims || [], owned);
-  const now = Date.now();
+    const claims = Array.isArray(data.propertyClaims) ? data.propertyClaims : [];
+    const earliest = getEarliestNextClaimTime(claims, owned);
+    const now = Date.now();
 
-  updatePlayerInPropertyScheduler(email, earliest);
+    registerPlayer(email, earliest);
 
-  if (earliest && earliest <= now) {
-    await processPlayerPropertyIncome(email, now);
+    if (earliest && earliest <= now) {
+      await processPlayerPropertyIncome(email, now);
+    } else {
+      await restampPlayerEstateRates(db, email, onlineSockets);
+    }
+  } catch (err) {
+    console.error(`[Properties] processOverduePropertiesForPlayer error (${email}):`, err.message || err);
   }
 }
 
-// ==================== ORIGINAL HANDLERS (now scheduler-aware) ====================
-class PropertyService {
-  async buyProperty(db, socket, propertyName) {
-    const email = socket.data.email;
-    if (!email || typeof propertyName !== 'string') return;
 
-    const docRef = db.collection('players').doc(email);
-    const prop = getProperty(propertyName);
-    if (!prop) return;
+async function restampPlayerEstateRates(db, email, onlineSockets) {
+  if (!email || !db) return;
+  const playerRef = db.collection('players').doc(email);
 
-    try {
-      const result = await db.runTransaction(async (transaction) => {
-        const snap = await transaction.get(docRef);
-        if (!snap.exists) return null;
+  try {
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(playerRef);
+      if (!snap.exists) return null;
+      const player = snap.data();
+      const restamped = withEstateRates(player, Date.now());
+      if (!restamped.changed) return null;
+      tx.update(playerRef, { propertyClaims: restamped.claims });
+      return { displayName: player.displayName, propertyClaims: restamped.claims };
+    });
 
-        let p = snap.data();
-        const wasCleaned = cleanupExpiredCrimeFreeze(p);
+    if (!result || !onlineSockets) return;
+    const socket = getOnlineSocket(onlineSockets, result.displayName, email);
+    if (socket) socket.emit('update-stats', { propertyClaims: result.propertyClaims });
+  } catch (err) {
+    console.error(`[Properties] restampPlayerEstateRates error (${email}):`, err.message || err);
+  }
+}
 
-        const validation = validateBuyProperty(p, propertyName);
-        if (validation === 'already_owned') return { skip: true };
-        if (validation === 'invalid_property') return { skip: true };
+// ─── Purchase / upgrade handlers ─────────────────────────────────────
+async function buyProperty(db, socket, propertyName) {
+  const email = getSocketEmail(socket);
+  if (!email || typeof propertyName !== 'string') return;
 
-        const availableBalance = getAvailableBalance(p);
-        if (availableBalance < prop.cost) {
-          throw new Error('Not enough money (some funds may be temporarily frozen)');
-        }
+  const prop = getProperty(propertyName);
+  if (!prop) return;
 
-        const now = Date.now();
-        const newBalance = (p.balance || 0) - prop.cost;
-        const newOwned = [...(p.ownedProperties || []), propertyName];
-        const newClaims = [...(p.propertyClaims || []), { name: propertyName, lastClaim: now }];
+  const playerRef = db.collection('players').doc(email);
 
-        // Compute the true earliest next claim across *all* owned properties
-        // (preserves any earlier timers the player already had)
-        const nextClaimTime = getEarliestNextClaimTime(newClaims, newOwned);
+  try {
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(playerRef);
+      if (!snap.exists) return null;
 
-        const updates = {
+      const player = snap.data();
+      const wasCleaned = cleanupExpiredCrimeFreeze(player);
+
+      const validation = validateBuyProperty(player, propertyName);
+      if (validation === 'already_owned' || validation === 'invalid_property') {
+        return { skip: true };
+      }
+
+      const available = getAvailableBalance(player);
+      if (available < prop.cost) {
+        throw new Error('Not enough money (some funds may be temporarily frozen)');
+      }
+
+      const now = Date.now();
+      const stamp = getRateStamp(propertyName, [], player, now);
+      const newOwned = [...(player.ownedProperties || []), propertyName];
+      const newClaims = [...(player.propertyClaims || []), {
+        name: propertyName,
+        lastClaim: now,
+        rate: stamp.rate,
+        rateRaw: stamp.rateRaw
+      }];
+      const nextClaimTime = getEarliestNextClaimTime(newClaims, newOwned);
+      const newBalance = (player.balance || 0) - prop.cost;
+
+      const updates = {
+        balance: admin.firestore.FieldValue.increment(-prop.cost),
+        ownedProperties: newOwned,
+        propertyClaims: newClaims,
+        hasActiveProperties: true,
+        nextPropertyClaimTime: nextClaimTime
+      };
+
+      if (wasCleaned) {
+        updates.crimeFreezeUntil = admin.firestore.FieldValue.delete();
+        updates.frozenCrimeMoney = admin.firestore.FieldValue.delete();
+      }
+
+      tx.update(playerRef, updates);
+
+      const txRef = playerRef.collection('transactions').doc();
+      tx.set(txRef, {
+        amount: -prop.cost,
+        description: `Property Purchased: ${propertyName}`,
+        balanceAfter: newBalance,
+        timestamp: admin.firestore.FieldValue.serverTimestamp(),
+        type: 'purchase'
+      });
+
+      return {
+        cost: prop.cost,
+        newBalance,
+        nextClaimTime,
+        updatedPlayer: {
+          ...player,
           balance: newBalance,
           ownedProperties: newOwned,
           propertyClaims: newClaims,
           hasActiveProperties: true,
           nextPropertyClaimTime: nextClaimTime
-        };
-
-        if (wasCleaned) {
-          updates.crimeFreezeUntil = admin.firestore.FieldValue.delete();
-          updates.frozenCrimeMoney = admin.firestore.FieldValue.delete();
         }
+      };
+    });
 
-        transaction.update(docRef, updates);
+    if (!result || result.skip) return;
 
-        const txRef = docRef.collection('transactions').doc();
-        transaction.set(txRef, {
-          amount: -prop.cost,
-          description: `Property Purchased: ${propertyName}`,
-          balanceAfter: newBalance,
-          timestamp: admin.firestore.FieldValue.serverTimestamp()
-        });
+    registerPlayer(email, result.nextClaimTime);
 
-        return {
-          cost: prop.cost,
-          description: `Property Purchased: ${propertyName}`,
-          newBalance,
-          nextClaimTime,
-          updatedPlayer: {
-            ...p,
-            balance: newBalance,
-            ownedProperties: newOwned,
-            propertyClaims: newClaims,
-            hasActiveProperties: true,
-            nextPropertyClaimTime: nextClaimTime
-          }
-        };
+    socket.emit('new-transaction', {
+      amount: -result.cost,
+      description: `Property Purchased: ${propertyName}`,
+      balanceAfter: result.newBalance
+    });
+    socket.emit('update-stats', result.updatedPlayer);
+  } catch (err) {
+    if (err.message && err.message.includes('Not enough money')) {
+      socket.emit('error', {
+        message: 'Not enough money (some funds may be temporarily frozen)'
       });
-
-      if (!result || result.skip) return;
-
-      // Immediately put the player into the scheduler
-      updatePlayerInPropertyScheduler(email, result.nextClaimTime);
-
-      socket.emit('new-transaction', {
-        amount: -result.cost,
-        description: result.description,
-        balanceAfter: result.newBalance
-      });
-      socket.emit('update-stats', result.updatedPlayer);
-    } catch (error) {
-      if (error.message && error.message.includes('Not enough money')) {
-        socket.emit('error', {
-          message: 'Not enough money (some funds may be temporarily frozen)'
-        });
-      } else {
-        console.error('[PROPERTIES] buyProperty error:', error);
-      }
+    } else {
+      console.error('[Properties] buyProperty error:', err.message || err);
     }
   }
+}
 
-  async buyUpgrade(db, socket, propertyName, upgradeName) {
-    const email = socket.data.email;
-    if (!email || typeof propertyName !== 'string' || typeof upgradeName !== 'string') return;
+async function buyUpgrade(db, socket, propertyName, upgradeName) {
+  const email = getSocketEmail(socket);
+  if (!email || typeof propertyName !== 'string' || typeof upgradeName !== 'string') return;
 
-    const docRef = db.collection('players').doc(email);
-    const cost = getUpgradeCost(propertyName, upgradeName);
-    if (cost === undefined) return;
+  const cost = getUpgradeCost(propertyName, upgradeName);
+  if (cost === undefined) return;
 
-    try {
-      const result = await db.runTransaction(async (transaction) => {
-        const snap = await transaction.get(docRef);
-        if (!snap.exists) return null;
+  const playerRef = db.collection('players').doc(email);
 
-        let p = snap.data();
-        const wasCleaned = cleanupExpiredCrimeFreeze(p);
+  try {
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(playerRef);
+      if (!snap.exists) return null;
 
-        const validation = validateBuyUpgrade(p, propertyName, upgradeName);
-        if (validation) return { skip: true };
+      const player = snap.data();
+      const wasCleaned = cleanupExpiredCrimeFreeze(player);
 
-        const availableBalance = getAvailableBalance(p);
-        if (availableBalance < cost) {
-          throw new Error('Not enough money (some funds may be temporarily frozen)');
-        }
+      const validation = validateBuyUpgrade(player, propertyName, upgradeName);
+      if (validation) return { skip: true };
 
-        const newBalance = (p.balance || 0) - cost;
-        const ownedUpgrades = { ...(p.ownedUpgrades || {}) };
-        if (!ownedUpgrades[propertyName]) ownedUpgrades[propertyName] = [];
-        ownedUpgrades[propertyName] = [...ownedUpgrades[propertyName], upgradeName];
+      const available = getAvailableBalance(player);
+      if (available < cost) {
+        throw new Error('Not enough money (some funds may be temporarily frozen)');
+      }
 
-        const updates = {
+      const now = Date.now();
+
+      // Complete intervals already due pay the old stored rate first.
+      const settled = settleOverdueForProperty(player, propertyName, now);
+      const overdueAward = settled.award || 0;
+      player.propertyClaims = settled.claims;
+
+      const ownedUpgrades = { ...(player.ownedUpgrades || {}) };
+      const list = Array.isArray(ownedUpgrades[propertyName]) ? ownedUpgrades[propertyName] : [];
+      ownedUpgrades[propertyName] = [...list, upgradeName];
+      player.ownedUpgrades = ownedUpgrades;
+
+      // In-progress interval is rewritten to base + upgrades + estate.
+      const restamped = withEstateRates(player, now);
+      player.propertyClaims = restamped.claims;
+      const nextClaimTime = getEarliestNextClaimTime(
+        player.propertyClaims,
+        player.ownedProperties || []
+      );
+
+      const startBalance = Math.round(player.balance || 0);
+      const newBalance = startBalance + overdueAward - cost;
+
+      const updates = {
+        balance: admin.firestore.FieldValue.increment(overdueAward - cost),
+        ownedUpgrades,
+        propertyClaims: player.propertyClaims,
+        nextPropertyClaimTime: nextClaimTime
+      };
+
+      if (wasCleaned) {
+        updates.crimeFreezeUntil = admin.firestore.FieldValue.delete();
+        updates.frozenCrimeMoney = admin.firestore.FieldValue.delete();
+      }
+
+      tx.update(playerRef, updates);
+
+      const historyEntries = overdueAward > 0
+        ? buildPropertyIncomeHistory(settled.details || [], player)
+        : [];
+
+      let runningBalance = startBalance;
+      for (const entry of historyEntries) {
+        runningBalance += entry.amount;
+        const incomeRef = playerRef.collection('transactions').doc();
+        tx.set(incomeRef, {
+          amount: entry.amount,
+          description: entry.description,
+          balanceAfter: runningBalance,
+          timestamp: admin.firestore.FieldValue.serverTimestamp(),
+          type: 'income'
+        });
+      }
+
+      const purchaseRef = playerRef.collection('transactions').doc();
+      tx.set(purchaseRef, {
+        amount: -cost,
+        description: `Upgrade Purchased: ${upgradeName} on ${propertyName}`,
+        balanceAfter: newBalance,
+        timestamp: admin.firestore.FieldValue.serverTimestamp(),
+        type: 'purchase'
+      });
+
+      return {
+        cost,
+        overdueAward,
+        historyEntries,
+        nextClaimTime,
+        newBalance,
+        updatedPlayer: {
+          ...player,
           balance: newBalance,
-          ownedUpgrades
-        };
-
-        if (wasCleaned) {
-          updates.crimeFreezeUntil = admin.firestore.FieldValue.delete();
-          updates.frozenCrimeMoney = admin.firestore.FieldValue.delete();
+          ownedUpgrades,
+          propertyClaims: player.propertyClaims,
+          nextPropertyClaimTime: nextClaimTime
         }
+      };
+    });
 
-        transaction.update(docRef, updates);
+    if (!result || result.skip) return;
 
-        const txRef = docRef.collection('transactions').doc();
-        transaction.set(txRef, {
-          amount: -cost,
-          description: `Upgrade Purchased: ${upgradeName} on ${propertyName}`,
-          balanceAfter: newBalance,
-          timestamp: admin.firestore.FieldValue.serverTimestamp()
-        });
+    if (result.nextClaimTime) {
+      registerPlayer(email, result.nextClaimTime);
+    }
 
-        return {
-          cost,
-          description: `Upgrade Purchased: ${upgradeName} on ${propertyName}`,
-          newBalance,
-          updatedPlayer: {
-            ...p,
-            balance: newBalance,
-            ownedUpgrades
-          }
-        };
-      });
-
-      if (!result || result.skip) return;
-
-      socket.emit('new-transaction', {
-        amount: -result.cost,
-        description: result.description,
-        balanceAfter: result.newBalance
-      });
-      socket.emit('update-stats', result.updatedPlayer);
-    } catch (error) {
-      if (error.message && error.message.includes('Not enough money')) {
-        socket.emit('error', {
-          message: 'Not enough money (some funds may be temporarily frozen)'
-        });
-      } else {
-        console.error('[PROPERTIES] buyUpgrade error:', error);
+    if (result.overdueAward > 0) {
+      if (result.historyEntries && result.historyEntries.length > 0) {
+        let running = result.newBalance + result.cost - result.overdueAward;
+        for (const entry of result.historyEntries) {
+          running += entry.amount;
+          socket.emit('new-transaction', {
+            amount: entry.amount,
+            description: entry.description,
+            balanceAfter: running
+          });
+        }
       }
+      socket.emit('income-claimed', { amount: result.overdueAward });
+    }
+
+    socket.emit('new-transaction', {
+      amount: -result.cost,
+      description: `Upgrade Purchased: ${upgradeName} on ${propertyName}`,
+      balanceAfter: result.newBalance
+    });
+    socket.emit('update-stats', result.updatedPlayer);
+  } catch (err) {
+    if (err.message && err.message.includes('Not enough money')) {
+      socket.emit('error', {
+        message: 'Not enough money (some funds may be temporarily frozen)'
+      });
+    } else {
+      console.error('[Properties] buyUpgrade error:', err.message || err);
     }
   }
+}
 
-  /**
-   * Manual force-claim (kept for UI button / debugging).
-   * The passive scheduler is the normal path.
-   */
-  async claimIncome(db, socket) {
-    const email = socket.data.email;
-    if (!email) return;
+async function claimIncome(db, socket) {
+  const email = getSocketEmail(socket);
+  if (!email) return;
 
-    // Just force the process for this player right now
-    await processPlayerPropertyIncome(email, Date.now());
+  if (!deps) {
+    deps = { db, onlineSockets: null };
+  } else {
+    deps.db = db;
+  }
+
+  await processPlayerPropertyIncome(email, Date.now());
+}
+
+class PropertyService {
+  buyProperty(db, socket, propertyName) {
+    return buyProperty(db, socket, propertyName);
+  }
+  buyUpgrade(db, socket, propertyName, upgradeName) {
+    return buyUpgrade(db, socket, propertyName, upgradeName);
+  }
+  claimIncome(db, socket) {
+    return claimIncome(db, socket);
   }
 }
 
@@ -483,9 +747,20 @@ const propertyService = new PropertyService();
 module.exports = {
   PropertyService,
   propertyService,
-  // Scheduler exports
+
   rebuildPropertyScheduler,
   startPropertyScheduler,
+  stopPropertyScheduler,
   processOverduePropertiesForPlayer,
-  updatePlayerInPropertyScheduler,
+  registerPlayer,
+  unregisterPlayer,
+  updatePlayerInPropertyScheduler: registerPlayer,
+  initPropertyService,
+
+  _pending: () => pending,
+  _processing: () => processing,
+  _processPlayerPropertyIncome: processPlayerPropertyIncome,
+  _buildPropertyIncomeHistory: buildPropertyIncomeHistory,
+  restampPlayerEstateRates,
+  withEstateRates
 };

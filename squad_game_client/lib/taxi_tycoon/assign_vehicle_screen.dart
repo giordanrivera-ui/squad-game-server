@@ -12,12 +12,12 @@ class AssignVehicleScreen extends StatelessWidget {
   });
 
   static const List<Map<String, dynamic>> _contractOptions = [
-    {'hours': 2, 'label': '2 Hours'},
-    {'hours': 6, 'label': '6 Hours'},
+    {'hours': 1,  'label': '1 Hour'},
+    {'hours': 4,  'label': '4 Hours'},
+    {'hours': 8,  'label': '8 Hours'},
     {'hours': 12, 'label': '12 Hours'},
     {'hours': 24, 'label': '1 Day'},
     {'hours': 72, 'label': '3 Days'},
-    {'hours': 168, 'label': '7 Days'},
   ];
 
   Future<void> _selectContractAndAssign(

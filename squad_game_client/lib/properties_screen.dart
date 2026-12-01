@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 import 'socket_service.dart';
-import 'package:firebase_auth/firebase_auth.dart';  // For FirebaseAuth
-import 'package:cloud_firestore/cloud_firestore.dart';  // For FirebaseFirestore
 import 'dart:async';
-import 'package:intl/intl.dart'; 
+import 'package:intl/intl.dart';
 import 'status_app_bar.dart';
 
 class PropertiesScreen extends StatefulWidget {
@@ -23,7 +21,9 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
   Map<String, int> _remainingMsByProp = {};  // Per-property remaining ms
   Map<String, bool> _expandedProps = {};  // NEW: Per-property expansion state
   Timer? _countdownTimer;
-  static const int _incomeIntervalMs = 120000;  // 2 min test (change to 4*60*60*1000 = 14400000 for prod)
+
+  /// Rent interval from the server. Falls back to 2 minutes before init arrives.
+  int get _incomeIntervalMs => SocketService().claimIntervalMs;
 
   // NEW: Constant list of upgrades
   static const List<String> upgrades = [
@@ -85,7 +85,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
     },
   };
 
-  // NEW: Map of upgrade income boosts per property
+  // Map of upgrade income boosts per property
   static const Map<String, Map<String, int>> upgradeBoosts = {
     'Fiber Optic': {
       'Micropod': 30,
@@ -140,97 +140,159 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
   @override
   void initState() {
     super.initState();
-    _stats = widget.initialStats;  // Set initial stats
+    final live = SocketService().statsNotifier.value;
+    _stats = live.isNotEmpty
+        ? Map<String, dynamic>.from(live)
+        : Map<String, dynamic>.from(widget.initialStats);
 
-    // Listen for updates
-    SocketService().socket?.on('update-stats', _handleUpdate);
-    // Initial claim on open
+    SocketService().statsNotifier.addListener(_handleStats);
     SocketService().claimIncome();
-    // Fetch latest stats as backup
-    _fetchLatestStats();
 
-    // Start countdown if player owns any properties
+    _startCountdowns();
+  }
+
+  void _handleStats() {
+    if (!mounted) return;
+    setState(() {
+      _stats = Map<String, dynamic>.from(SocketService().statsNotifier.value);
+      _recomputeRemaining();
+    });
     if ((_stats['ownedProperties'] as List?)?.isNotEmpty ?? false) {
       _startCountdowns();
     }
   }
 
-  void _handleUpdate(dynamic data) {
-    if (data is Map<String, dynamic> && mounted) {
-      setState(() {
-        _stats = data;
-        // Restart countdown if stats update (e.g., after claim)
-        _countdownTimer?.cancel();
-        if ((_stats['ownedProperties'] as List?)?.isNotEmpty ?? false) {
-          _startCountdowns();
-        }
-      });
+  int _finishedEstateTiersAt(int at) {
+    final courses = _stats['completedCourses'] as List<dynamic>? ?? [];
+    const ids = [
+      'property-acumen',
+      'advanced-property-acumen',
+      'exceptional-property-acumen',
+    ];
+    var tiers = 0;
+    for (final id in ids) {
+      final done = courses.any((c) =>
+          c is Map &&
+          c['id'] == id &&
+          ((c['completionTime'] as num?)?.toInt() ?? 0) <= at);
+      if (done) tiers++;
     }
+    return tiers;
   }
 
-  Future<void> _fetchLatestStats() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null || user.email == null) return;
+  int _finishedEstateTiers() =>
+      _finishedEstateTiersAt(SocketService().currentServerTime);
 
-    try {
-      final doc = await FirebaseFirestore.instance
-          .collection('players')
-          .doc(user.email)
-          .get();
+  int _estateIncomeAt(int raw, int at) =>
+      (raw * (1 + 0.01 * _finishedEstateTiersAt(at))).floor();
 
-      if (doc.exists && doc.data() != null) {
-        setState(() {
-          _stats = doc.data()!;  // Update with fresh data
-          // Start/restart countdown after fetch
-          _countdownTimer?.cancel();
-          if ((_stats['ownedProperties'] as List?)?.isNotEmpty ?? false) {
-            _startCountdowns();
-          }
-        });
+  int _estateIncome(int raw) =>
+      _estateIncomeAt(raw, SocketService().currentServerTime);
+
+  Map<String, dynamic>? _claimFor(String name) {
+    final claims = _stats['propertyClaims'] as List<dynamic>? ?? [];
+    for (final claim in claims) {
+      if (claim is Map && claim['name'] == name) {
+        return Map<String, dynamic>.from(claim);
       }
-    } catch (e) {
-      print('Error fetching stats: $e');  // For debugging
     }
+    return null;
+  }
+
+  /// Deposit the server will send for checks that are already due.
+  /// Same rule as awardDueIntervals: rateRaw is repriced per finished period
+  /// with only Estate courses done before that period ended. Old saves with
+  /// no rateRaw pay the stored rate.
+  ({int award, int intervals}) _pendingPayout(String name) {
+    final claim = _claimFor(name);
+    if (claim == null) return (award: 0, intervals: 0);
+    final lastClaim = (claim['lastClaim'] as num?)?.toInt() ?? 0;
+    final interval = _incomeIntervalMs;
+    if (interval <= 0) return (award: 0, intervals: 0);
+
+    final elapsed = SocketService().currentServerTime - lastClaim;
+    final intervals = elapsed ~/ interval;
+    if (intervals <= 0) return (award: 0, intervals: 0);
+
+    final rateRaw = claim['rateRaw'];
+    final rate = claim['rate'];
+    var award = 0;
+    for (var i = 0; i < intervals; i++) {
+      final intervalEnd = lastClaim + (i + 1) * interval;
+      if (rateRaw is num) {
+        award += _estateIncomeAt(rateRaw.toInt(), intervalEnd - 1);
+      } else if (rate is num) {
+        award += rate.toInt();
+      }
+    }
+    return (award: award, intervals: intervals);
+  }
+
+  /// Extra dollars this upgrade adds after the Estate percent and rounding.
+  /// Owned rows, in purchase order, add up to the upgrades number on the card.
+  /// A row not yet bought shows the gain if it is bought next.
+  int _shownUpgradeBoost(
+    String name,
+    String upgrade,
+    List<String> ownedUps,
+    int baseIncome,
+    int totalBoost,
+  ) {
+    final rawThis = upgradeBoosts[upgrade]?[name] ?? 0;
+    if (!ownedUps.contains(upgrade)) {
+      return _estateIncome(baseIncome + totalBoost + rawThis) -
+          _estateIncome(baseIncome + totalBoost);
+    }
+
+    var rawBefore = 0;
+    for (final up in ownedUps) {
+      if (up == upgrade) break;
+      rawBefore += upgradeBoosts[up]?[name] ?? 0;
+    }
+    return _estateIncome(baseIncome + rawBefore + rawThis) -
+        _estateIncome(baseIncome + rawBefore);
+  }
+
+  String _intervalLabel() {
+    final ms = _incomeIntervalMs;
+    if (ms >= 3600000 && ms % 3600000 == 0) {
+      final hours = ms ~/ 3600000;
+      return hours == 1 ? '1 hour' : '$hours hours';
+    }
+    final minutes = (ms / 60000).round();
+    return minutes == 1 ? '1 minute' : '$minutes minutes';
+  }
+
+  void _recomputeRemaining() {
+    final nowMs = SocketService().currentServerTime;
+    final claims = _stats['propertyClaims'] as List<dynamic>? ?? [];
+    final next = <String, int>{};
+    for (final claim in claims) {
+      if (claim is! Map) continue;
+      final name = claim['name'] as String?;
+      final lastClaim = (claim['lastClaim'] as num?)?.toInt() ?? 0;
+      if (name == null) continue;
+      final remaining = _incomeIntervalMs - (nowMs - lastClaim);
+      next[name] = remaining > 0 ? remaining : 0;
+    }
+    _remainingMsByProp = next;
   }
 
   // Start the local countdown timer (client-side only, no server hits)
   void _startCountdowns() {
-    _countdownTimer?.cancel();
-
-    // Initial calc for each owned property
-    final nowMs = SocketService().currentServerTime;  // NEW: Synced time
-    final claims = _stats['propertyClaims'] as List<dynamic>? ?? [];
-    _remainingMsByProp = {};
-    for (final claim in claims) {
-      final name = claim['name'] as String?;
-      final lastClaim = claim['lastClaim'] as int? ?? 0;
-      if (name != null) {
-        final elapsedMs = nowMs - lastClaim;
-        final remaining = (_incomeIntervalMs - (elapsedMs % _incomeIntervalMs)).clamp(0, _incomeIntervalMs);
-        _remainingMsByProp[name] = remaining.toInt();
-      }
-    }
-
-    if (_remainingMsByProp.isEmpty) return;
-
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _recomputeRemaining();
+    _countdownTimer ??= Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
         return;
       }
-      setState(() {
-        _remainingMsByProp = Map.from(_remainingMsByProp.map((name, remaining) {
-          var newRemaining = remaining - 1000;
-          if (newRemaining <= 0) newRemaining = _incomeIntervalMs;  // Reset cycle
-          return MapEntry(name, newRemaining.toInt());
-        }));
-      });
+      setState(_recomputeRemaining);
     });
   }
 
   @override
   void dispose() {
-    SocketService().socket?.off('update-stats', _handleUpdate);
+    SocketService().statsNotifier.removeListener(_handleStats);
     _countdownTimer?.cancel();  // Clean up timer
     super.dispose();
   }
@@ -261,146 +323,168 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
   }
 
   @override
-Widget build(BuildContext context) {
-  final socketService = SocketService();
-  final owned = List<String>.from(_stats['ownedProperties'] ?? []);
+  Widget build(BuildContext context) {
+    final socketService = SocketService();
+    final owned = List<String>.from(_stats['ownedProperties'] ?? []);
 
-  return Scaffold(   // ← ADD THIS
-    appBar: StatusAppBar(   // ← ADD THIS
-      title: 'Properties',
-      statsNotifier: socketService.statsNotifier,
-      time: 'Live',
-      onMenuPressed: () => Navigator.pop(context),
-    ),
-    body: ListView.builder(   // ← Your existing ListView stays exactly the same
-      padding: const EdgeInsets.all(16),
-      itemCount: socketService.properties.length,
-      itemBuilder: (context, index) {
-        // ... (everything inside your itemBuilder remains 100% unchanged)
-        final prop = socketService.properties[index];
-        final name = prop['name'] as String;
-        final cost = prop['cost'] as int;
-        final baseIncome = prop['income'] as int;
-        final desc = prop['description'] as String;
-        final isOwned = owned.contains(name);
-        final canAfford = !isOwned && (_stats['balance'] ?? 0) >= cost;
+    return Scaffold(
+      appBar: StatusAppBar(
+        title: 'Properties',
+        statsNotifier: socketService.statsNotifier,
+        time: 'Live',
+        onMenuPressed: () => Navigator.pop(context),
+      ),
+      body: ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: socketService.properties.length,
+        itemBuilder: (context, index) {
+          final prop = socketService.properties[index];
+          final name = prop['name'] as String;
+          final cost = prop['cost'] as int;
+          final baseIncome = prop['income'] as int;
+          final desc = prop['description'] as String;
+          final isOwned = owned.contains(name);
+          final canAfford = !isOwned && (_stats['balance'] ?? 0) >= cost;
 
-        // Image path: assumes assets/$name.jpg (handles spaces in name like "Suburban home.jpg")
-        final imagePath = 'assets/$name.jpg';
+          // Image path: assumes assets/$name.jpg (handles spaces in name like "Suburban home.jpg")
+          final imagePath = 'assets/$name.jpg';
 
-        // For owned, calculate progress (0.0 to 1.0) towards next income
-        final progress = isOwned 
-            ? (1 - ((_remainingMsByProp[name] ?? 0) / _incomeIntervalMs)).clamp(0.0, 1.0) 
-            : 0.0;
+          final remaining = _remainingMsByProp[name] ?? 0;
+          final progress = isOwned
+              ? (1 - (remaining / _incomeIntervalMs)).clamp(0.0, 1.0)
+              : 0.0;
 
-        // NEW: Check if expanded
-        final isExpanded = _expandedProps[name] ?? false;
+          // NEW: Check if expanded
+          final isExpanded = _expandedProps[name] ?? false;
 
-        // NEW: Owned upgrades and total boost
-        final ownedUps = List<String>.from(_stats['ownedUpgrades']?[name] ?? []);
-        int totalBoost = 0;
-        for (final up in ownedUps) {
-          totalBoost += upgradeBoosts[up]?[name] ?? 0;
-        }
-        final income = baseIncome + totalBoost;
-        final incomeText = totalBoost > 0 
-            ? '\$${NumberFormat('#,###').format(baseIncome)} (+\$${NumberFormat('#,###').format(totalBoost)}) / 4 hours'
-            : '\$${NumberFormat('#,###').format(income)} / 4 hours';
+          // NEW: Owned upgrades and total boost
+          final ownedUps = List<String>.from(_stats['ownedUpgrades']?[name] ?? []);
+          int totalBoost = 0;
+          for (final up in ownedUps) {
+            totalBoost += upgradeBoosts[up]?[name] ?? 0;
+          }
+          final shownBase = _estateIncome(baseIncome);
+          final shownTotal = _estateIncome(baseIncome + totalBoost);
+          final shownBoost = shownTotal - shownBase;
+          final intervalLabel = _intervalLabel();
+          final money = NumberFormat('#,###');
+          final liveIncomeText = shownBoost > 0
+              ? '\$${money.format(shownBase)} property + \$${money.format(shownBoost)} upgrades / $intervalLabel'
+              : '\$${money.format(shownTotal)} / $intervalLabel';
+          final pending = isOwned ? _pendingPayout(name) : (award: 0, intervals: 0);
+          final showSplit = pending.award > 0 &&
+              (pending.intervals > 1 || pending.award != shownTotal * pending.intervals);
+          final incomeText = showSplit
+              ? 'Paying now: \$${money.format(pending.award)}'
+                  '${pending.intervals > 1 ? ' (${pending.intervals} checks)' : ''}\n'
+                  'Next payout: $liveIncomeText'
+              : liveIncomeText;
 
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // NEW: Make image clickable
-                GestureDetector(
-                  onTap: () => _showFullImage(imagePath),  // Show popup on tap
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),  // Optional: rounded corners for nice look
-                    child: Image.asset(
-                      imagePath,
-                      fit: BoxFit.cover,  // Fill the space nicely
-                      width: double.infinity,  // Full width of card
-                      height: 180,  // Fixed height; adjust as needed
-                      errorBuilder: (context, error, stackTrace) {
-                        // Fallback if image not found (e.g., for properties without assets yet)
-                        return Container(
-                          width: double.infinity,
-                          height: 150,
-                          color: Colors.grey[300],
-                          child: const Center(child: Text('No Image')),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),  // Space between image and details
-                Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 4),
-                Text(desc, style: const TextStyle(color: Colors.grey)),
-                const SizedBox(height: 8),
-                if (!isOwned)  // NEW: Only show cost if not owned
-                  Text('Cost: \$${NumberFormat('#,###').format(cost)}', style: const TextStyle(color: Colors.blue)),  // EDITED: Add commas
-                Text('Income: $incomeText', style: const TextStyle(color: Colors.green)),  // UPDATED: Show with bonus
-                if (isOwned) ...[  // Progress bar for owned properties
-                  const SizedBox(height: 12),
-                  LinearProgressIndicator(
-                    value: progress,  // Fills as time approaches next payout
-                    backgroundColor: Colors.grey[300],
-                    valueColor: const AlwaysStoppedAnimation<Color>(Colors.green),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Next payout in ${(_remainingMsByProp[name] ?? 0) ~/ 60000} min ${(((_remainingMsByProp[name] ?? 0) % 60000) ~/ 1000)} sec',  // Human-readable time left
-                    style: const TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  // NEW: Expand/Collapse arrow for upgrades
-                  const SizedBox(height: 12),
+          return Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // NEW: Make image clickable
                   GestureDetector(
-                    onTap: () => _toggleExpand(name),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Available upgrades', style: TextStyle(fontWeight: FontWeight.bold)),
-                        Icon(isExpanded ? Icons.expand_less : Icons.expand_more),
-                      ],
+                    onTap: () => _showFullImage(imagePath),  // Show popup on tap
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),  // Optional: rounded corners for nice look
+                      child: Image.asset(
+                        imagePath,
+                        fit: BoxFit.cover,  // Fill the space nicely
+                        width: double.infinity,  // Full width of card
+                        height: 180,  // Fixed height; adjust as needed
+                        errorBuilder: (context, error, stackTrace) {
+                          // Fallback if image not found (e.g., for properties without assets yet)
+                          return Container(
+                            width: double.infinity,
+                            height: 150,
+                            color: Colors.grey[300],
+                            child: const Center(child: Text('No Image')),
+                          );
+                        },
+                      ),
                     ),
                   ),
-                  if (isExpanded) ...[
-                    const SizedBox(height: 8),
-                    ...upgrades.map((upgrade) {
-                      final cost = upgradeCosts[upgrade]?[name] ?? 0;
-                      final formattedCost = NumberFormat('#,###').format(cost);
-                      final isPurchased = ownedUps.contains(upgrade);
-                      final canAffordUpgrade = (_stats['balance'] ?? 0) >= cost;
+                  const SizedBox(height: 12),  // Space between image and details
+                  Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  Text(desc, style: const TextStyle(color: Colors.grey)),
+                  const SizedBox(height: 8),
+                  if (!isOwned)  // NEW: Only show cost if not owned
+                    Text('Cost: \$${NumberFormat('#,###').format(cost)}', style: const TextStyle(color: Colors.blue)),  // EDITED: Add commas
+                  Text('Income: $incomeText', style: const TextStyle(color: Colors.green)),  // UPDATED: Show with bonus
+                  if (isOwned) ...[  // Progress bar for owned properties
+                    const SizedBox(height: 12),
+                    LinearProgressIndicator(
+                      value: progress,  // Fills as time approaches next payout
+                      backgroundColor: Colors.grey[300],
+                      valueColor: const AlwaysStoppedAnimation<Color>(Colors.green),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      remaining == 0
+                          ? 'Payout pending'
+                          : 'Next payout in ${remaining ~/ 60000} min ${((remaining % 60000) ~/ 1000)} sec',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    // NEW: Expand/Collapse arrow for upgrades
+                    const SizedBox(height: 12),
+                    GestureDetector(
+                      onTap: () => _toggleExpand(name),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Available upgrades', style: TextStyle(fontWeight: FontWeight.bold)),
+                          Icon(isExpanded ? Icons.expand_less : Icons.expand_more),
+                        ],
+                      ),
+                    ),
+                    if (isExpanded) ...[
+                      const SizedBox(height: 8),
+                      ...upgrades.map((upgrade) {
+                        final cost = upgradeCosts[upgrade]?[name] ?? 0;
+                        final formattedCost = NumberFormat('#,###').format(cost);
+                        final isPurchased = ownedUps.contains(upgrade);
+                        final canAffordUpgrade = (_stats['balance'] ?? 0) >= cost;
+                        final shownUpgrade = _shownUpgradeBoost(
+                          name,
+                          upgrade,
+                          ownedUps,
+                          baseIncome,
+                          totalBoost,
+                        );
+                        final formattedBoost = NumberFormat('#,###').format(shownUpgrade);
 
-                      return ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: isPurchased ? const Icon(Icons.check, color: Colors.green) : null,
-                        title: Text('$upgrade (\$${formattedCost})'),
-                        onTap: isPurchased || !canAffordUpgrade ? null : () => _buyUpgrade(name, upgrade),
-                        enabled: !isPurchased && canAffordUpgrade,
-                        tileColor: isPurchased ? Colors.grey[200] : null,
-                      );
-                    }),
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: isPurchased ? const Icon(Icons.check, color: Colors.green) : null,
+                          title: Text('$upgrade (\$$formattedCost)'),
+                          subtitle: Text('+\$$formattedBoost / $intervalLabel'),
+                          onTap: isPurchased || !canAffordUpgrade ? null : () => _buyUpgrade(name, upgrade),
+                          enabled: !isPurchased && canAffordUpgrade,
+                          tileColor: isPurchased ? Colors.grey[200] : null,
+                        );
+                      }),
+                    ],
                   ],
+                  if (!isOwned)
+                    ElevatedButton(
+                      onPressed: canAfford ? () {
+                        SocketService().buyProperty(name);
+                      } : null,
+                      child: const Text('Buy'),
+                    )
+                  else
+                    const Text('Owned', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
                 ],
-                if (!isOwned)
-                  ElevatedButton(
-                    onPressed: canAfford ? () {
-                      SocketService().buyProperty(name);
-                    } : null,
-                    child: const Text('Buy'),
-                  )
-                else
-                  const Text('Owned', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
-              ],
+              ),
             ),
-          ),
-        );
-      },
-    ),
-  );
-}
+          );
+        },
+      ),
+    );
+  }
 }

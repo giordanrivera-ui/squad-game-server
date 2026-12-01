@@ -186,7 +186,7 @@ async function clearCrimeFreezeForPlayer(db, identifier, isEmail = false) {
   }
 }
 
-// ==================== NEW BOOKKEEPING HELPERS ====================
+// ==================== BOOKKEEPING HELPERS ====================
 function hasBookkeeping(player) {
   if (!player || !Array.isArray(player.completedCourses)) return false;
   const now = Date.now();
@@ -203,6 +203,27 @@ function hasAdvancedBookkeeping(player) {
   );
 }
 
+// ==================== FLEET SIZE HELPER ====================
+function getMaxFleetSize(player) {
+  if (!player || !Array.isArray(player.completedCourses)) {
+    return 6; // DEFAULT_FLEET_SIZE
+  }
+  const now = Date.now();
+  const completed = player.completedCourses;
+
+  const hasAdvanced = completed.some(
+    c => c.id === 'advanced-fleet-expansion' && (c.completionTime ?? 0) <= now
+  );
+  if (hasAdvanced) return 12;
+
+  const hasBasic = completed.some(
+    c => c.id === 'fleet-expansion' && (c.completionTime ?? 0) <= now
+  );
+  if (hasBasic) return 10;
+
+  return 6;
+}
+
 module.exports = { 
   logTransaction, 
   getRankTitle, 
@@ -213,4 +234,5 @@ module.exports = {
   clearCrimeFreezeForPlayer,
   hasBookkeeping,
   hasAdvancedBookkeeping,
+  getMaxFleetSize,
 };
