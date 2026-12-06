@@ -5,7 +5,7 @@ import 'package:intl/intl.dart';
 import 'status_app_bar.dart';
 
 class PropertiesScreen extends StatefulWidget {
-  final Map<String, dynamic> initialStats;  // Assuming this is added from previous fix
+  final Map<String, dynamic> initialStats;
 
   const PropertiesScreen({
     super.key,
@@ -18,14 +18,19 @@ class PropertiesScreen extends StatefulWidget {
 
 class _PropertiesScreenState extends State<PropertiesScreen> {
   Map<String, dynamic> _stats = {};
-  Map<String, int> _remainingMsByProp = {};  // Per-property remaining ms
-  Map<String, bool> _expandedProps = {};  // NEW: Per-property expansion state
+  Map<String, int> _remainingMsByProp = {};
+  Map<String, bool> _expandedProps = {};
   Timer? _countdownTimer;
 
-  /// Rent interval from the server. Falls back to 2 minutes before init arrives.
   int get _incomeIntervalMs => SocketService().claimIntervalMs;
 
-  // NEW: Constant list of upgrades
+  bool get _isFrozen {
+    final freezeAt = _stats['propertyTaxFreezeAt'] as int?;
+    return freezeAt != null && freezeAt <= SocketService().currentServerTime;
+  }
+
+  int get _unpaidTax => (_stats['propertyTaxUnpaidBill'] as num?)?.toInt() ?? 0;
+
   static const List<String> upgrades = [
     'Fiber Optic',
     'Smart Appliances',
@@ -33,7 +38,6 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
     'Energy Recovery Ventilation',
   ];
 
-  // NEW: Map of upgrade costs per property
   static const Map<String, Map<String, int>> upgradeCosts = {
     'Fiber Optic': {
       'Micropod': 540,
@@ -85,7 +89,6 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
     },
   };
 
-  // Map of upgrade income boosts per property
   static const Map<String, Map<String, int>> upgradeBoosts = {
     'Fiber Optic': {
       'Micropod': 30,
@@ -147,7 +150,6 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
 
     SocketService().statsNotifier.addListener(_handleStats);
     SocketService().claimIncome();
-
     _startCountdowns();
   }
 
@@ -199,10 +201,6 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
     return null;
   }
 
-  /// Deposit the server will send for checks that are already due.
-  /// Same rule as awardDueIntervals: rateRaw is repriced per finished period
-  /// with only Estate courses done before that period ended. Old saves with
-  /// no rateRaw pay the stored rate.
   ({int award, int intervals}) _pendingPayout(String name) {
     final claim = _claimFor(name);
     if (claim == null) return (award: 0, intervals: 0);
@@ -228,9 +226,6 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
     return (award: award, intervals: intervals);
   }
 
-  /// Extra dollars this upgrade adds after the Estate percent and rounding.
-  /// Owned rows, in purchase order, add up to the upgrades number on the card.
-  /// A row not yet bought shows the gain if it is bought next.
   int _shownUpgradeBoost(
     String name,
     String upgrade,
@@ -265,20 +260,28 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
 
   void _recomputeRemaining() {
     final nowMs = SocketService().currentServerTime;
+    final freezeAt = _stats['propertyTaxFreezeAt'] as int?;
+    final isFrozen = freezeAt != null && freezeAt <= nowMs;
     final claims = _stats['propertyClaims'] as List<dynamic>? ?? [];
     final next = <String, int>{};
+
     for (final claim in claims) {
       if (claim is! Map) continue;
       final name = claim['name'] as String?;
       final lastClaim = (claim['lastClaim'] as num?)?.toInt() ?? 0;
       if (name == null) continue;
-      final remaining = _incomeIntervalMs - (nowMs - lastClaim);
-      next[name] = remaining > 0 ? remaining : 0;
+
+      if (isFrozen) {
+        final remaining = _incomeIntervalMs - (freezeAt! - lastClaim);
+        next[name] = remaining > 0 ? remaining : 0;
+      } else {
+        final remaining = _incomeIntervalMs - (nowMs - lastClaim);
+        next[name] = remaining > 0 ? remaining : 0;
+      }
     }
     _remainingMsByProp = next;
   }
 
-  // Start the local countdown timer (client-side only, no server hits)
   void _startCountdowns() {
     _recomputeRemaining();
     _countdownTimer ??= Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -293,31 +296,28 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
   @override
   void dispose() {
     SocketService().statsNotifier.removeListener(_handleStats);
-    _countdownTimer?.cancel();  // Clean up timer
+    _countdownTimer?.cancel();
     super.dispose();
   }
 
-  // NEW: Show full image popup
   void _showFullImage(String imagePath) {
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
         child: Image.asset(
           imagePath,
-          fit: BoxFit.contain,  // Full image without cropping
+          fit: BoxFit.contain,
         ),
       ),
     );
   }
 
-  // NEW: Toggle expansion for a property
   void _toggleExpand(String name) {
     setState(() {
       _expandedProps[name] = !(_expandedProps[name] ?? false);
     });
   }
 
-  // NEW: Buy upgrade
   void _buyUpgrade(String propertyName, String upgradeName) {
     SocketService().buyUpgrade(propertyName, upgradeName);
   }
@@ -334,156 +334,206 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
         time: 'Live',
         onMenuPressed: () => Navigator.pop(context),
       ),
-      body: ListView.builder(
-        padding: const EdgeInsets.all(16),
-        itemCount: socketService.properties.length,
-        itemBuilder: (context, index) {
-          final prop = socketService.properties[index];
-          final name = prop['name'] as String;
-          final cost = prop['cost'] as int;
-          final baseIncome = prop['income'] as int;
-          final desc = prop['description'] as String;
-          final isOwned = owned.contains(name);
-          final canAfford = !isOwned && (_stats['balance'] ?? 0) >= cost;
-
-          // Image path: assumes assets/$name.jpg (handles spaces in name like "Suburban home.jpg")
-          final imagePath = 'assets/$name.jpg';
-
-          final remaining = _remainingMsByProp[name] ?? 0;
-          final progress = isOwned
-              ? (1 - (remaining / _incomeIntervalMs)).clamp(0.0, 1.0)
-              : 0.0;
-
-          // NEW: Check if expanded
-          final isExpanded = _expandedProps[name] ?? false;
-
-          // NEW: Owned upgrades and total boost
-          final ownedUps = List<String>.from(_stats['ownedUpgrades']?[name] ?? []);
-          int totalBoost = 0;
-          for (final up in ownedUps) {
-            totalBoost += upgradeBoosts[up]?[name] ?? 0;
-          }
-          final shownBase = _estateIncome(baseIncome);
-          final shownTotal = _estateIncome(baseIncome + totalBoost);
-          final shownBoost = shownTotal - shownBase;
-          final intervalLabel = _intervalLabel();
-          final money = NumberFormat('#,###');
-          final liveIncomeText = shownBoost > 0
-              ? '\$${money.format(shownBase)} property + \$${money.format(shownBoost)} upgrades / $intervalLabel'
-              : '\$${money.format(shownTotal)} / $intervalLabel';
-          final pending = isOwned ? _pendingPayout(name) : (award: 0, intervals: 0);
-          final showSplit = pending.award > 0 &&
-              (pending.intervals > 1 || pending.award != shownTotal * pending.intervals);
-          final incomeText = showSplit
-              ? 'Paying now: \$${money.format(pending.award)}'
-                  '${pending.intervals > 1 ? ' (${pending.intervals} checks)' : ''}\n'
-                  'Next payout: $liveIncomeText'
-              : liveIncomeText;
-
-          return Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // NEW: Make image clickable
-                  GestureDetector(
-                    onTap: () => _showFullImage(imagePath),  // Show popup on tap
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),  // Optional: rounded corners for nice look
-                      child: Image.asset(
-                        imagePath,
-                        fit: BoxFit.cover,  // Fill the space nicely
-                        width: double.infinity,  // Full width of card
-                        height: 180,  // Fixed height; adjust as needed
-                        errorBuilder: (context, error, stackTrace) {
-                          // Fallback if image not found (e.g., for properties without assets yet)
-                          return Container(
-                            width: double.infinity,
-                            height: 150,
-                            color: Colors.grey[300],
-                            child: const Center(child: Text('No Image')),
-                          );
-                        },
+      body: Column(
+        children: [
+          if (_unpaidTax > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: Card(
+                color: Colors.red[900],
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Property Tax Due: \$${NumberFormat('#,###').format(_unpaidTax)}',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),  // Space between image and details
-                  Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 4),
-                  Text(desc, style: const TextStyle(color: Colors.grey)),
-                  const SizedBox(height: 8),
-                  if (!isOwned)  // NEW: Only show cost if not owned
-                    Text('Cost: \$${NumberFormat('#,###').format(cost)}', style: const TextStyle(color: Colors.blue)),  // EDITED: Add commas
-                  Text('Income: $incomeText', style: const TextStyle(color: Colors.green)),  // UPDATED: Show with bonus
-                  if (isOwned) ...[  // Progress bar for owned properties
-                    const SizedBox(height: 12),
-                    LinearProgressIndicator(
-                      value: progress,  // Fills as time approaches next payout
-                      backgroundColor: Colors.grey[300],
-                      valueColor: const AlwaysStoppedAnimation<Color>(Colors.green),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      remaining == 0
-                          ? 'Payout pending'
-                          : 'Next payout in ${remaining ~/ 60000} min ${((remaining % 60000) ~/ 1000)} sec',
-                      style: const TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                    // NEW: Expand/Collapse arrow for upgrades
-                    const SizedBox(height: 12),
-                    GestureDetector(
-                      onTap: () => _toggleExpand(name),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Available upgrades', style: TextStyle(fontWeight: FontWeight.bold)),
-                          Icon(isExpanded ? Icons.expand_less : Icons.expand_more),
-                        ],
-                      ),
-                    ),
-                    if (isExpanded) ...[
                       const SizedBox(height: 8),
-                      ...upgrades.map((upgrade) {
-                        final cost = upgradeCosts[upgrade]?[name] ?? 0;
-                        final formattedCost = NumberFormat('#,###').format(cost);
-                        final isPurchased = ownedUps.contains(upgrade);
-                        final canAffordUpgrade = (_stats['balance'] ?? 0) >= cost;
-                        final shownUpgrade = _shownUpgradeBoost(
-                          name,
-                          upgrade,
-                          ownedUps,
-                          baseIncome,
-                          totalBoost,
-                        );
-                        final formattedBoost = NumberFormat('#,###').format(shownUpgrade);
-
-                        return ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: isPurchased ? const Icon(Icons.check, color: Colors.green) : null,
-                          title: Text('$upgrade (\$$formattedCost)'),
-                          subtitle: Text('+\$$formattedBoost / $intervalLabel'),
-                          onTap: isPurchased || !canAffordUpgrade ? null : () => _buyUpgrade(name, upgrade),
-                          enabled: !isPurchased && canAffordUpgrade,
-                          tileColor: isPurchased ? Colors.grey[200] : null,
-                        );
-                      }),
+                      Text(
+                        _isFrozen
+                            ? 'Properties are frozen until the tax is paid.'
+                            : 'Pay by 3:00pm London time to avoid freeze.',
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton(
+                        onPressed: () => SocketService().payPropertyTax(),
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.white),
+                        child: const Text('Pay Tax', style: TextStyle(color: Colors.black)),
+                      ),
                     ],
-                  ],
-                  if (!isOwned)
-                    ElevatedButton(
-                      onPressed: canAfford ? () {
-                        SocketService().buyProperty(name);
-                      } : null,
-                      child: const Text('Buy'),
-                    )
-                  else
-                    const Text('Owned', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
-                ],
+                  ),
+                ),
               ),
             ),
-          );
-        },
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.all(16),
+              itemCount: socketService.properties.length,
+              itemBuilder: (context, index) {
+                final prop = socketService.properties[index];
+                final name = prop['name'] as String;
+                final cost = prop['cost'] as int;
+                final baseIncome = prop['income'] as int;
+                final desc = prop['description'] as String;
+                final isOwned = owned.contains(name);
+                final canAfford = !isOwned && (_stats['balance'] ?? 0) >= cost;
+
+                final imagePath = 'assets/$name.jpg';
+
+                final remaining = _remainingMsByProp[name] ?? 0;
+                final progress = isOwned
+                    ? (1 - (remaining / _incomeIntervalMs)).clamp(0.0, 1.0)
+                    : 0.0;
+
+                final isExpanded = _expandedProps[name] ?? false;
+
+                final ownedUps = List<String>.from(_stats['ownedUpgrades']?[name] ?? []);
+                int totalBoost = 0;
+                for (final up in ownedUps) {
+                  totalBoost += upgradeBoosts[up]?[name] ?? 0;
+                }
+                final shownBase = _estateIncome(baseIncome);
+                final shownTotal = _estateIncome(baseIncome + totalBoost);
+                final shownBoost = shownTotal - shownBase;
+                final intervalLabel = _intervalLabel();
+                final money = NumberFormat('#,###');
+                final liveIncomeText = shownBoost > 0
+                    ? '\$${money.format(shownBase)} property + \$${money.format(shownBoost)} upgrades / $intervalLabel'
+                    : '\$${money.format(shownTotal)} / $intervalLabel';
+                final pending = isOwned ? _pendingPayout(name) : (award: 0, intervals: 0);
+                final showSplit = pending.award > 0 &&
+                    (pending.intervals > 1 || pending.award != shownTotal * pending.intervals);
+                final incomeText = showSplit
+                    ? 'Paying now: \$${money.format(pending.award)}'
+                        '${pending.intervals > 1 ? ' (${pending.intervals} checks)' : ''}\n'
+                        'Next payout: $liveIncomeText'
+                    : liveIncomeText;
+
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        GestureDetector(
+                          onTap: () => _showFullImage(imagePath),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.asset(
+                              imagePath,
+                              fit: BoxFit.cover,
+                              width: double.infinity,
+                              height: 180,
+                              errorBuilder: (context, error, stackTrace) {
+                                return Container(
+                                  width: double.infinity,
+                                  height: 150,
+                                  color: Colors.grey[300],
+                                  child: const Center(child: Text('No Image')),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 4),
+                        Text(desc, style: const TextStyle(color: Colors.grey)),
+                        const SizedBox(height: 8),
+                        if (!isOwned)
+                          Text('Cost: \$${NumberFormat('#,###').format(cost)}',
+                              style: const TextStyle(color: Colors.blue)),
+                        Text('Income: $incomeText', style: const TextStyle(color: Colors.green)),
+                        if (isOwned) ...[
+                          const SizedBox(height: 12),
+                          LinearProgressIndicator(
+                            value: _isFrozen ? 0.0 : progress,
+                            backgroundColor: Colors.grey[300],
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              _isFrozen ? Colors.orange : Colors.green,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _isFrozen
+                                ? 'Frozen – ${remaining ~/ 60000} min left when unfrozen'
+                                : (remaining == 0
+                                    ? 'Payout pending'
+                                    : 'Next payout in ${remaining ~/ 60000} min ${((remaining % 60000) ~/ 1000)} sec'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: _isFrozen ? Colors.orange : Colors.grey,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          GestureDetector(
+                            onTap: () => _toggleExpand(name),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('Available upgrades',
+                                    style: TextStyle(fontWeight: FontWeight.bold)),
+                                Icon(isExpanded ? Icons.expand_less : Icons.expand_more),
+                              ],
+                            ),
+                          ),
+                          if (isExpanded) ...[
+                            const SizedBox(height: 8),
+                            ...upgrades.map((upgrade) {
+                              final cost = upgradeCosts[upgrade]?[name] ?? 0;
+                              final formattedCost = NumberFormat('#,###').format(cost);
+                              final isPurchased = ownedUps.contains(upgrade);
+                              final canAffordUpgrade = (_stats['balance'] ?? 0) >= cost;
+                              final shownUpgrade = _shownUpgradeBoost(
+                                name,
+                                upgrade,
+                                ownedUps,
+                                baseIncome,
+                                totalBoost,
+                              );
+                              final formattedBoost = NumberFormat('#,###').format(shownUpgrade);
+
+                              return ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: isPurchased
+                                    ? const Icon(Icons.check, color: Colors.green)
+                                    : null,
+                                title: Text('$upgrade (\$$formattedCost)'),
+                                subtitle: Text('+\$$formattedBoost / $intervalLabel'),
+                                onTap: (_isFrozen || isPurchased || !canAffordUpgrade)
+                                    ? null
+                                    : () => _buyUpgrade(name, upgrade),
+                                enabled: !_isFrozen && !isPurchased && canAffordUpgrade,
+                                tileColor: isPurchased ? Colors.grey[200] : null,
+                              );
+                            }),
+                          ],
+                        ],
+                        if (!isOwned)
+                          ElevatedButton(
+                            onPressed: (_isFrozen || !canAfford)
+                                ? null
+                                : () => SocketService().buyProperty(name),
+                            child: const Text('Buy'),
+                          )
+                        else
+                          const Text('Owned',
+                              style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

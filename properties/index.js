@@ -1,8 +1,6 @@
 /**
- * Public façade for the properties feature.
- * Exports the exact same surface that the original properties.js provided
- * so that server.js (and any other consumers) continue to work with only
- * a path change.
+ * Updated façade – adds tax exports while keeping the original surface.
+ * Drop-in replacement for the existing properties/index.js
  */
 
 const { PROPERTIES, CLAIM_INTERVAL_MS } = require('./constants');
@@ -16,6 +14,13 @@ const {
   initPropertyService
 } = require('./PropertyService');
 
+const {
+  applyTaxRebuild,
+  incomeCapTime,
+  buildPaymentUpdates,
+  bornFrozenLastClaim
+} = require('./propertyTaxIntegration');
+
 async function handleBuyProperty(db, socket, propertyName) {
   return propertyService.buyProperty(db, socket, propertyName);
 }
@@ -28,6 +33,10 @@ async function handleClaimIncome(db, socket) {
   return propertyService.claimIncome(db, socket);
 }
 
+async function handlePayPropertyTax(db, socket) {
+  return propertyService.payPropertyTax(db, socket);
+}
+
 module.exports = {
   properties: PROPERTIES,
   claimIntervalMs: CLAIM_INTERVAL_MS,
@@ -35,6 +44,7 @@ module.exports = {
   handleBuyProperty,
   handleBuyUpgrade,
   handleClaimIncome,
+  handlePayPropertyTax,
 
   rebuildPropertyScheduler,
   startPropertyScheduler,
@@ -42,6 +52,11 @@ module.exports = {
   processOverduePropertiesForPlayer,
   restampPlayerEstateRates,
   initPropertyService,
+
+  applyTaxRebuild,
+  incomeCapTime,
+  buildPaymentUpdates,
+  bornFrozenLastClaim,
 
   propertyService,
 };

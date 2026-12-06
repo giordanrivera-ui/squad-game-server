@@ -1,3 +1,5 @@
+const admin = require('firebase-admin');
+
 function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cleanupJusticeDecisionsForDeadCriminal }) {
   socket.on('respawn', async () => {
     const email = socket.data.email;
@@ -99,6 +101,12 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         completedCourses: [],
         martialArt: null,
         pendingLootDecision: null,
+        // Clear property tax state so the new life starts clean
+        propertyTaxUnpaidBill: 0,
+        propertyTaxFreezeAt: null,
+        propertyTaxLastProcessedWeek: null,
+        propertyTaxTrailingAlreadyAdded: false,
+        propertyTaxGraceIncomeSnapshot: null,
       };
 
       p.rank = getRankTitle(0);

@@ -1216,6 +1216,12 @@ void _showPeterSighting() {
   // Asks once, then waits. A lost reply is retried after 20 seconds, not every second.
   void _checkForDueIncome() {
     final currentStats = _socketService.statsNotifier.value;
+    final freezeAt = currentStats['propertyTaxFreezeAt'] as int?;
+    if (freezeAt != null && freezeAt <= _socketService.currentServerTime) {
+      _incomeClaimWaiting = false;
+      return;
+    }
+
     final claims = currentStats['propertyClaims'] as List<dynamic>? ?? [];
     final nowMs = _socketService.currentServerTime;
     final interval = _socketService.claimIntervalMs;

@@ -88,47 +88,58 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
     console.error('[DEATH] Error releasing hospitals:', error);
   }
 
+  // ==================== CLEAR PROPERTY TAX STATE ON DEATH ====================
+  try {
+    await db.collection('players').doc(targetEmail).update({
+      propertyTaxUnpaidBill: admin.firestore.FieldValue.delete(),
+      propertyTaxFreezeAt: admin.firestore.FieldValue.delete(),
+      propertyTaxLastProcessedWeek: admin.firestore.FieldValue.delete(),
+      propertyTaxTrailingAlreadyAdded: admin.firestore.FieldValue.delete(),
+      propertyTaxGraceIncomeSnapshot: admin.firestore.FieldValue.delete(),
+    });
+    console.log(`[DEATH] Cleared property tax state for ${targetDisplayName}`);
+  } catch (err) {
+    console.error('[DEATH] Failed to clear property tax state:', err.message || err);
+  }
+
   console.log(`[DEATH] ${targetDisplayName} marked as dead and all assets released`);
 
   // ==================== DEATH GUARD: Clean up any active justice/loot decisions ====================
-if (targetDisplayName) {
-  try {
-    // 1. If this dead player was a CRIMINAL in a justice decision → unfreeze their loot
-        await clearCrimeFreezeForPlayer(db, targetEmail, true);
+  if (targetDisplayName) {
+    try {
+      // 1. If this dead player was a CRIMINAL in a justice decision → unfreeze their loot
+      await clearCrimeFreezeForPlayer(db, targetEmail, true);
 
-    // 2. If this dead player was a WITNESS who had a pending loot decision → clear it from their DB
-    await db.collection('players').doc(targetEmail).update({
-      pendingLootDecision: admin.firestore.FieldValue.delete()
-    }).catch(() => {
-      // Ignore error if field didn't exist
-    });
+      // 2. If this dead player was a WITNESS who had a pending loot decision → clear it from their DB
+      await db.collection('players').doc(targetEmail).update({
+        pendingLootDecision: admin.firestore.FieldValue.delete()
+      }).catch(() => {
+        // Ignore error if field didn't exist
+      });
 
-    console.log(`[DEATH GUARD] Cleaned justice state for dead player: ${targetDisplayName}`);
+      console.log(`[DEATH GUARD] Cleaned justice state for dead player: ${targetDisplayName}`);
 
-    // === If this dead player was a WITNESS with an active loot decision ===
-    // Clean up the in-memory map, cancel the 6-second timer, and immediately unfreeze the criminal.
-    // This prevents the criminal from staying frozen until the timer fires or disconnect happens.
-    // (Adapted from the socket 'disconnect' handler logic in server.js)
-    if (lootDecisionWindows && targetDisplayName) {
-      const decision = lootDecisionWindows.get(targetDisplayName);
-      if (decision) {
-        if (decision.timeoutId) {
-          clearTimeout(decision.timeoutId);
-          console.log(`[DEATH GUARD] Cancelled pending loot decision timeout for dead witness ${targetDisplayName}`);
+      // === If this dead player was a WITNESS with an active loot decision ===
+      if (lootDecisionWindows && targetDisplayName) {
+        const decision = lootDecisionWindows.get(targetDisplayName);
+        if (decision) {
+          if (decision.timeoutId) {
+            clearTimeout(decision.timeoutId);
+            console.log(`[DEATH GUARD] Cancelled pending loot decision timeout for dead witness ${targetDisplayName}`);
+          }
+          if (decision.perpetrator) {
+            clearCrimeFreezeForPlayer(db, decision.perpetrator).catch(err => {
+              console.error(`[DEATH GUARD] Failed to unfreeze criminal ${decision.perpetrator} after witness ${targetDisplayName} died:`, err);
+            });
+            console.log(`[DEATH GUARD] Unfroze criminal ${decision.perpetrator} because witness ${targetDisplayName} died`);
+          }
+          lootDecisionWindows.delete(targetDisplayName);
         }
-        if (decision.perpetrator) {
-          clearCrimeFreezeForPlayer(db, decision.perpetrator).catch(err => {
-            console.error(`[DEATH GUARD] Failed to unfreeze criminal ${decision.perpetrator} after witness ${targetDisplayName} died:`, err);
-          });
-          console.log(`[DEATH GUARD] Unfroze criminal ${decision.perpetrator} because witness ${targetDisplayName} died`);
-        }
-        lootDecisionWindows.delete(targetDisplayName);
       }
+    } catch (err) {
+      console.error('[DEATH GUARD ERROR]', err);
     }
-  } catch (err) {
-    console.error('[DEATH GUARD ERROR]', err);
   }
-}
 }
 
 // ==================== MAIN HANDLER ====================
@@ -217,7 +228,7 @@ async function handleKillAttempt(db, socket, data, deps) {
     message = 'Kill successful! Target eliminated.';
 
     // === DEATH LOGIC ===
-    await markPlayerAsDead(db, target, targetEmail, data.target, io);
+    await markPlayerAsDead(db, target, targetEmail, data.target, io, deps.lootDecisionWindows);
 
     target.dead = true;
     target.health = 0;

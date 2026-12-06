@@ -15,7 +15,7 @@ const io = new Server(server, {
 const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
 const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer } = require('./utils');
 const {
-  properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome,
+  properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
   rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
 const { handleKillAttempt, markPlayerAsDead } = require('./combat.js');
@@ -1115,6 +1115,10 @@ io.on('connection', (socket) => {
   socket.on('buy-upgrade', async (data) => {
     const { propertyName, upgradeName } = data;
     await handleBuyUpgrade(db, socket, propertyName, upgradeName);
+  });
+
+  socket.on('pay-property-tax', async () => {
+    await handlePayPropertyTax(db, socket);
   });
 
   // ==================== ALLOCATE ATTRIBUTE POINTS ====================

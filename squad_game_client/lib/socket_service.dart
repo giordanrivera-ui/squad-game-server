@@ -849,6 +849,8 @@ void stopGlobalCourseCompletionWatcher() {
     });
   }
 
+  void payPropertyTax() => socket?.emit('pay-property-tax');
+
   void allocateAttribute(String attribute) {
     if (!['intelligence', 'skill', 'marksmanship'].contains(attribute)) return;
     socket?.emit('allocate-attribute', { 'attribute': attribute });
