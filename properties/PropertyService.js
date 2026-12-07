@@ -51,11 +51,34 @@ function withEstateRates(player, now = Date.now()) {
     if (!owned.includes(claim.name)) return claim;
 
     const lastClaim = claim.lastClaim || 0;
+    // Only restamp the current open interval (same rule as before)
     if (now - lastClaim >= CLAIM_INTERVAL_MS) return claim;
 
     const stamp = getRateStamp(claim.name, ownedUpgrades[claim.name] || [], player, now);
-    if (claim.rate !== stamp.rate || claim.rateRaw !== stamp.rateRaw) changed = true;
-    return { ...claim, rate: stamp.rate, rateRaw: stamp.rateRaw };
+
+    // Build or update rateHistory if rateRaw changed
+    let rateHistory = Array.isArray(claim.rateHistory) ? [...claim.rateHistory] : [];
+    if (rateHistory.length === 0) {
+      // First time we see this claim – seed it
+      rateHistory = [{ at: lastClaim, rateRaw: claim.rateRaw ?? stamp.rateRaw }];
+    }
+
+    const lastEntry = rateHistory[rateHistory.length - 1];
+    if (lastEntry.rateRaw !== stamp.rateRaw) {
+      rateHistory.push({ at: now, rateRaw: stamp.rateRaw });
+      changed = true;
+    }
+
+    if (claim.rate !== stamp.rate || claim.rateRaw !== stamp.rateRaw) {
+      changed = true;
+    }
+
+    return {
+      ...claim,
+      rate: stamp.rate,
+      rateRaw: stamp.rateRaw,
+      rateHistory
+    };
   });
 
   return { claims: next, changed };
@@ -438,7 +461,8 @@ async function buyProperty(db, socket, propertyName) {
         name: propertyName,
         lastClaim,
         rate: stamp.rate,
-        rateRaw: stamp.rateRaw
+        rateRaw: stamp.rateRaw,
+        rateHistory: [{ at: lastClaim, rateRaw: stamp.rateRaw }]
       }];
 
       player.ownedProperties = newOwned;
@@ -562,14 +586,28 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
       }
 
       const ownedUpgrades = { ...(player.ownedUpgrades || {}) };
-      const list = Array.isArray(ownedUpgrades[propertyName]) ? ownedUpgrades[propertyName] : [];
-      ownedUpgrades[propertyName] = [...list, upgradeName];
-      player.ownedUpgrades = ownedUpgrades;
+const list = Array.isArray(ownedUpgrades[propertyName]) ? ownedUpgrades[propertyName] : [];
+ownedUpgrades[propertyName] = [...list, upgradeName];
+player.ownedUpgrades = ownedUpgrades;
 
-      const restamped = withEstateRates(player, now);
-      player.propertyClaims = restamped.claims;
+const restamped = withEstateRates(player, now);
+player.propertyClaims = restamped.claims;
 
-      const taxUpdates = applyTaxRebuild(player, now);
+const newStamp = getRateStamp(propertyName, ownedUpgrades[propertyName], player, now);
+const claim = player.propertyClaims.find(c => c.name === propertyName);
+if (claim) {
+  if (!Array.isArray(claim.rateHistory)) {
+    claim.rateHistory = [{ at: claim.lastClaim || now, rateRaw: claim.rateRaw || newStamp.rateRaw }];
+  }
+  const last = claim.rateHistory[claim.rateHistory.length - 1];
+  if (!last || last.rateRaw !== newStamp.rateRaw) {
+    claim.rateHistory.push({ at: now, rateRaw: newStamp.rateRaw });
+  }
+  claim.rateRaw = newStamp.rateRaw;
+  claim.rate = newStamp.rate;
+}
+
+const taxUpdates = applyTaxRebuild(player, now);
       Object.assign(player, taxUpdates);
 
       const nextClaimTime = getEarliestNextClaimTime(

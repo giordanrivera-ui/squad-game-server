@@ -46,22 +46,32 @@ function billFromIncome(income) {
   return Math.floor(income * TAX_RATE);
 }
 
+function rateRawAt(rateHistory, currentRateRaw, at) {
+  if (!Array.isArray(rateHistory) || rateHistory.length === 0) {
+    return currentRateRaw;
+  }
+  let chosen = rateHistory[0].rateRaw;
+  for (const entry of rateHistory) {
+    if (entry.at <= at) chosen = entry.rateRaw;
+    else break;
+  }
+  return chosen;
+}
+
 function reconstructTicks(claim, player, capTime, estateIncomeFn, intervalMs) {
   const ticks = [];
   if (!claim || typeof claim.lastClaim !== 'number' || intervalMs <= 0) return ticks;
 
-  const lockedRaw = typeof claim.rateRaw === 'number' ? claim.rateRaw : null;
-  const storedRate = typeof claim.rate === 'number' ? claim.rate : 0;
-
+  const history = claim.rateHistory || [];
+  const fallbackRaw = typeof claim.rateRaw === 'number' ? claim.rateRaw : 0;
   let cursor = Math.max(claim.lastClaim, FEATURE_LAUNCH_TS);
 
   while (cursor + intervalMs <= capTime) {
     const end = cursor + intervalMs;
-    const amount = lockedRaw != null
-      ? estateIncomeFn(lockedRaw, player, end - 1)
-      : storedRate;
+    const raw = rateRawAt(history, fallbackRaw, end - 1);
+    const amount = estateIncomeFn(raw, player, end - 1);
     if (amount > 0) {
-      ticks.push({ endTime: end, amount, property: claim.name, rateRaw: lockedRaw });
+      ticks.push({ endTime: end, amount, property: claim.name, rateRaw: raw });
     }
     cursor = end;
   }
@@ -83,11 +93,12 @@ function frozenLastClaim(claim, freezeAt, intervalMs) {
 function buildFrozenClaims(claims, freezeAt, intervalMs) {
   if (!freezeAt) return null;
   return claims.map(claim => ({
-    name: claim.name,
-    lastClaim: frozenLastClaim(claim, freezeAt, intervalMs),
-    rate: claim.rate,
-    rateRaw: claim.rateRaw
-  }));
+  name: claim.name,
+  lastClaim: frozenLastClaim(claim, freezeAt, intervalMs),
+  rate: claim.rate,
+  rateRaw: claim.rateRaw,
+  rateHistory: claim.rateHistory || []
+}));
 }
 
 // ─── Single-purpose helpers ──────────────────────────────────────────
@@ -226,15 +237,23 @@ function rebuildTax(player, now, { estateIncome, intervalMs }) {
   const cap = (freezeAtExisting && freezeAtExisting < now) ? freezeAtExisting : now;
 
   const storedTicks = Array.isArray(player.propertyIncomeTicks) ? player.propertyIncomeTicks : [];
-  let allTicks;
-  if (storedTicks.length > 0) {
-    allTicks = storedTicks.filter(t => t.endTime <= cap && owned.includes(t.property));
-  } else {
-    allTicks = [];
-    for (const claim of claims) {
-      allTicks.push(...reconstructTicks(claim, player, cap, estateIncome, intervalMs));
-    }
+let allTicks;
+if (storedTicks.length > 0) {
+  // Prefer stored ticks even if they are all future-dated.
+  // Filter strictly, but do not fall back to reconstruction.
+  allTicks = storedTicks.filter(t =>
+    t &&
+    typeof t.endTime === 'number' &&
+    t.endTime <= cap &&
+    owned.includes(t.property)
+  );
+} else {
+  // Only reconstruct when there are truly no stored ticks at all.
+  allTicks = [];
+  for (const claim of claims) {
+    allTicks.push(...reconstructTicks(claim, player, cap, estateIncome, intervalMs));
   }
+}
 
   const weeks = weeksToProcess(
     player.propertyTaxLastProcessedWeek || null,
