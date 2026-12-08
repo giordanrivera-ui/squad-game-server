@@ -113,6 +113,12 @@ function updatePlayerInScheduler(email, nextPaymentTime) {
   scheduleNext(); // re-evaluate (may cancel & reschedule earlier/later/none)
 }
 
+function unregisterPlayerBonds(email) {
+  if (!email) return;
+  pending.delete(email);
+  scheduleNext(); // re-arm the timer if this was the soonest
+}
+
 async function processDueBonds() {
   if (isProcessing) return;
   isProcessing = true;
@@ -284,9 +290,11 @@ async function handleBuyBond(db, socket, bondData) {
       { ...fresh, balance: balanceBefore }, docRef);
 
     socket.emit('update-stats', fresh);
+    const intervalMinutes = BOND_PAYMENT_INTERVAL_MS / (60 * 1000);
+
     socket.emit('bond-result', {
       success: true,
-      message: `✅ Bought ${bondData.title}! Coupon $${result.couponAmount.toFixed(0)} will be paid in ${BOND_NUM_PAYMENTS} installments every 4 minutes.`
+      message: `✅ Bought ${bondData.title}! Coupon $${result.couponAmount.toFixed(0)} will be paid in ${BOND_NUM_PAYMENTS} installments every ${intervalMinutes} minutes.`
     });
 
     // Update in-memory scheduler immediately
@@ -563,6 +571,7 @@ module.exports = {
   startBondScheduler,
   rebuildBondScheduler,
   processOverdueForPlayer,
+  unregisterPlayerBonds,
   // Kept for any external callers that might still reference the old name
   updateGlobalEarliestBondDueTime: async () => {} // no-op
 };

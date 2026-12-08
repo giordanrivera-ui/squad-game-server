@@ -1,6 +1,7 @@
 const admin = require('firebase-admin');
 const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer } = require('./utils');
 const { getAllHospitalOwnership } = require('./hospital_research');
+const { unregisterPlayerBonds } = require('./bonds.js');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
 function getUpperBound(exp) {
@@ -100,6 +101,33 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
     console.log(`[DEATH] Cleared property tax state for ${targetDisplayName}`);
   } catch (err) {
     console.error('[DEATH] Failed to clear property tax state:', err.message || err);
+  }
+
+  // ==================== CLEAR ALL BONDS ON DEATH ====================
+  try {
+    await db.collection('players').doc(targetEmail).update({
+      ownedBonds: [],
+      hasActiveBonds: false,
+      nextBondPaymentTime: null,
+      bondMarket: [],
+      bondMarketCooldownEnd: null
+    });
+
+    // Keep the in-memory object consistent for the later update-stats emit
+    if (targetData) {
+      targetData.ownedBonds = [];
+      targetData.hasActiveBonds = false;
+      targetData.nextBondPaymentTime = null;
+      targetData.bondMarket = [];
+      targetData.bondMarketCooldownEnd = null;
+    }
+
+    // Immediately remove from the in-memory scheduler so no further payments fire
+    unregisterPlayerBonds(targetEmail);
+
+    console.log(`[DEATH] Cleared all bonds for ${targetDisplayName}`);
+  } catch (err) {
+    console.error('[DEATH] Failed to clear bonds:', err.message || err);
   }
 
   console.log(`[DEATH] ${targetDisplayName} marked as dead and all assets released`);

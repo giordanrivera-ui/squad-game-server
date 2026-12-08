@@ -1,0 +1,115 @@
+// privateMessages.js
+/**
+ * Private messaging (DMs) socket handler.
+ * Handles sending private messages between players, including structured messages
+ * (e.g. special_invite), real-time delivery, and FCM push notifications.
+ */
+
+module.exports = function registerPrivateMessaging(io, socket, deps) {
+  const { db, admin, onlineSockets } = deps;
+
+  socket.on('private-message', async (data) => {
+    if (!data || typeof data.to !== 'string') return;
+
+    const from = socket.data.displayName;
+    const msgId = data.id || Date.now().toString();
+
+    // Support both plain text and structured messages (e.g. special_invite)
+    let messageContent;
+    if (typeof data.msg === 'string') {
+      messageContent = data.msg;
+    } else if (data.type === 'special_invite' || data.type) {
+      messageContent = { ...data };
+    } else {
+      return;
+    }
+
+    const baseMsg = {
+      from,
+      msg: messageContent,
+      id: msgId
+    };
+
+    try {
+      // Find recipient by displayName
+      const querySnapshot = await db.collection('players')
+        .where('displayName', '==', data.to)
+        .limit(1)
+        .get();
+
+      if (querySnapshot.empty) return;
+
+      const recipientDoc = querySnapshot.docs[0];
+      const recipientData = recipientDoc.data();
+      const toEmail = recipientDoc.id;
+
+      // Save to recipient's messages (unread)
+      const msgForRecipient = {
+        type: 'private',
+        data: baseMsg,
+        timestamp: new Date().toISOString(),
+        isRead: false
+      };
+
+      await recipientDoc.ref.update({
+        messages: admin.firestore.FieldValue.arrayUnion(msgForRecipient)
+      });
+
+      // Save to sender's messages (marked as read + isFromMe)
+      const senderDoc = await db.collection('players').doc(socket.data.email).get();
+      if (senderDoc.exists) {
+        const msgForSender = {
+          type: 'private',
+          data: {
+            ...baseMsg,
+            to: data.to,
+            isFromMe: true
+          },
+          timestamp: new Date().toISOString(),
+          isRead: true
+        };
+
+        await senderDoc.ref.update({
+          messages: admin.firestore.FieldValue.arrayUnion(msgForSender)
+        });
+      }
+
+      // Real-time delivery if recipient is online
+      const targetSocket = onlineSockets.get(data.to);
+      if (targetSocket) {
+        targetSocket.emit('private-message', baseMsg);
+      }
+      // Offline → FCM push notification
+      else if (recipientData.fcmTokens?.length > 0) {
+        const fcmMessage = {
+          notification: {
+            title: `${from} sent a message`,
+            body: typeof data.msg === 'string' ? data.msg : 'New message'
+          },
+          android: { priority: 'high' },
+          data: {
+            type: 'private',
+            sender: from,
+            msg: typeof data.msg === 'string' ? data.msg : JSON.stringify(messageContent),
+            id: msgId
+          },
+          tokens: recipientData.fcmTokens
+        };
+
+        await admin.messaging().sendEachForMulticast(fcmMessage);
+      }
+
+      // Echo back to sender
+      socket.emit('private-message', {
+        ...baseMsg,
+        to: data.to,
+        isFromMe: true
+      });
+
+    } catch (err) {
+      console.error('private-message error:', err);
+      // Optional: emit an error back to the sender
+      // socket.emit('error', { type: 'private-message', message: 'Failed to send message' });
+    }
+  });
+};

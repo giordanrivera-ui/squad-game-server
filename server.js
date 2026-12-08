@@ -1,3 +1,5 @@
+const { UPGRADE_COSTS, UPGRADE_BOOSTS } = require("./properties/constants");
+const { getNextPayouts } = require("./properties/PropertyCalculator");
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -14,8 +16,7 @@ const io = new Server(server, {
 
 const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
 const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer } = require('./utils');
-const {
-  properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
+const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
   rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
 const { handleKillAttempt, markPlayerAsDead } = require('./combat.js');
@@ -24,8 +25,7 @@ const { handleRequestBondMarket, handleRefreshBondMarket, handleBuyBond, startBo
 const { weaponTemplates, handleRequestWeapons, handlePurchaseWeapons } = require('./weapons.js');
 const { vehicleTemplates, handleRequestVehicles, handlePurchaseVehicles } = require('./vehicles.js');
 const { startTaxiScheduler, registerTaxiHandlers, taxiService, scheduler } = require('./taxi');
-const { 
-  startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH, handleUpdateHospitalStaminaCost, handleUpdateHospitalConstitutionCost, handlePurchaseEnhancedStamina, 
+const { startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH, handleUpdateHospitalStaminaCost, handleUpdateHospitalConstitutionCost, handlePurchaseEnhancedStamina, 
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership} = require('./hospital.js');
 const { hospitalCounts } = require('./hospital_constants.js');
 const { handleInitiateSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
@@ -38,6 +38,7 @@ const { registerSellHandlers } = require('./sell.js');
 const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
 const { registerDeliverJusticeHandlers, cleanupExpiredLootDecision, processLootDecision } = require('./deliver_justice');
+const registerPrivateMessaging = require('./privateMessages');
 
 // Firebase Admin
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
@@ -544,6 +545,11 @@ io.on('connection', (socket) => {
 
     await docRef.set(playerData);
 
+    const nextPropertyPayouts = getNextPayouts(playerData, Date.now());
+    const availableBalance = getAvailableBalance(playerData);
+    playerData.nextPropertyPayouts = nextPropertyPayouts;
+    playerData.availableBalance = availableBalance;
+
     // ==================== Handle dead players FIRST ====================
     socket.data.email = email;
     socket.data.displayName = playerData.displayName || displayName;
@@ -633,11 +639,17 @@ io.on('connection', (socket) => {
       });
     }
 
+    // Attach server-authoritative property data for the client
+    playerForInit.nextPropertyPayouts = getNextPayouts(playerForInit);
+    playerForInit.availableBalance = getAvailableBalance(playerForInit);
+
     socket.emit('init', {
       player: playerForInit,
       locations: normalLocations,
       travelCosts: travelCosts,
       properties: properties,
+      upgradeCosts: UPGRADE_COSTS,
+      upgradeBoosts: UPGRADE_BOOSTS,
       claimIntervalMs: claimIntervalMs,
       vehicles: vehicleTemplates,
       weapons: weaponTemplates,
@@ -732,12 +744,13 @@ io.on('connection', (socket) => {
     await handleCourseCompleted(db, email, onlineSockets, courseId);
   });
 
-  // ==================== TAXI TYCOON, HOSPITAL & FITNESS ====================
+  // ==================== PRIVATE MESSAGES, TAXI TYCOON, HOSPITAL & FITNESS ====================
   registerTaxiHandlers(socket, { db });
   registerHospitalHandlers(socket, { db, hospitalOwnershipRef, onlineSockets, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH });
   registerFitnessHandlers(socket, { db, logTransaction });
   registerSellHandlers(socket, { db, logTransaction });
   registerDeliverJusticeHandlers(socket, { db, onlineSockets, crimeWitnessOpportunities, lootDecisionWindows, clearCrimeFreezeForPlayer, logTransaction });
+  registerPrivateMessaging(io, socket, { db, admin, onlineSockets});
 
   // ====================== KILL ATTEMPT ======================
   socket.on('attempt-kill', async (data) => {
@@ -1164,108 +1177,6 @@ io.on('connection', (socket) => {
   socket.on('refresh-bond-market', async () => {await handleRefreshBondMarket(db, socket);});
   socket.on('buy-bond', async (bondData) => {await handleBuyBond(db, socket, bondData);});
 
-// ==================== PRIVATE MESSAGES (supports text + structured invites) ====================
-socket.on('private-message', async (data) => {
-  if (!data || typeof data.to !== 'string') return;
-
-  const from = socket.data.displayName;
-  if (!from) return;
-
-  const msgId = data.id || Date.now().toString();
-
-  // Support BOTH classic string messages AND structured objects (special invites, etc.)
-  let messageContent;
-  if (typeof data.msg === 'string') {
-    messageContent = data.msg;                    // normal chat message
-  } else if (data.type === 'special_invite' || data.type) {
-    messageContent = { ...data };                 // keep the full structured object
-  } else {
-    return; // invalid payload
-  }
-
-  const baseMsg = {
-    from: from,
-    msg: messageContent,     // ← can now be string OR object
-    id: msgId
-  };
-
-  // Find recipient by name (assume unique)
-    const querySnapshot = await db.collection('players').where('displayName', '==', data.to).limit(1).get();
-    if (querySnapshot.empty) return;
-
-    const recipientDoc = querySnapshot.docs[0];
-    const toEmail = recipientDoc.id;
-    const recipientData = recipientDoc.data();
-
-    // Save message for recipient
-    const msgForRecipient = {
-      type: 'private',
-      data: baseMsg,
-      timestamp: new Date().toISOString(),
-      isRead: false
-    };
-
-    await recipientDoc.ref.update({
-      messages: admin.firestore.FieldValue.arrayUnion(msgForRecipient)
-    });
-
-    // Save for sender too
-    const senderDoc = await db.collection('players').doc(socket.data.email).get();
-    if (senderDoc.exists) {
-      const msgForSender = {
-        type: 'private',
-        data: { ...baseMsg, to: data.to, isFromMe: true },
-        timestamp: new Date().toISOString(),
-        isRead: true  // Sender sees their own as read
-      };
-
-      await senderDoc.ref.update({
-        messages: admin.firestore.FieldValue.arrayUnion(msgForSender)
-      });
-    }
-
-    // Send to recipient if online
-    const targetSocket = onlineSockets.get(data.to);
-    if (targetSocket) {
-      targetSocket.emit('private-message', baseMsg);
-    } else if (recipientData.fcmTokens && recipientData.fcmTokens.length > 0) {
-      // Send push if offline (use sendEachForMulticast)
-      const fcmMessage = {
-        notification: {
-          title: `${from} sent a message`,
-          body: data.msg
-        },
-        android: {
-          priority: 'high'  // Removed invalid "group" field; grouping is client-side
-        },
-        data: {
-          type: 'private',
-          sender: from,
-          msg: data.msg,
-          id: msgId
-        },
-        tokens: recipientData.fcmTokens  // List of tokens
-      };
-
-      try {
-        const response = await admin.messaging().sendEachForMulticast(fcmMessage);
-        console.log(`Push sent to ${data.to}. Success: ${response.successCount}, Failure: ${response.failureCount}`);
-        if (response.failureCount > 0) {
-          response.responses.forEach((resp, index) => {
-            if (!resp.success) {
-              console.log('Failure for token ' + recipientData.fcmTokens[index] + ': ' + (resp.error ? resp.error.message : 'Unknown error'));
-            }
-          });
-        }
-      } catch (error) {
-        console.error('Error sending push to ' + data.to + ': ' + error);
-      }
-    }
-
-    // Echo to sender
-    socket.emit('private-message', { ...baseMsg, to: data.to, isFromMe: true });
-  });
-
   // ==================== ANNOUNCEMENTS ====================
   socket.on('announcement', async (text) => {
     if (typeof text === 'string' && text.length > 0) {
@@ -1302,69 +1213,69 @@ socket.on('private-message', async (data) => {
   });
 
   socket.on('disconnect', () => {
-  if (socket.data.displayName) {
-    const name = socket.data.displayName;
+    if (socket.data.displayName) {
+      const name = socket.data.displayName;
 
-    const currentSocket = onlineSockets.get(name);
+      const currentSocket = onlineSockets.get(name);
 
-    // Only continue with removal if this disconnecting socket
-    // is the SAME object as the one we have saved as current.
-    // If it's an OLD socket (player already reconnected), we ignore it.
-    if (currentSocket === socket) {
-      // This is the real/current connection disconnecting → safe to remove
+      // Only continue with removal if this disconnecting socket
+      // is the SAME object as the one we have saved as current.
+      // If it's an OLD socket (player already reconnected), we ignore it.
+      if (currentSocket === socket) {
+        // This is the real/current connection disconnecting → safe to remove
 
-      // === Clean up any active loot decision for this player ===
-      const decision = lootDecisionWindows.get(name);
-      if (decision && decision.timeoutId) {
-        clearTimeout(decision.timeoutId);
-        console.log(`[LOOT] Cancelled pending loot decision timeout for ${name} (disconnected)`);
+        // === Clean up any active loot decision for this player ===
+        const decision = lootDecisionWindows.get(name);
+        if (decision && decision.timeoutId) {
+          clearTimeout(decision.timeoutId);
+          console.log(`[LOOT] Cancelled pending loot decision timeout for ${name} (disconnected)`);
+        }
+
+        if (decision && decision.perpetrator) {
+          clearCrimeFreezeForPlayer(db, decision.perpetrator).catch(err => {
+            console.error(`[LOOT] Failed to unfreeze criminal ${decision.perpetrator} after ${name} disconnected:`, err);
+          });
+          console.log(`[LOOT] Unfroze ${decision.perpetrator} because witness ${name} disconnected during loot decision`);
+        }
+
+        lootDecisionWindows.delete(name);
+
+        // === FIX for dangling state: Also remove the "sticky note" from the database ===
+        if (socket.data.email) {
+          const playerRef = db.collection('players').doc(socket.data.email);
+          playerRef.update({
+            pendingLootDecision: admin.firestore.FieldValue.delete()
+          }).catch(() => {
+            // We ignore any error
+          });
+        }
+
+        if (socket.data.email) {
+          taxiService.onPlayerDisconnect(socket.data.email).catch(err => {
+            console.error('[TAXI] Disconnect flush failed:', err);
+          });
+        }
+
+        // Now safely remove from online list
+        removeFromOnlineList(name);
+        crimeWitnessOpportunities.delete(name);
+
+        console.log(`[SERVER] ${name} left - online now: ${onlinePlayers.size}`);
+      } else {
+        // This is an OLD socket disconnecting after the player already reconnected.
+        // We do NOT remove them from the online list.
+        // We still clean up loot decisions (safety), but skip the online list removal.
+        console.log(`[SERVER] Old/stale disconnect ignored for ${name} (player reconnected with new socket)`);
+        
+        // Optional: still clean up loot decisions for safety
+        const decision = lootDecisionWindows.get(name);
+        if (decision && decision.timeoutId) {
+          clearTimeout(decision.timeoutId);
+        }
+        lootDecisionWindows.delete(name);
       }
-
-      if (decision && decision.perpetrator) {
-        clearCrimeFreezeForPlayer(db, decision.perpetrator).catch(err => {
-          console.error(`[LOOT] Failed to unfreeze criminal ${decision.perpetrator} after ${name} disconnected:`, err);
-        });
-        console.log(`[LOOT] Unfroze ${decision.perpetrator} because witness ${name} disconnected during loot decision`);
-      }
-
-      lootDecisionWindows.delete(name);
-
-      // === FIX for dangling state: Also remove the "sticky note" from the database ===
-      if (socket.data.email) {
-        const playerRef = db.collection('players').doc(socket.data.email);
-        playerRef.update({
-          pendingLootDecision: admin.firestore.FieldValue.delete()
-        }).catch(() => {
-          // We ignore any error
-        });
-      }
-
-      if (socket.data.email) {
-        taxiService.onPlayerDisconnect(socket.data.email).catch(err => {
-          console.error('[TAXI] Disconnect flush failed:', err);
-        });
-      }
-
-      // Now safely remove from online list
-      removeFromOnlineList(name);
-      crimeWitnessOpportunities.delete(name);
-
-      console.log(`[SERVER] ${name} left - online now: ${onlinePlayers.size}`);
-    } else {
-      // This is an OLD socket disconnecting after the player already reconnected.
-      // We do NOT remove them from the online list.
-      // We still clean up loot decisions (safety), but skip the online list removal.
-      console.log(`[SERVER] Old/stale disconnect ignored for ${name} (player reconnected with new socket)`);
-      
-      // Optional: still clean up loot decisions for safety
-      const decision = lootDecisionWindows.get(name);
-      if (decision && decision.timeoutId) {
-        clearTimeout(decision.timeoutId);
-      }
-      lootDecisionWindows.delete(name);
     }
-  }
-});
+  });
 });
 
 // ==================== INITIALIZE HUMANS (WITH FIRESTORE PERSISTENCE) ====================

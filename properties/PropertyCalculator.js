@@ -6,6 +6,11 @@
  * awardDueIntervals and calculateClaimAward now also return the individual
  * ticks that were awarded, each with the locked rateRaw that was used.
  * These ticks are stored by PropertyService so tax rebuilds use historical rates.
+ *
+ * Server-authoritative display:
+ * getNextPayouts returns the exact next-cycle payout the server will use
+ * for every owned property. The client must display these numbers and
+ * must not recalculate them.
  */
 
 const {
@@ -57,6 +62,64 @@ function getRateStamp(propertyName, ownedUpgradeNames = [], player = null, now =
 
 function getCurrentRate(propertyName, ownedUpgradeNames = [], player = null, now = Date.now()) {
   return getRateStamp(propertyName, ownedUpgradeNames, player, now).rate
+}
+
+/**
+ * Returns the exact amount the server will pay for the current open interval
+ * on every owned property.
+ *
+ * - If a cycle is already in progress, it uses the locked rateRaw
+ *   (the same logic awardDueIntervals uses when the interval ends).
+ * - If no cycle is in progress, it returns the current rate
+ *   (the rate that will be locked when the next cycle starts).
+ *
+ * Client must display these values and must not recalculate them.
+ */
+function getNextPayouts(player, now = Date.now()) {
+  const claims = Array.isArray(player?.propertyClaims) ? player.propertyClaims : []
+  const owned = Array.isArray(player?.ownedProperties) ? player.ownedProperties : []
+  const ownedUpgrades = player?.ownedUpgrades || {}
+  const result = {}
+
+  const freezeAt = player?.propertyTaxFreezeAt
+  const isFrozen = !!(freezeAt && now >= freezeAt)
+
+  for (const claim of claims) {
+    if (!owned.includes(claim.name)) continue
+
+    const ownedUps = ownedUpgrades[claim.name] || []
+    const lastClaim = claim.lastClaim || 0
+    const elapsed = now - lastClaim
+
+    // A cycle that was still open when freeze started should keep showing
+    // its locked rate for the entire freeze, even if wall-clock time has
+    // already passed the original interval end.
+    const wasOpenAtFreeze = isFrozen && (lastClaim + CLAIM_INTERVAL_MS > freezeAt)
+
+    // Use locked rate if the cycle is still open by wall clock
+    // OR we are frozen and this cycle was open at freeze time.
+    if ((elapsed > 0 && elapsed < CLAIM_INTERVAL_MS) || wasOpenAtFreeze) {
+      const lockedRaw = (typeof claim.rateRaw === 'number') ? claim.rateRaw : null
+      const storedRate = (typeof claim.rate === 'number') ? claim.rate : null
+
+      if (lockedRaw != null) {
+        // Same calculation awardDueIntervals uses at interval end
+        result[claim.name] = estateIncome(lockedRaw, player, lastClaim + CLAIM_INTERVAL_MS - 1)
+      } else if (storedRate != null) {
+        result[claim.name] = storedRate
+      } else {
+        // Fallback (should not happen with current data)
+        const stamp = getRateStamp(claim.name, ownedUps, player, now)
+        result[claim.name] = stamp.rate
+      }
+    } else {
+      // No open cycle (or cycle just finished) → current rate will be locked next
+      const stamp = getRateStamp(claim.name, ownedUps, player, now)
+      result[claim.name] = stamp.rate
+    }
+  }
+
+  return result
 }
 
 /**
@@ -237,6 +300,7 @@ module.exports = {
   estateIncome,
   getRateStamp,
   getCurrentRate,
+  getNextPayouts,
   awardDueIntervals,
   calculateClaimAward,
   settleOverdueForProperty,

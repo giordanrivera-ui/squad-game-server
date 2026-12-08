@@ -494,10 +494,13 @@ async function applyCourseEffects(db, email, onlineSockets) {
     const courses = player.completedCourses || [];
     const party = player.activeSpecialOperationParty;
 
+    const estateJustFinished = courses.some(
+      (c) => ESTATE_COURSE_IDS.has(c.id) && (c.completionTime ?? 0) <= now && (c.completionTime ?? 0) > (player.lastCourseEffectCheck || 0)
+    );
     const estateFinished = courses.some(
       (c) => ESTATE_COURSE_IDS.has(c.id) && (c.completionTime ?? 0) <= now
     );
-    if (estateFinished) {
+    if (estateJustFinished || estateFinished) {
       await restampPlayerEstateRates(db, email, onlineSockets);
     }
 

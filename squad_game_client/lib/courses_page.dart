@@ -109,29 +109,6 @@ class _CoursesPageState extends State<CoursesPage> {
       final courses = SocketService().coursesNotifier.value;
       bool anyJustCompleted = false;
 
-      for (final course in courses) {
-        if ((course['status'] as String?) == 'inProgress') {
-          final completionTime = course['completionTime'] as int? ?? 0;
-          final remainingMs = completionTime - SocketService().currentServerTime;
-
-          if (remainingMs <= 0) {
-            anyJustCompleted = true;
-
-            const watched = [
-              "team-synergy",
-              "advanced-team-synergy",
-              "exceptional-team-synergy",
-              "property-acumen",
-              "advanced-property-acumen",
-              "exceptional-property-acumen",
-            ];
-            if (watched.contains(course['id'])) {
-              SocketService().notifyCourseCompleted(course['id'] as String);
-            }
-          }
-        }
-      }
-
       if (anyJustCompleted || courses.any((c) => (c['status'] as String?) == 'inProgress')) {
         SocketService().requestCourses();
       }

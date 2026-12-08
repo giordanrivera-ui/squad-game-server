@@ -45,10 +45,6 @@ class SocketService {
 
   final ValueNotifier<List<Map<String, dynamic>>> coursesNotifier = ValueNotifier([]);
 
-  /// Course ids already reported as finished. Stops a one-second loop from
-  /// asking the server to rewrite rent over and over.
-  final Set<String> _completedCoursePings = {};
-
   final ValueNotifier<String?> courseResultNotifier = ValueNotifier(null);
 
   final ValueNotifier<List<Map<String, dynamic>>> _bondMarketNotifier = ValueNotifier([]);
@@ -70,6 +66,10 @@ class SocketService {
   Map<String, int> travelCosts = {};
   Map<String, int> hospitalCounts = {};
   List<Map<String, dynamic>> properties = [];
+
+  // Server-provided upgrade tables (no longer hardcoded on client)
+  Map<String, Map<String, int>> upgradeCosts = {};
+  Map<String, Map<String, int>> upgradeBoosts = {};
 
   /// Rent interval in milliseconds. The server sends the real value in `init`.
   /// 2 minutes is only the fallback before that message arrives.
@@ -114,109 +114,161 @@ class SocketService {
       }
     });
 
-    socket?.on(SocketEvents.init, (data) {
-      if (data is Map) {
-        normalLocations = List<String>.from(data['locations'] ?? []);
-        travelCosts = Map<String, int>.from(data['travelCosts'] ?? {});
-        hospitalCounts = Map<String, int>.from(data['hospitalCounts'] ?? {});
-        hospitalOwnershipNotifier.value = Map<String, dynamic>.from(data['hospitalOwnership'] ?? {});
-        properties = List<Map<String, dynamic>>.from(data['properties'] ?? []);
-        if (data['claimIntervalMs'] is num && (data['claimIntervalMs'] as num) > 0) {
-          claimIntervalMs = (data['claimIntervalMs'] as num).toInt();
-        }
-        statsNotifier.value = Map.from(data['player'] ?? {});
-        deathNotifier.value = (data['player']?['dead'] == true);
-        final bool isDeadNow = (data['player']?['dead'] == true) || (data['player']?['health'] ?? 100) <= 0;
-        if (isDeadNow) {
-          deathNotifier.value = true;
-        }
-        statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
-        statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
-        statsNotifier.value['overallPower'] = statsNotifier.value['overallPower'] ?? 0;
-        statsNotifier.value['weapon'] = statsNotifier.value['weapon'] ?? null;
+socket?.on(SocketEvents.init, (data) {
+  if (data is Map) {
+    normalLocations = List<String>.from(data['locations'] ?? []);
+    travelCosts = Map<String, int>.from(data['travelCosts'] ?? {});
+    hospitalCounts = Map<String, int>.from(data['hospitalCounts'] ?? {});
+    hospitalOwnershipNotifier.value = Map<String, dynamic>.from(data['hospitalOwnership'] ?? {});
+    properties = List<Map<String, dynamic>>.from(data['properties'] ?? []);
+    if (data['claimIntervalMs'] is num && (data['claimIntervalMs'] as num) > 0) {
+      claimIntervalMs = (data['claimIntervalMs'] as num).toInt();
+    }
 
-        loadMessages();
-        loadTransactions();
-        if ((statsNotifier.value['health'] ?? 100) <= 0) deathNotifier.value = true;
+    // Server-provided upgrade tables
+    if (data['upgradeCosts'] is Map) {
+      upgradeCosts = Map<String, Map<String, int>>.from(
+        (data['upgradeCosts'] as Map).map((k, v) => MapEntry(
+          k.toString(),
+          Map<String, int>.from((v as Map).map((ik, iv) => MapEntry(ik.toString(), (iv as num).toInt()))),
+        )),
+      );
+    }
+    if (data['upgradeBoosts'] is Map) {
+      upgradeBoosts = Map<String, Map<String, int>>.from(
+        (data['upgradeBoosts'] as Map).map((k, v) => MapEntry(
+          k.toString(),
+          Map<String, int>.from((v as Map).map((ik, iv) => MapEntry(ik.toString(), (iv as num).toInt()))),
+        )),
+      );
+    }
 
-        print('Got locations from server: $normalLocations');
+    final playerData = data['player'] as Map<String, dynamic>? ?? {};
+    statsNotifier.value = Map<String, dynamic>.from(playerData);
 
-        // ========== SAFETY NET FOR TAXI STATE ==========
-        Future.delayed(const Duration(milliseconds: 800), () {
-          requestTaxiState();
-        });
-      }
+    // Server-authoritative next payouts
+    if (playerData['nextPropertyPayouts'] is Map) {
+      statsNotifier.value['nextPropertyPayouts'] = Map<String, int>.from(
+        (playerData['nextPropertyPayouts'] as Map).map(
+          (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
+        ),
+      );
+    }
+
+    deathNotifier.value = (playerData['dead'] == true);
+    final bool isDeadNow = (playerData['dead'] == true) || (playerData['health'] ?? 100) <= 0;
+    if (isDeadNow) {
+      deathNotifier.value = true;
+    }
+    statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
+    statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
+    statsNotifier.value['overallPower'] = statsNotifier.value['overallPower'] ?? 0;
+    statsNotifier.value['weapon'] = statsNotifier.value['weapon'] ?? null;
+
+    loadMessages();
+    loadTransactions();
+    if ((statsNotifier.value['health'] ?? 100) <= 0) deathNotifier.value = true;
+
+    print('Got locations from server: $normalLocations');
+
+    Future.delayed(const Duration(milliseconds: 800), () {
+      requestTaxiState();
     });
-    
-    // ==================== UPDATE-STATS (protected) ====================
-    socket?.on(SocketEvents.updateStats, (data) {
-      if (data is Map<String, dynamic>) {
-        final cleaned = <String, dynamic>{...data};
+  }
+});
 
-        const numericFields = [
-          'balance', 'health', 'bullets', 'experience', 'overallPower',
-          'kills', 'intelligence', 'skill', 'marksmanship', 'stealth', 'defense',
-          'lastLowLevelOp', 'lastMidLevelOp', 'lastHighLevelOp',
-          'prisonEndTime', 'sellBanEndTime', 'bonePenaltyEndTimeLow',
-          'bonePenaltyEndTimeMid', 'bonePenaltyEndTimeHigh'
-        ];
+// ==================== UPDATE-STATS (protected) ====================
+socket?.on(SocketEvents.updateStats, (data) {
+  if (data is Map<String, dynamic>) {
+    final cleaned = <String, dynamic>{...data};
 
-        for (var field in numericFields) {
-          if (cleaned.containsKey(field) && cleaned[field] is num) {
-            cleaned[field] = (cleaned[field] as num).toInt();
-          }
-        }
+    const numericFields = [
+      'balance', 'health', 'bullets', 'experience', 'overallPower',
+      'kills', 'intelligence', 'skill', 'marksmanship', 'stealth', 'defense',
+      'lastLowLevelOp', 'lastMidLevelOp', 'lastHighLevelOp',
+      'prisonEndTime', 'sellBanEndTime', 'bonePenaltyEndTimeLow',
+      'bonePenaltyEndTimeMid', 'bonePenaltyEndTimeHigh'
+    ];
 
-        final oldRank = statsNotifier.value['rank'] ?? 'Beggar';
-        final currentStats = {...statsNotifier.value, ...cleaned};
-
-        // CRITICAL: player document no longer carries taxi state.
-        // Never let update-stats wipe the live taxi data.
-        final previous = statsNotifier.value;
-        if (cleaned['taxiFleet'] == null && previous['taxiFleet'] != null) {
-          currentStats['taxiFleet'] = previous['taxiFleet'];
-        }
-        if (cleaned['hiredDrivers'] == null && previous['hiredDrivers'] != null) {
-          currentStats['hiredDrivers'] = previous['hiredDrivers'];
-        }
-        if (cleaned['scoutedDrivers'] == null && previous['scoutedDrivers'] != null) {
-          currentStats['scoutedDrivers'] = previous['scoutedDrivers'];
-        }
-        if (cleaned['nextJobEventTime'] == null && previous['nextJobEventTime'] != null) {
-          currentStats['nextJobEventTime'] = previous['nextJobEventTime'];
-        }
-        if (cleaned['nextEventTime'] == null && previous['nextEventTime'] != null) {
-          currentStats['nextEventTime'] = previous['nextEventTime'];
-        }
-
-        final newRank = currentStats['rank'] ?? oldRank;
-
-        if (newRank != oldRank) {
-          rankUpNotifier.value = {
-            'oldRank': oldRank,
-            'newRank': newRank,
-          };
-        }
-
-        statsNotifier.value = currentStats;
-
-        final bool isDeadNow = (statsNotifier.value['dead'] == true) || (statsNotifier.value['health'] ?? 100) <= 0;
-        if (isDeadNow) {
-          deathNotifier.value = true;
-          statsNotifier.value = {...statsNotifier.value, 'rank': 'Beggar'};
-        }
-
-        statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
-        statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
-        statsNotifier.value['overallPower'] = statsNotifier.value['overallPower'] ?? 0;
-        statsNotifier.value['weapon'] = statsNotifier.value['weapon'] ?? null;
-        statsNotifier.value['kills'] = statsNotifier.value['kills'] ?? 0;
-
-        if ((statsNotifier.value['health'] ?? 100) <= 0) {
-          deathNotifier.value = true;
-        }
+    for (var field in numericFields) {
+      if (cleaned.containsKey(field) && cleaned[field] is num) {
+        cleaned[field] = (cleaned[field] as num).toInt();
       }
-    });
+    }
+
+    final oldRank = statsNotifier.value['rank'] ?? 'Beggar';
+    final previous = statsNotifier.value;
+    final currentStats = {...previous, ...cleaned};
+
+    // Preserve taxi fields
+    if (cleaned['taxiFleet'] == null && previous['taxiFleet'] != null) {
+      currentStats['taxiFleet'] = previous['taxiFleet'];
+    }
+    if (cleaned['hiredDrivers'] == null && previous['hiredDrivers'] != null) {
+      currentStats['hiredDrivers'] = previous['hiredDrivers'];
+    }
+    if (cleaned['scoutedDrivers'] == null && previous['scoutedDrivers'] != null) {
+      currentStats['scoutedDrivers'] = previous['scoutedDrivers'];
+    }
+    if (cleaned['nextJobEventTime'] == null && previous['nextJobEventTime'] != null) {
+      currentStats['nextJobEventTime'] = previous['nextJobEventTime'];
+    }
+    if (cleaned['nextEventTime'] == null && previous['nextEventTime'] != null) {
+      currentStats['nextEventTime'] = previous['nextEventTime'];
+    }
+
+    // Server-authoritative next property payouts
+    if (cleaned.containsKey('nextPropertyPayouts') && cleaned['nextPropertyPayouts'] is Map) {
+      currentStats['nextPropertyPayouts'] = Map<String, int>.from(
+        (cleaned['nextPropertyPayouts'] as Map).map(
+          (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
+        ),
+      );
+    } else if (previous['nextPropertyPayouts'] != null) {
+      currentStats['nextPropertyPayouts'] = previous['nextPropertyPayouts'];
+    }
+
+    final newRank = currentStats['rank'] ?? oldRank;
+
+    if (newRank != oldRank) {
+      rankUpNotifier.value = {
+        'oldRank': oldRank,
+        'newRank': newRank,
+      };
+    }
+
+    statsNotifier.value = currentStats;
+
+    // Death handling
+    final bool isDeadNow = (statsNotifier.value['dead'] == true) || (statsNotifier.value['health'] ?? 100) <= 0;
+    if (isDeadNow) {
+      deathNotifier.value = true;
+      statsNotifier.value = {...statsNotifier.value, 'rank': 'Beggar'};
+    }
+
+    statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
+    statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
+    statsNotifier.value['overallPower'] = statsNotifier.value['overallPower'] ?? 0;
+    statsNotifier.value['weapon'] = statsNotifier.value['weapon'] ?? null;
+    statsNotifier.value['kills'] = statsNotifier.value['kills'] ?? 0;
+
+    if ((statsNotifier.value['health'] ?? 100) <= 0) {
+      deathNotifier.value = true;
+    }
+  }
+});
+
+  socket?.on('property-payouts-updated', (data) {
+    if (data is Map && data['nextPropertyPayouts'] is Map) {
+      final current = Map<String, dynamic>.from(statsNotifier.value);
+      current['nextPropertyPayouts'] = Map<String, int>.from(
+        (data['nextPropertyPayouts'] as Map).map(
+          (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
+        ),
+      );
+      statsNotifier.value = current;
+    }
+  });
 
     // ==================== TAXI-UPDATE (new data model) ====================
     socket?.on('taxi-update', (data) {
@@ -670,57 +722,6 @@ class SocketService {
   void purchaseCourse(String courseId) {
     socket?.emit('purchase-course', courseId);
   }
-
-  void notifyCourseCompleted(String courseId) {
-    if (_completedCoursePings.contains(courseId)) return;
-    if (socket == null || socket!.connected != true) return;
-    _completedCoursePings.add(courseId);
-    socket?.emit('course-completed', courseId);
-  }
-
-  // ==================== GLOBAL COURSE COMPLETION WATCHER (runs app-wide) ====================
-Timer? _courseCompletionWatcher;
-
-void startGlobalCourseCompletionWatcher() {
-  _courseCompletionWatcher?.cancel();
-
-  _courseCompletionWatcher = Timer.periodic(const Duration(seconds: 1), (_) {
-    final courses = coursesNotifier.value;
-    if (courses.isEmpty) return;
-
-    // Skip entirely if there are no in-progress courses
-    if (!courses.any((c) => (c['status'] as String?) == 'inProgress')) return;
-
-    for (final course in courses) {
-      if ((course['status'] as String?) != 'inProgress') continue;
-
-      final completionTime = course['completionTime'] as int? ?? 0;
-      final remainingMs = completionTime - currentServerTime;
-
-      if (remainingMs <= 0) {
-        final courseId = course['id'] as String?;
-        const watched = [
-          "team-synergy",
-          "advanced-team-synergy",
-          "exceptional-team-synergy",
-          "property-acumen",
-          "advanced-property-acumen",
-          "exceptional-property-acumen",
-        ];
-        if (courseId != null && watched.contains(courseId)) {
-          print('🔥 GLOBAL COURSE COMPLETED DETECTED: $courseId');
-          notifyCourseCompleted(courseId);
-          requestCourses(); // refresh list once
-        }
-      }
-    }
-  });
-}
-
-void stopGlobalCourseCompletionWatcher() {
-  _courseCompletionWatcher?.cancel();
-  _courseCompletionWatcher = null;
-}
 
   void sellItems(List<Map<String, dynamic>> items, int totalSellValue, int rate) {
     socket?.emit('sell-items', {

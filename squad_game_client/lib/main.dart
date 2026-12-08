@@ -253,7 +253,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
 
     _connectToServer();
     _setupPushNotifications();
-    SocketService().startGlobalCourseCompletionWatcher();
     SocketService().startGlobalHealingClaimer();
     _socketService.crimeAlertNotifier.addListener(_showCrimeAlert);
     _socketService.peterSightingNotifier.addListener(_showPeterSighting);
@@ -1257,7 +1256,6 @@ void _showPeterSighting() {
   void dispose() {
     cooldownTimer?.cancel();
     // _socketService.disconnect();
-    SocketService().stopGlobalCourseCompletionWatcher();
     SocketService().stopGlobalHealingClaimer();
     _socketService.rescueNotifier.removeListener(_showRescueAnimation);
     _socketService.rankUpNotifier.removeListener(_showRankUpAnimation);
