@@ -4,17 +4,22 @@
  * All validation rules and messages match the original exactly.
  *
  * Updated: Flushes hospital income buffer on release.
+ * Updated: All ownership mutations are now atomic via Firestore transactions.
+ * Fixed: Timer cancellation now only happens after a successful claim/release transaction.
+ * Fixed: On release, only the released hospital's income buffer is flushed, and only after the transaction succeeds.
  */
 
 const { getAvailableBalance } = require('../../utils');
 const {
   ALLOWED_HOSPITAL_SERVICE_FIELDS,
   DEFAULT_PRIVATE_HEAL_COST,
-  DEFAULT_PRIVATE_HEAL_DURATION_MS
+  DEFAULT_PRIVATE_HEAL_DURATION_MS,
+  DEFAULT_STAMINA_COST,
+  DEFAULT_CONSTITUTION_COST
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
 const { timerService } = require('./TimerService');
-const { flushOrClearBufferForOwner } = require('./HospitalIncomeBuffer');
+const { flushHospitalIncomeBufferForHospital } = require('./HospitalIncomeBuffer');
 
 class OwnershipService {
   async claimHospital(socket, data) {
@@ -34,28 +39,71 @@ class OwnershipService {
       return;
     }
 
+    // Fast-fail (still useful, but not authoritative)
     if (hospital.isPublic) {
       socket.emit('hospital-claim-result', { success: false, message: 'Public hospitals cannot be claimed.' });
       return;
     }
-
     if (hospital.ownerEmail) {
       socket.emit('hospital-claim-result', { success: false, message: 'This hospital is already owned.' });
       return;
     }
 
-    timerService.cancelAllForHospital(docId);
+    try {
+      const applied = await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
+        // Authoritative checks inside the transaction
+        if (currentData.isPublic === true) {
+          throw new Error('Public hospitals cannot be claimed.');
+        }
+        if (currentData.ownerEmail) {
+          throw new Error('This hospital is already owned.');
+        }
 
-    await hospitalRepository.update(docId, (h) => {
-      h.applyClaim(email, displayName);
-    });
+        // Full claim update (mirrors Hospital.applyClaim)
+        return {
+          ownerEmail: email,
+          ownerDisplayName: displayName,
+          claimedAt: Date.now(),
+          offerInjuryHealing: false,
+          offerOrthopedicServices: false,
+          offerPerformanceTherapy: false,
+          offerDiseaseTherapy: false,
+          customHealCost: DEFAULT_PRIVATE_HEAL_COST,
+          customHealingDuration: DEFAULT_PRIVATE_HEAL_DURATION_MS,
+          customStaminaCost: DEFAULT_STAMINA_COST,
+          customConstitutionCost: DEFAULT_CONSTITUTION_COST,
+          hasEfficientDoctors: false,
+          efficientDoctorsResearchEndTime: 0,
+          hasEnhancedStamina: false,
+          enhancedStaminaResearchEndTime: 0,
+          hasEnhancedConstitution: false,
+          enhancedConstitutionResearchEndTime: 0,
+          offerEnhancedStamina: false,
+          offerEnhancedConstitution: false,
+          selectedEpinephrineQuality: null,
+          nextResearchEndTime: 0
+        };
+      });
 
-    socket.emit('hospital-claim-result', {
-      success: true,
-      message: `You now own the private hospital in ${data.location}!`
-    });
+      if (!applied) {
+        socket.emit('hospital-claim-result', { success: false, message: 'Claim failed.' });
+        return;
+      }
 
-    console.log(`[HOSPITAL] ${displayName} claimed ${docId} — broadcast sent to all players`);
+      // Only cancel timers after the claim has successfully committed
+      timerService.cancelAllForHospital(docId);
+
+      socket.emit('hospital-claim-result', {
+        success: true,
+        message: `You now own the private hospital in ${data.location}!`
+      });
+      console.log(`[HOSPITAL] ${displayName} claimed ${docId} — broadcast sent to all players`);
+    } catch (err) {
+      socket.emit('hospital-claim-result', {
+        success: false,
+        message: err.message || 'This hospital is already owned.'
+      });
+    }
   }
 
   async releaseHospital(socket, data) {
@@ -63,28 +111,56 @@ class OwnershipService {
     const { docId } = data;
     if (!email || !docId) return;
 
-    timerService.cancelAllForHospital(docId);
-
     const hospital = hospitalRepository.get(docId);
     if (!hospital) return;
 
+    // Fast-fail
     if (!hospital.isOwnedBy(email)) {
       socket.emit('error', { message: 'You do not own this hospital.' });
       return;
     }
 
-    // Flush any pending income history before ownership is cleared
-    // (we pass null for onlineSockets here – the flush will still write to Firestore)
-    const db = hospitalRepository.db; // assumes repository has .db after initialize
-    if (db) {
-      await flushOrClearBufferForOwner(db, email, null);
+    try {
+      await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
+        if (currentData.ownerEmail !== email) {
+          throw new Error('You do not own this hospital.');
+        }
+
+        // Mirrors Hospital.applyRelease
+        return {
+          ownerEmail: null,
+          ownerDisplayName: null,
+          claimedAt: null,
+          customHealCost: DEFAULT_PRIVATE_HEAL_COST,
+          customHealingDuration: DEFAULT_PRIVATE_HEAL_DURATION_MS,
+          customStaminaCost: DEFAULT_STAMINA_COST,
+          customConstitutionCost: DEFAULT_CONSTITUTION_COST,
+          hasEfficientDoctors: false,
+          efficientDoctorsResearchEndTime: 0,
+          hasEnhancedStamina: false,
+          enhancedStaminaResearchEndTime: 0,
+          hasEnhancedConstitution: false,
+          enhancedConstitutionResearchEndTime: 0,
+          offerEnhancedStamina: false,
+          offerEnhancedConstitution: false,
+          selectedEpinephrineQuality: null,
+          nextResearchEndTime: 0
+          // Intentionally leave other service toggles as-is (matches original)
+        };
+      });
+
+      // Only reached if the transaction succeeded
+      timerService.cancelAllForHospital(docId);
+
+      const db = hospitalRepository.db;
+      if (db) {
+        await flushHospitalIncomeBufferForHospital(db, email, docId, null);
+      }
+
+      console.log(`[HOSPITAL] ${email} released hospital ${docId}`);
+    } catch (err) {
+      socket.emit('error', { message: err.message || 'Release failed.' });
     }
-
-    await hospitalRepository.update(docId, (h) => {
-      h.applyRelease();
-    });
-
-    console.log(`[HOSPITAL] ${email} released hospital ${docId}`);
   }
 
   async updateHospitalService(socket, data, { db }) {
@@ -96,6 +172,11 @@ class OwnershipService {
       return;
     }
 
+    if (!ALLOWED_HOSPITAL_SERVICE_FIELDS.includes(field)) {
+      socket.emit('error', { message: 'Invalid service field.' });
+      return;
+    }
+
     const hospital = hospitalRepository.get(docId);
     if (!hospital) return;
 
@@ -104,32 +185,33 @@ class OwnershipService {
       return;
     }
 
-    if (!ALLOWED_HOSPITAL_SERVICE_FIELDS.includes(field)) {
-      socket.emit('error', { message: 'Invalid service field.' });
-      return;
-    }
+    try {
+      await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
+        if (currentData.ownerEmail !== email) {
+          throw new Error('You do not own this hospital.');
+        }
 
-    if (field === 'offerInjuryHealing' && value === true) {
-      const playerDoc = await db.collection('players').doc(email).get();
-      const playerData = playerDoc.exists ? playerDoc.data() : {};
-      const availableBalance = getAvailableBalance(playerData);
+        // Special case: enabling Injury Healing requires ≥ $10 available
+        if (field === 'offerInjuryHealing' && value === true) {
+          const playerRef = db.collection('players').doc(email);
+          const playerSnap = await transaction.get(playerRef);
+          const playerData = playerSnap.exists ? playerSnap.data() : {};
+          const availableBalance = getAvailableBalance(playerData);
+          if (availableBalance < 10) {
+            throw new Error('You need at least $10 available balance to enable Injury Healing (maintenance fee).');
+          }
+        }
 
-      if (availableBalance < 10) {
-        socket.emit('error', {
-          message: 'You need at least $10 available balance to enable Injury Healing (maintenance fee).'
-        });
-        return;
+        return { [field]: value };
+      });
+
+      console.log(`[HOSPITAL] ${email} updated ${field} on ${docId} → ${value}`);
+
+      if (field === 'offerInjuryHealing' && value === false) {
+        console.log(`[HOSPITAL] Injury Healing turned OFF for ${docId} — maintenance fee stopped`);
       }
-    }
-
-    await hospitalRepository.update(docId, (h) => {
-      h[field] = value;
-    });
-
-    console.log(`[HOSPITAL] ${email} updated ${field} on ${docId} → ${value}`);
-
-    if (field === 'offerInjuryHealing' && value === false) {
-      console.log(`[HOSPITAL] Injury Healing turned OFF for ${docId} — maintenance fee stopped`);
+    } catch (err) {
+      socket.emit('error', { message: err.message || 'Update failed.' });
     }
   }
 
@@ -150,11 +232,18 @@ class OwnershipService {
       return;
     }
 
-    await hospitalRepository.update(docId, (h) => {
-      h.customHealCost = newCost;
-    });
+    try {
+      await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
+        if (currentData.ownerEmail !== email) {
+          throw new Error('You do not own this hospital.');
+        }
+        return { customHealCost: newCost };
+      });
 
-    console.log(`[HOSPITAL] ${email} changed heal cost of ${docId} to $${newCost}`);
+      console.log(`[HOSPITAL] ${email} changed heal cost of ${docId} to $${newCost}`);
+    } catch (err) {
+      socket.emit('error', { message: err.message || 'Update failed.' });
+    }
   }
 
   async updateHealingDuration(socket, data) {
@@ -184,11 +273,18 @@ class OwnershipService {
       return;
     }
 
-    await hospitalRepository.update(docId, (h) => {
-      h.customHealingDuration = healingDurationMs;
-    });
+    try {
+      await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
+        if (currentData.ownerEmail !== email) {
+          throw new Error('You do not own this hospital.');
+        }
+        return { customHealingDuration: healingDurationMs };
+      });
 
-    console.log(`[HOSPITAL] ${email} changed healing duration of ${docId} to ${healingDurationMs} ms`);
+      console.log(`[HOSPITAL] ${email} changed healing duration of ${docId} to ${healingDurationMs} ms`);
+    } catch (err) {
+      socket.emit('error', { message: err.message || 'Update failed.' });
+    }
   }
 
   async updateStaminaCost(socket, data) {
@@ -208,11 +304,18 @@ class OwnershipService {
       return;
     }
 
-    await hospitalRepository.update(docId, (h) => {
-      h.customStaminaCost = newCost;
-    });
+    try {
+      await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
+        if (currentData.ownerEmail !== email) {
+          throw new Error('You do not own this hospital.');
+        }
+        return { customStaminaCost: newCost };
+      });
 
-    console.log(`[HOSPITAL] ${email} changed Stamina cost of ${docId} to $${newCost}`);
+      console.log(`[HOSPITAL] ${email} changed Stamina cost of ${docId} to $${newCost}`);
+    } catch (err) {
+      socket.emit('error', { message: err.message || 'Update failed.' });
+    }
   }
 
   async updateConstitutionCost(socket, data) {
@@ -232,11 +335,18 @@ class OwnershipService {
       return;
     }
 
-    await hospitalRepository.update(docId, (h) => {
-      h.customConstitutionCost = newCost;
-    });
+    try {
+      await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
+        if (currentData.ownerEmail !== email) {
+          throw new Error('You do not own this hospital.');
+        }
+        return { customConstitutionCost: newCost };
+      });
 
-    console.log(`[HOSPITAL] ${email} changed Constitution cost of ${docId} to $${newCost}`);
+      console.log(`[HOSPITAL] ${email} changed Constitution cost of ${docId} to $${newCost}`);
+    } catch (err) {
+      socket.emit('error', { message: err.message || 'Update failed.' });
+    }
   }
 
   async setSelectedEpinephrineQuality(socket, data) {
@@ -253,13 +363,20 @@ class OwnershipService {
       return;
     }
 
-    await hospitalRepository.update(hospitalDocId, (h) => {
-      h.selectedEpinephrineQuality = quality || null;
-    });
+    try {
+      await hospitalRepository.updateWithTransaction(hospitalDocId, async (transaction, currentData) => {
+        if (currentData.ownerEmail !== email) {
+          throw new Error('You do not own this hospital.');
+        }
+        return { selectedEpinephrineQuality: quality || null };
+      });
 
-    console.log(
-      `[HOSPITAL] ${email} set selected Epinephrine quality to ${quality} on ${hospitalDocId}`
-    );
+      console.log(
+        `[HOSPITAL] ${email} set selected Epinephrine quality to ${quality} on ${hospitalDocId}`
+      );
+    } catch (err) {
+      socket.emit('error', { message: err.message || 'Update failed.' });
+    }
   }
 }
 

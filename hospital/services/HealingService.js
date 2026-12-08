@@ -4,6 +4,7 @@
  * Every cost, duration, message and security check is identical to the original.
  *
  * Updated: Owner income history is now buffered / batched.
+ * Updated: Public healing, claim, ad reduction, and broken-bone paths are now fully transactional.
  */
 
 const admin = require('firebase-admin');
@@ -29,24 +30,22 @@ class HealingService {
     if (!email) return;
 
     const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
 
-    let p = doc.data();
-    const maxHp = p.maxHealth || 100;
+    // Fast-fail (non-authoritative)
+    const pre = await docRef.get();
+    if (!pre.exists) return;
+    const preData = pre.data();
+    const maxHp = preData.maxHealth || 100;
 
-    if (p.dead === true || (p.health ?? maxHp) <= 0) {
+    if (preData.dead === true || (preData.health ?? maxHp) <= 0) {
       socket.emit('heal-result', { success: false, message: 'You are dead and cannot heal.' });
       return;
     }
-
-    if (p.healingEndTime && p.healingEndTime > Date.now()) {
+    if (preData.healingEndTime && preData.healingEndTime > Date.now()) {
       socket.emit('heal-result', { success: false, message: 'You are already healing.' });
       return;
     }
-
-    const availableBalance = getAvailableBalance(p);
-    if (availableBalance < PUBLIC_HEAL_COST) {
+    if (getAvailableBalance(preData) < PUBLIC_HEAL_COST) {
       socket.emit('heal-result', {
         success: false,
         message: 'Not enough money (some funds may be temporarily frozen).'
@@ -54,25 +53,59 @@ class HealingService {
       return;
     }
 
-    await logTransaction(socket, -PUBLIC_HEAL_COST, 'Started Healing ($50)', p, docRef);
+    try {
+      await db.runTransaction(async (transaction) => {
+        const doc = await transaction.get(docRef);
+        if (!doc.exists) throw new Error('Player not found');
 
-    const healingEndTime = Date.now() + PUBLIC_HEAL_DURATION_MS;
+        const p = doc.data();
+        const maxHp = p.maxHealth || 100;
 
-    await docRef.update({
-      balance: admin.firestore.FieldValue.increment(-PUBLIC_HEAL_COST),
-      usedAdForHealing: false,
-      healingEndTime
-    });
+        if (p.dead === true || (p.health ?? maxHp) <= 0) {
+          throw new Error('Dead or no health');
+        }
+        if (p.healingEndTime && p.healingEndTime > Date.now()) {
+          throw new Error('Already healing');
+        }
+        if (getAvailableBalance(p) < PUBLIC_HEAL_COST) {
+          throw new Error('Not enough money');
+        }
 
-    // Fresh read so the client gets accurate balance + healing timer
-    const fresh = await docRef.get();
-    const freshData = fresh.data();
+        const newBalance = (p.balance || 0) - PUBLIC_HEAL_COST;
+        const healingEndTime = Date.now() + PUBLIC_HEAL_DURATION_MS;
 
-    socket.emit('update-stats', freshData);
-    socket.emit('heal-result', {
-      success: true,
-      message: 'Healing started... (6 minutes remaining)'
-    });
+        transaction.update(docRef, {
+          balance: newBalance,
+          usedAdForHealing: false,
+          healingEndTime
+        });
+
+        // Transaction log inside the same transaction
+        await logTransaction(socket, -PUBLIC_HEAL_COST, 'Started Healing ($50)', p, docRef, transaction);
+      });
+
+      // Success – fresh read for accurate client state
+      const fresh = await docRef.get();
+      socket.emit('update-stats', fresh.data());
+      socket.emit('heal-result', {
+        success: true,
+        message: 'Healing started... (6 minutes remaining)'
+      });
+    } catch (err) {
+      if (err.message === 'Not enough money') {
+        socket.emit('heal-result', {
+          success: false,
+          message: 'Not enough money (some funds may be temporarily frozen).'
+        });
+      } else if (err.message === 'Already healing') {
+        socket.emit('heal-result', { success: false, message: 'You are already healing.' });
+      } else if (err.message === 'Dead or no health') {
+        socket.emit('heal-result', { success: false, message: 'You are dead and cannot heal.' });
+      } else {
+        console.error('startPublicHealing transaction error:', err);
+        socket.emit('heal-result', { success: false, message: 'Healing failed. Please try again.' });
+      }
+    }
   }
 
   async claimPublicHealing(db, socket) {
@@ -80,29 +113,40 @@ class HealingService {
     if (!email) return;
 
     const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
 
-    let p = doc.data();
+    try {
+      await db.runTransaction(async (transaction) => {
+        const doc = await transaction.get(docRef);
+        if (!doc.exists) throw new Error('Player not found');
 
-    if (!p.healingEndTime || p.healingEndTime > Date.now()) {
-      socket.emit('heal-result', { success: false, message: 'Healing is not finished yet.' });
-      return;
+        const p = doc.data();
+
+        if (!p.healingEndTime || p.healingEndTime > Date.now()) {
+          throw new Error('Not finished');
+        }
+
+        const maxHealth = p.maxHealth || 100;
+
+        transaction.update(docRef, {
+          health: maxHealth,
+          healingEndTime: 0
+        });
+      });
+
+      const fresh = await docRef.get();
+      socket.emit('update-stats', fresh.data());
+      socket.emit('heal-result', {
+        success: true,
+        message: '✅ You are now fully healed!'
+      });
+    } catch (err) {
+      if (err.message === 'Not finished') {
+        socket.emit('heal-result', { success: false, message: 'Healing is not finished yet.' });
+      } else {
+        console.error('claimPublicHealing transaction error:', err);
+        socket.emit('heal-result', { success: false, message: 'Could not claim healing. Please try again.' });
+      }
     }
-
-    const maxHealth = p.maxHealth || 100;
-
-    await docRef.update({
-      health: maxHealth,
-      healingEndTime: 0
-    });
-
-    const fresh = await docRef.get();
-    socket.emit('update-stats', fresh.data());
-    socket.emit('heal-result', {
-      success: true,
-      message: '✅ You are now fully healed!'
-    });
   }
 
   // ==================== AD REDUCTION (public only) ====================
@@ -111,45 +155,50 @@ class HealingService {
     if (!email) return;
 
     const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
 
-    let p = doc.data();
+    try {
+      await db.runTransaction(async (transaction) => {
+        const doc = await transaction.get(docRef);
+        if (!doc.exists) throw new Error('Player not found');
 
-    if (!p.healingEndTime || p.healingEndTime <= Date.now()) {
-      socket.emit('heal-result', {
-        success: false,
-        message: 'You are not currently healing.'
+        const p = doc.data();
+
+        if (!p.healingEndTime || p.healingEndTime <= Date.now()) {
+          throw new Error('Not healing');
+        }
+        if (p.usedAdForHealing === true) {
+          throw new Error('Ad already used');
+        }
+
+        const newHealingEndTime = Date.now() + AD_REDUCED_HEAL_DURATION_MS;
+        const finalEndTime = (newHealingEndTime < p.healingEndTime)
+          ? newHealingEndTime
+          : p.healingEndTime;
+
+        transaction.update(docRef, {
+          healingEndTime: finalEndTime,
+          usedAdForHealing: true
+        });
       });
-      return;
-    }
 
-    if (p.usedAdForHealing === true) {
+      const fresh = await docRef.get();
+      socket.emit('update-stats', fresh.data());
       socket.emit('heal-result', {
-        success: false,
-        message: 'You already used an ad to speed up this healing.'
+        success: true,
+        message: '✅ Ad watched! Healing time reduced to 3 minutes total.'
       });
-      return;
+
+      console.log(`[HEALING] ${email} used ad to reduce healing time`);
+    } catch (err) {
+      if (err.message === 'Not healing') {
+        socket.emit('heal-result', { success: false, message: 'You are not currently healing.' });
+      } else if (err.message === 'Ad already used') {
+        socket.emit('heal-result', { success: false, message: 'You already used an ad to speed up this healing.' });
+      } else {
+        console.error('watchAdForFasterHealing transaction error:', err);
+        socket.emit('heal-result', { success: false, message: 'Could not apply ad reduction. Please try again.' });
+      }
     }
-
-    const newHealingEndTime = Date.now() + AD_REDUCED_HEAL_DURATION_MS;
-    const finalEndTime = (newHealingEndTime < p.healingEndTime)
-      ? newHealingEndTime
-      : p.healingEndTime;
-
-    await docRef.update({
-      healingEndTime: finalEndTime,
-      usedAdForHealing: true
-    });
-
-    const fresh = await docRef.get();
-    socket.emit('update-stats', fresh.data());
-    socket.emit('heal-result', {
-      success: true,
-      message: '✅ Ad watched! Healing time reduced to 3 minutes total.'
-    });
-
-    console.log(`[HEALING] ${email} used ad to reduce healing time`);
   }
 
   // ==================== BROKEN BONE ====================
@@ -158,38 +207,29 @@ class HealingService {
     if (!email) return;
 
     const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
 
-    let p = doc.data();
-    const maxHp = p.maxHealth || 100;
+    // Fast-fail
+    const pre = await docRef.get();
+    if (!pre.exists) return;
+    const preData = pre.data();
+    const maxHp = preData.maxHealth || 100;
 
-    if (p.dead === true || (p.health ?? maxHp) <= 0) {
-      socket.emit('heal-broken-bone-result', {
-        success: false,
-        message: 'You are dead and cannot heal.'
-      });
+    if (preData.dead === true || (preData.health ?? maxHp) <= 0) {
+      socket.emit('heal-broken-bone-result', { success: false, message: 'You are dead and cannot heal.' });
       return;
     }
-
-    if (p.location !== BROKEN_BONE_LOCATION) {
+    if (preData.location !== BROKEN_BONE_LOCATION) {
       socket.emit('heal-broken-bone-result', {
         success: false,
         message: 'Orthopedic Surgeon is only available in Lónghǎi.'
       });
       return;
     }
-
-    if (!p.hasBrokenBone) {
-      socket.emit('heal-broken-bone-result', {
-        success: false,
-        message: 'You do not have a broken bone to heal.'
-      });
+    if (!preData.hasBrokenBone) {
+      socket.emit('heal-broken-bone-result', { success: false, message: 'You do not have a broken bone to heal.' });
       return;
     }
-
-    const availableBalance = getAvailableBalance(p);
-    if (availableBalance < BROKEN_BONE_COST) {
+    if (getAvailableBalance(preData) < BROKEN_BONE_COST) {
       socket.emit('heal-broken-bone-result', {
         success: false,
         message: 'Not enough money ($110 required). Some funds may be temporarily frozen.'
@@ -197,22 +237,66 @@ class HealingService {
       return;
     }
 
-    await logTransaction(socket, -BROKEN_BONE_COST, 'Broken Bone Healing ($110)', p, docRef);
+    try {
+      await db.runTransaction(async (transaction) => {
+        const doc = await transaction.get(docRef);
+        if (!doc.exists) throw new Error('Player not found');
 
-    await docRef.update({
-      balance: admin.firestore.FieldValue.increment(-BROKEN_BONE_COST),
-      hasBrokenBone: false,
-      bonePenaltyEndTimeLow: 0,
-      bonePenaltyEndTimeMid: 0,
-      bonePenaltyEndTimeHigh: 0
-    });
+        const p = doc.data();
+        const maxHp = p.maxHealth || 100;
 
-    const fresh = await docRef.get();
-    socket.emit('update-stats', fresh.data());
-    socket.emit('heal-broken-bone-result', {
-      success: true,
-      message: '🦴 Bone healed! You feel much better.'
-    });
+        if (p.dead === true || (p.health ?? maxHp) <= 0) {
+          throw new Error('Dead or no health');
+        }
+        if (p.location !== BROKEN_BONE_LOCATION) {
+          throw new Error('Wrong location');
+        }
+        if (!p.hasBrokenBone) {
+          throw new Error('No broken bone');
+        }
+        if (getAvailableBalance(p) < BROKEN_BONE_COST) {
+          throw new Error('Not enough money');
+        }
+
+        const newBalance = (p.balance || 0) - BROKEN_BONE_COST;
+
+        transaction.update(docRef, {
+          balance: newBalance,
+          hasBrokenBone: false,
+          bonePenaltyEndTimeLow: 0,
+          bonePenaltyEndTimeMid: 0,
+          bonePenaltyEndTimeHigh: 0
+        });
+
+        await logTransaction(socket, -BROKEN_BONE_COST, 'Broken Bone Healing ($110)', p, docRef, transaction);
+      });
+
+      const fresh = await docRef.get();
+      socket.emit('update-stats', fresh.data());
+      socket.emit('heal-broken-bone-result', {
+        success: true,
+        message: '🦴 Bone healed! You feel much better.'
+      });
+    } catch (err) {
+      if (err.message === 'Not enough money') {
+        socket.emit('heal-broken-bone-result', {
+          success: false,
+          message: 'Not enough money ($110 required). Some funds may be temporarily frozen.'
+        });
+      } else if (err.message === 'No broken bone') {
+        socket.emit('heal-broken-bone-result', { success: false, message: 'You do not have a broken bone to heal.' });
+      } else if (err.message === 'Wrong location') {
+        socket.emit('heal-broken-bone-result', {
+          success: false,
+          message: 'Orthopedic Surgeon is only available in Lónghǎi.'
+        });
+      } else if (err.message === 'Dead or no health') {
+        socket.emit('heal-broken-bone-result', { success: false, message: 'You are dead and cannot heal.' });
+      } else {
+        console.error('healBrokenBone transaction error:', err);
+        socket.emit('heal-broken-bone-result', { success: false, message: 'Could not heal broken bone. Please try again.' });
+      }
+    }
   }
 
   // ==================== PRIVATE HOSPITAL HEALING ====================
