@@ -2,72 +2,155 @@
 
 const admin = require('firebase-admin');
 const { hasAdvancedBookkeeping } = require('../../utils');
+const { redisClient } = require('../../redis'); // adjust path if needed
 
-const BUFFER_FLUSH_MS = 20_000;   // 20 seconds
-const BUFFER_MAX_SIZE = 8;        // force flush after this many entries
-
-/**
- * In-memory buffer:
- * ownerEmail → { entries: Array, timeoutId: NodeJS.Timeout | null }
- */
-const buffers = new Map();
+const BUFFER_FLUSH_MS = 20_000;
+const BUFFER_MAX_SIZE = 8;
+const REDIS_PREFIX = 'hospital:income:buffer:';
 
 /**
- * Add an income entry to the owner's buffer.
- * Starts / resets a debounce timer.
+ * In-memory only for timers + quick access.
+ * Actual entries live in Redis so they survive crashes/restarts.
  */
-function bufferHospitalIncome(db, ownerEmail, amount, description, hospitalDocId, onlineSockets = null) {
-  if (!ownerEmail || typeof amount !== 'number' || amount <= 0) return;
+const timers = new Map(); // ownerEmail → timeoutId
 
-  let buf = buffers.get(ownerEmail);
-  if (!buf) {
-    buf = { entries: [], timeoutId: null };
-    buffers.set(ownerEmail, buf);
-  }
+// Atomic LRANGE + DEL so concurrent RPUSH cannot lose entries
+const ATOMIC_DRAIN_SCRIPT = `
+  local key = KEYS[1]
+  local items = redis.call('LRANGE', key, 0, -1)
+  if #items > 0 then
+    redis.call('DEL', key)
+  end
+  return items
+`;
 
-  buf.entries.push({
-    amount,
-    description,
-    hospitalDocId,
-    timestamp: Date.now()
-  });
-
-  // Force flush if buffer is large
-  if (buf.entries.length >= BUFFER_MAX_SIZE) {
-    flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets);
-    return;
-  }
-
-  // Debounce timer
-  if (buf.timeoutId) clearTimeout(buf.timeoutId);
-  buf.timeoutId = setTimeout(() => {
-    flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets);
-  }, BUFFER_FLUSH_MS);
+function redisKey(ownerEmail) {
+  return `${REDIS_PREFIX}${ownerEmail}`;
 }
 
 /**
- * Flush the buffer for one owner.
- * Writes either individual entries (Advanced Bookkeeping) or one summary.
- * Also emits live new-transaction events if the owner is online.
+ * Write a single income entry directly to Firestore.
+ * Used as a fallback when Redis is unavailable.
  */
+async function writeSingleIncomeEntry(db, ownerEmail, entry, onlineSockets = null) {
+  try {
+    const ownerRef = db.collection('players').doc(ownerEmail);
+    let eventsToEmit = [];
+
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ownerRef);
+      if (!snap.exists) return;
+
+      const owner = snap.data();
+      const currentBalance = owner.balance || 0;
+      const balanceAfter = entry.balanceAfter ?? currentBalance;
+
+      const txRef = ownerRef.collection('transactions').doc();
+      tx.set(txRef, {
+        amount: entry.amount,
+        description: entry.description,
+        balanceAfter,
+        timestamp: admin.firestore.FieldValue.serverTimestamp()
+      });
+
+      eventsToEmit.push({
+        amount: entry.amount,
+        description: entry.description,
+        balanceAfter
+      });
+    });
+
+    // Notify if online
+    if (onlineSockets && eventsToEmit.length > 0) {
+      const ownerSnap = await ownerRef.get();
+      if (ownerSnap.exists) {
+        const displayName = ownerSnap.data().displayName;
+        const socket = displayName ? onlineSockets.get(displayName) : null;
+        if (socket) {
+          for (const ev of eventsToEmit) socket.emit('new-transaction', ev);
+          socket.emit('update-stats', ownerSnap.data());
+        }
+      }
+    }
+
+    console.log(`[HOSPITAL INCOME BUFFER] Wrote single entry directly for ${ownerEmail} (Redis fallback)`);
+  } catch (err) {
+    console.error(`[HOSPITAL INCOME BUFFER] Direct write also failed for ${ownerEmail}:`, err);
+  }
+}
+
+/**
+ * @param {number} knownBalanceAfter - the owner's balance immediately after this credit
+ */
+async function bufferHospitalIncome(
+  db,
+  ownerEmail,
+  amount,
+  description,
+  hospitalDocId,
+  onlineSockets = null,
+  knownBalanceAfter = null
+) {
+  if (!ownerEmail || typeof amount !== 'number' || amount <= 0) return;
+
+  const entry = {
+    amount,
+    description,
+    hospitalDocId,
+    timestamp: Date.now(),
+    balanceAfter: knownBalanceAfter // historically accurate at credit time
+  };
+
+  const key = redisKey(ownerEmail);
+
+  try {
+    await redisClient.rPush(key, JSON.stringify(entry));
+
+    const len = await redisClient.lLen(key);
+
+    if (len >= BUFFER_MAX_SIZE) {
+      await flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets);
+      return;
+    }
+
+    // Debounce
+    if (timers.has(ownerEmail)) clearTimeout(timers.get(ownerEmail));
+    const id = setTimeout(() => {
+      flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets).catch(err =>
+        console.error('[HOSPITAL INCOME BUFFER] timer flush failed', err)
+      );
+    }, BUFFER_FLUSH_MS);
+    timers.set(ownerEmail, id);
+  } catch (err) {
+    console.error(`[HOSPITAL INCOME BUFFER] Redis write failed for ${ownerEmail}, writing directly:`, err);
+    // Fallback: write the single entry immediately so history is not lost
+    await writeSingleIncomeEntry(db, ownerEmail, entry, onlineSockets);
+  }
+}
+
 async function flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets = null) {
-  const buf = buffers.get(ownerEmail);
-  if (!buf || buf.entries.length === 0) {
-    buffers.delete(ownerEmail);
+  const key = redisKey(ownerEmail);
+
+  // Clear timer
+  if (timers.has(ownerEmail)) {
+    clearTimeout(timers.get(ownerEmail));
+    timers.delete(ownerEmail);
+  }
+
+  // Atomically drain the list (LRANGE + DEL in one Redis operation)
+  const raw = await redisClient.eval(ATOMIC_DRAIN_SCRIPT, {
+    keys: [key]
+  });
+
+  if (!raw || raw.length === 0) {
     return;
   }
 
-  // Prevent double-flush
-  if (buf.timeoutId) clearTimeout(buf.timeoutId);
-  buffers.delete(ownerEmail);
-
-  const entries = buf.entries;
+  const entries = raw.map(s => JSON.parse(s));
   const totalAmount = entries.reduce((sum, e) => sum + e.amount, 0);
 
   try {
     const ownerRef = db.collection('players').doc(ownerEmail);
-
-    let finalBalance = 0;
     let eventsToEmit = [];
 
     await db.runTransaction(async (tx) => {
@@ -77,28 +160,23 @@ async function flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets = null) {
       const owner = snap.data();
       const hasAdvanced = hasAdvancedBookkeeping(owner);
       const currentBalance = owner.balance || 0;
-      finalBalance = currentBalance;
 
       if (hasAdvanced || entries.length === 1) {
-        // Detailed entries
-        let running = currentBalance - totalAmount; // approximate start
         for (const entry of entries) {
-          running += entry.amount;
           const txRef = ownerRef.collection('transactions').doc();
           tx.set(txRef, {
             amount: entry.amount,
             description: entry.description,
-            balanceAfter: running,
+            balanceAfter: entry.balanceAfter ?? currentBalance, // prefer the captured value
             timestamp: admin.firestore.FieldValue.serverTimestamp()
           });
           eventsToEmit.push({
             amount: entry.amount,
             description: entry.description,
-            balanceAfter: running
+            balanceAfter: entry.balanceAfter ?? currentBalance
           });
         }
       } else {
-        // Single summarised entry
         const txRef = ownerRef.collection('transactions').doc();
         tx.set(txRef, {
           amount: totalAmount,
@@ -114,54 +192,77 @@ async function flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets = null) {
       }
     });
 
-    // Live push to owner if online
+    // Notify if online
     if (onlineSockets && eventsToEmit.length > 0) {
-      // We need the displayName – do a quick read (acceptable because flush is rare)
       const ownerSnap = await ownerRef.get();
       if (ownerSnap.exists) {
         const displayName = ownerSnap.data().displayName;
         const socket = displayName ? onlineSockets.get(displayName) : null;
         if (socket) {
-          for (const ev of eventsToEmit) {
-            socket.emit('new-transaction', ev);
-          }
-          // Also refresh stats so balance is confirmed
+          for (const ev of eventsToEmit) socket.emit('new-transaction', ev);
           socket.emit('update-stats', ownerSnap.data());
         }
       }
     }
 
-    console.log(
-      `[HOSPITAL INCOME BUFFER] Flushed ${entries.length} entries ($${totalAmount}) for ${ownerEmail}`
-    );
+    console.log(`[HOSPITAL INCOME BUFFER] Flushed ${entries.length} entries ($${totalAmount}) for ${ownerEmail}`);
   } catch (err) {
     console.error(`[HOSPITAL INCOME BUFFER] Failed to flush for ${ownerEmail}:`, err);
+    // Put the entries back so they are not lost
+    if (entries.length) {
+      try {
+        const restored = entries.map(e => JSON.stringify(e));
+        await redisClient.rPush(key, ...restored);
+        // Re-arm timer
+        const id = setTimeout(() => {
+          flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets).catch(() => {});
+        }, 5_000);
+        timers.set(ownerEmail, id);
+      } catch (restoreErr) {
+        console.error(`[HOSPITAL INCOME BUFFER] Failed to restore entries for ${ownerEmail}, writing them directly:`, restoreErr);
+        // Last resort: write each entry directly so they are not lost
+        for (const entry of entries) {
+          await writeSingleIncomeEntry(db, ownerEmail, entry, onlineSockets);
+        }
+      }
+    }
   }
 }
 
-/**
- * Force-flush (or just clear) a specific owner.
- * Call this on hospital release.
- */
 async function flushOrClearBufferForOwner(db, ownerEmail, onlineSockets = null) {
-  if (buffers.has(ownerEmail)) {
+  await flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets);
+}
+
+function clearBufferForOwner(ownerEmail) {
+  if (timers.has(ownerEmail)) {
+    clearTimeout(timers.get(ownerEmail));
+    timers.delete(ownerEmail);
+  }
+  redisClient.del(redisKey(ownerEmail)).catch(() => {});
+}
+
+async function flushAllBuffers(db, onlineSockets = null) {
+  const keys = await redisClient.keys(`${REDIS_PREFIX}*`);
+  for (const key of keys) {
+    const ownerEmail = key.slice(REDIS_PREFIX.length);
     await flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets);
   }
 }
 
-function clearBufferForOwner(ownerEmail) {
-  const buf = buffers.get(ownerEmail);
-  if (buf?.timeoutId) clearTimeout(buf.timeoutId);
-  buffers.delete(ownerEmail);
-}
-
 /**
- * Best-effort flush of everything (call from graceful shutdown)
+ * Call once on server startup to recover any buffers left from a previous crash.
  */
-async function flushAllBuffers(db, onlineSockets = null) {
-  const emails = [...buffers.keys()];
-  for (const email of emails) {
-    await flushHospitalIncomeBuffer(db, email, onlineSockets);
+async function recoverPendingBuffers(db, onlineSockets = null) {
+  const keys = await redisClient.keys(`${REDIS_PREFIX}*`);
+  for (const key of keys) {
+    const ownerEmail = key.slice(REDIS_PREFIX.length);
+    // Schedule a near-term flush
+    setTimeout(() => {
+      flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets).catch(() => {});
+    }, 2_000);
+  }
+  if (keys.length) {
+    console.log(`[HOSPITAL INCOME BUFFER] Recovered ${keys.length} pending buffer(s)`);
   }
 }
 
@@ -170,5 +271,6 @@ module.exports = {
   flushHospitalIncomeBuffer,
   flushOrClearBufferForOwner,
   clearBufferForOwner,
-  flushAllBuffers
+  flushAllBuffers,
+  recoverPendingBuffers
 };

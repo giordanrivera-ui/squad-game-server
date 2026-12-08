@@ -56,12 +56,19 @@ class HealingService {
 
     await logTransaction(socket, -PUBLIC_HEAL_COST, 'Started Healing ($50)', p, docRef);
 
-    p.balance -= PUBLIC_HEAL_COST;
-    p.usedAdForHealing = false;
-    p.healingEndTime = Date.now() + PUBLIC_HEAL_DURATION_MS;
+    const healingEndTime = Date.now() + PUBLIC_HEAL_DURATION_MS;
 
-    await docRef.set(p);
-    socket.emit('update-stats', p);
+    await docRef.update({
+      balance: admin.firestore.FieldValue.increment(-PUBLIC_HEAL_COST),
+      usedAdForHealing: false,
+      healingEndTime
+    });
+
+    // Fresh read so the client gets accurate balance + healing timer
+    const fresh = await docRef.get();
+    const freshData = fresh.data();
+
+    socket.emit('update-stats', freshData);
     socket.emit('heal-result', {
       success: true,
       message: 'Healing started... (6 minutes remaining)'
@@ -83,11 +90,15 @@ class HealingService {
       return;
     }
 
-    p.health = p.maxHealth || 100;
-    p.healingEndTime = 0;
+    const maxHealth = p.maxHealth || 100;
 
-    await docRef.set(p);
-    socket.emit('update-stats', p);
+    await docRef.update({
+      health: maxHealth,
+      healingEndTime: 0
+    });
+
+    const fresh = await docRef.get();
+    socket.emit('update-stats', fresh.data());
     socket.emit('heal-result', {
       success: true,
       message: '✅ You are now fully healed!'
@@ -122,16 +133,17 @@ class HealingService {
     }
 
     const newHealingEndTime = Date.now() + AD_REDUCED_HEAL_DURATION_MS;
+    const finalEndTime = (newHealingEndTime < p.healingEndTime)
+      ? newHealingEndTime
+      : p.healingEndTime;
 
-    if (newHealingEndTime < p.healingEndTime) {
-      p.healingEndTime = newHealingEndTime;
-    }
+    await docRef.update({
+      healingEndTime: finalEndTime,
+      usedAdForHealing: true
+    });
 
-    p.usedAdForHealing = true;
-
-    await docRef.set(p);
-
-    socket.emit('update-stats', p);
+    const fresh = await docRef.get();
+    socket.emit('update-stats', fresh.data());
     socket.emit('heal-result', {
       success: true,
       message: '✅ Ad watched! Healing time reduced to 3 minutes total.'
@@ -186,19 +198,21 @@ class HealingService {
     }
 
     await logTransaction(socket, -BROKEN_BONE_COST, 'Broken Bone Healing ($110)', p, docRef);
-    p.balance -= BROKEN_BONE_COST;
-    p.hasBrokenBone = false;
-    p.bonePenaltyEndTimeLow = 0;
-    p.bonePenaltyEndTimeMid = 0;
-    p.bonePenaltyEndTimeHigh = 0;
 
-    await docRef.set(p);
+    await docRef.update({
+      balance: admin.firestore.FieldValue.increment(-BROKEN_BONE_COST),
+      hasBrokenBone: false,
+      bonePenaltyEndTimeLow: 0,
+      bonePenaltyEndTimeMid: 0,
+      bonePenaltyEndTimeHigh: 0
+    });
 
+    const fresh = await docRef.get();
+    socket.emit('update-stats', fresh.data());
     socket.emit('heal-broken-bone-result', {
       success: true,
       message: '🦴 Bone healed! You feel much better.'
     });
-    socket.emit('update-stats', p);
   }
 
   // ==================== PRIVATE HOSPITAL HEALING ====================
@@ -260,6 +274,7 @@ class HealingService {
     try {
       let actualHealCost = DEFAULT_PRIVATE_HEAL_COST;
       let actualDurationMs = DEFAULT_PRIVATE_HEAL_DURATION_MS;
+      let capturedOwnerBalance = null;
 
       await db.runTransaction(async (transaction) => {
         const patientDoc = await transaction.get(patientRef);
@@ -308,6 +323,7 @@ class HealingService {
 
         const newPatientBalance = (patient.balance || 0) - healCost;
         const newOwnerBalance = (owner.balance || 0) + healCost;
+        capturedOwnerBalance = newOwnerBalance;
 
         // Patient side
         transaction.update(patientRef, {
@@ -342,7 +358,8 @@ class HealingService {
         actualHealCost,
         `Private Hospital Healing Fee ($${actualHealCost})`,
         hospitalDocId,
-        onlineSockets
+        onlineSockets,
+        capturedOwnerBalance
       );
 
       // Notify patient
@@ -422,11 +439,15 @@ class HealingService {
     let p = doc.data();
     if (!p.healingEndTime || p.healingEndTime > Date.now()) return;
 
-    p.health = p.maxHealth || 100;
-    p.healingEndTime = 0;
+    const maxHealth = p.maxHealth || 100;
 
-    await docRef.set(p);
-    socket.emit('update-stats', p);
+    await docRef.update({
+      health: maxHealth,
+      healingEndTime: 0
+    });
+
+    const fresh = await docRef.get();
+    socket.emit('update-stats', fresh.data());
     socket.emit('heal-result', { success: true, message: '✅ Fully healed at private hospital!' });
   }
 
@@ -444,6 +465,7 @@ class HealingService {
 
     let buffDurationMinutes = DEFAULT_ENHANCED_STAMINA_MINUTES;
     let actualCost = 150;
+    let capturedOwnerBalance = null;
 
     try {
       await db.runTransaction(async (transaction) => {
@@ -480,6 +502,7 @@ class HealingService {
 
         const newPatientBalance = (patient.balance || 0) - cost;
         const newOwnerBalance = (owner.balance || 0) + cost;
+        capturedOwnerBalance = newOwnerBalance;
 
         const selectedQuality = hospitalData.selectedEpinephrineQuality;
 
@@ -528,7 +551,8 @@ class HealingService {
         actualCost,
         `Enhanced Stamina Service Fee`,
         hospitalDocId,
-        onlineSockets
+        onlineSockets,
+        capturedOwnerBalance
       );
 
       const freshPatient = await patientRef.get();
