@@ -130,6 +130,26 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
     console.error('[DEATH] Failed to clear bonds:', err.message || err);
   }
 
+  // ==================== CLEAR HEALING / STAMINA STATE ON DEATH ====================
+  try {
+    await db.collection('players').doc(targetEmail).update({
+      healingEndTime: 0,
+      usedAdForHealing: false,
+      enhancedStaminaEndTime: 0
+    });
+
+    // Keep the in-memory object consistent for the later update-stats emit
+    if (targetData) {
+      targetData.healingEndTime = 0;
+      targetData.usedAdForHealing = false;
+      targetData.enhancedStaminaEndTime = 0;
+    }
+
+    console.log(`[DEATH] Cleared healing and stamina state for ${targetDisplayName}`);
+  } catch (err) {
+    console.error('[DEATH] Failed to clear healing/stamina state:', err.message || err);
+  }
+
   console.log(`[DEATH] ${targetDisplayName} marked as dead and all assets released`);
 
   // ==================== DEATH GUARD: Clean up any active justice/loot decisions ====================
