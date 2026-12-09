@@ -1,6 +1,7 @@
 import 'package:socket_io_client/socket_io_client.dart' as IO;
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'constants.dart';
 import 'dart:async';
 
@@ -94,11 +95,27 @@ class SocketService {
         .build(),
     );
 
-    socket?.onConnect((_) {
+    socket?.onConnect((_) async {
       isConnected.value = true;
       print('✅ Connected to server!');
+
+      // Get a fresh Firebase ID token for secure authentication
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) {
+        print('❌ No authenticated user on connect');
+        socket?.disconnect();
+        return;
+      }
+
+      final String? idToken = await user.getIdToken(true); // force refresh
+      if (idToken == null) {
+        print('❌ Failed to get ID token');
+        socket?.disconnect();
+        return;
+      }
+
       socket?.emit(SocketEvents.register, {
-        'email': email,
+        'idToken': idToken,
         'displayName': displayName,
       });
     });
@@ -503,13 +520,25 @@ socket?.on(SocketEvents.updateStats, (data) {
         }
       });
 
-      socket?.onReconnect((_) {
+      socket?.onReconnect((_) async {
         print('🔄 Reconnected to server!');
-        // Re-register on reconnect to ensure online list updates
-        socket?.emit(SocketEvents.register, {
-          'email': email,
-          'displayName': displayName,
-        });
+        // Re-authenticate with a fresh token on reconnect
+        final user = FirebaseAuth.instance.currentUser;
+        if (user != null) {
+          final String? idToken = await user.getIdToken(true);
+          if (idToken != null) {
+            socket?.emit(SocketEvents.register, {
+              'idToken': idToken,
+              'displayName': user.displayName ?? 'Anonymous',
+            });
+          } else {
+            print('❌ Failed to get ID token on reconnect');
+            socket?.disconnect();
+          }
+        } else {
+          print('❌ No authenticated user on reconnect');
+          socket?.disconnect();
+        }
       });
 
       socket?.onDisconnect((_) {

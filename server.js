@@ -9,7 +9,7 @@ const server = http.createServer(app);
 
 
 const io = new Server(server, { 
-  cors: { origin: "*" },
+  cors: { origin: "https://squadgame.com" },
   pingTimeout: 10000,  // 10 sec timeout before disconnect
   pingInterval: 5000   // Ping every 5 sec to check alive
 });
@@ -76,6 +76,41 @@ const crimeAlertCooldowns = new Map(); // Key: displayName, Value: cooldownEndTi
 const crimeWitnessOpportunities = new Map();
 const lootDecisionWindows = new Map();
 const humans = new Map();
+const operationRateLimits = new Map();
+
+const OPERATION_RATE_LIMIT = 8;          // max events
+const OPERATION_RATE_WINDOW_MS = 10000;  // per 10 seconds
+
+function checkOperationRateLimit(email) {
+  if (!email) return false;
+
+  const now = Date.now();
+  let entry = operationRateLimits.get(email);
+
+  if (!entry || now >= entry.resetAt) {
+    // New window
+    entry = { count: 1, resetAt: now + OPERATION_RATE_WINDOW_MS };
+    operationRateLimits.set(email, entry);
+    return true;
+  }
+
+  if (entry.count >= OPERATION_RATE_LIMIT) {
+    return false; // over limit
+  }
+
+  entry.count += 1;
+  return true;
+}
+
+// Periodic cleanup so the Map doesn't grow forever
+setInterval(() => {
+  const now = Date.now();
+  for (const [email, entry] of operationRateLimits) {
+    if (now >= entry.resetAt) {
+      operationRateLimits.delete(email);
+    }
+  }
+}, 60000);
 
 // ==================== HELPER: Safely release a player from prison ====================
 async function releasePlayerFromPrison(displayName) {
@@ -380,7 +415,39 @@ setInterval(() => {
 
 io.on('connection', (socket) => {
   socket.on('register', async (data) => {
-    const email = data.email;
+  try {
+    // ==================== TOKEN VERIFICATION ====================
+    const idToken = data?.idToken;
+    if (!idToken || typeof idToken !== 'string') {
+      socket.emit('auth-error', { message: 'Missing authentication token' });
+      socket.disconnect(true);
+      return;
+    }
+
+    let decoded;
+    try {
+      decoded = await admin.auth().verifyIdToken(idToken);
+    } catch (err) {
+      console.error('[AUTH] Token verification failed:', err.message);
+      socket.emit('auth-error', { message: 'Invalid or expired token' });
+      socket.disconnect(true);
+      return;
+    }
+
+    const email = decoded.email;
+    if (!email) {
+      socket.emit('auth-error', { message: 'Token contains no email' });
+      socket.disconnect(true);
+      return;
+    }
+
+    // Optional but recommended: reject unverified emails
+    if (decoded.email_verified === false) {
+      socket.emit('auth-error', { message: 'Email not verified' });
+      socket.disconnect(true);
+      return;
+    }
+
     // ==================== DISPLAY NAME VALIDATION ====================
     let displayName = (data.displayName || 'Anonymous').trim();
 
@@ -709,7 +776,12 @@ io.on('connection', (socket) => {
         frozenMoney: activeDecision.frozenMoney
       });
     }
-  });
+  } catch (err) {
+    console.error('[AUTH] Unexpected error in register:', err);
+    socket.emit('auth-error', { message: 'Authentication failed' });
+    socket.disconnect(true);
+  }
+});
 
   registerRespawnHandler(socket, { db, normalLocations, getRankTitle });
 
@@ -833,6 +905,13 @@ io.on('connection', (socket) => {
 
   // ==================== EXECUTE OPERATION ====================
   socket.on('execute-operation', async (data) => {
+    const email = socket.data.email;
+    if (!checkOperationRateLimit(email)) {
+      // Silent drop is usually fine; optional client feedback below
+      // socket.emit('error', { message: 'You are sending operations too quickly. Please slow down.' });
+      return;
+    }
+
     await handleExecuteOperation(db, socket, data, { 
       io, 
       imprisonedPlayers, 
@@ -1169,7 +1248,6 @@ io.on('connection', (socket) => {
     console.log(`[SERVER] Allocated ${attribute} for ${email}`);
   });
 
-  // Handler for claiming income (now per-property)
   socket.on('claim-income', async () => {await handleClaimIncome(db, socket);});
 
   // ==================== BOND MARKET HANDLERS (with 2-minute cooldown) ====================
