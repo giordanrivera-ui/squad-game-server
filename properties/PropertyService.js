@@ -160,7 +160,10 @@ function getOnlineSocket(onlineSockets, displayName, email) {
 }
 
 function initPropertyService(schedulerDeps) {
-  deps = schedulerDeps || deps;
+  if (!schedulerDeps) return;
+  // Merge. Replacing the object dropped `db` that rebuild had just stored,
+  // so the timer fired and then returned without paying rent.
+  deps = { ...(deps || {}), ...schedulerDeps };
 }
 
 function scheduleNext() {
@@ -211,7 +214,11 @@ async function processDueProperties(now = Date.now()) {
 }
 
 async function processPlayerPropertyIncome(email, now = Date.now()) {
-  if (!deps || !deps.db) return;
+  if (!deps || !deps.db) {
+    console.error('[Properties] Passive income skipped — scheduler has no database connection');
+    if (pending.has(email)) pending.set(email, Date.now() + 15000);
+    return;
+  }
   if (processing.has(email)) return;
   processing.add(email);
 
@@ -342,6 +349,8 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
   } catch (err) {
     processing.delete(email);
     console.error('[Properties] processPlayerPropertyIncome error:', err.message || err);
+    // A past due time would make scheduleNext() retry immediately forever.
+    if (pending.has(email)) pending.set(email, Date.now() + 15000);
   }
 }
 
@@ -815,7 +824,13 @@ async function rebuildPropertyScheduler(db) {
 }
 
 function startPropertyScheduler(db, schedulerDeps) {
-  initPropertyService(schedulerDeps);
+  // `db` must win. server.js calls this as startPropertyScheduler(db, { onlineSockets }).
+  initPropertyService({
+    ...(schedulerDeps || {}),
+    db,
+  });
+  scheduleNext();
+  console.log(`[Properties] Passive income scheduler started (${pending.size} player(s))`);
 }
 
 function stopPropertyScheduler() {
