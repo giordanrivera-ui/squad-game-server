@@ -62,6 +62,35 @@ class SocketService {
   final ValueNotifier<Map<String, dynamic>> hospitalOwnershipNotifier = ValueNotifier({});
 
   String? _currentEmail;
+  /// Name this socket should register with. Reconnects must reuse this,
+  /// not Firebase Auth's display name, which can still be a dead character.
+  String _registerName = 'Anonymous';
+
+  String _nameToRegister() {
+    final picked = _registerName.trim();
+    return picked.isEmpty ? 'Anonymous' : picked;
+  }
+
+  Future<void> _emitRegister() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      print('❌ No authenticated user');
+      socket?.disconnect();
+      return;
+    }
+
+    final String? idToken = await user.getIdToken(true);
+    if (idToken == null) {
+      print('❌ Failed to get ID token');
+      socket?.disconnect();
+      return;
+    }
+
+    socket?.emit(SocketEvents.register, {
+      'idToken': idToken,
+      'displayName': _nameToRegister(),
+    });
+  }
 
   List<String> normalLocations = [];
   Map<String, int> travelCosts = {};
@@ -80,9 +109,15 @@ class SocketService {
   int get currentServerTime => DateTime.now().millisecondsSinceEpoch + serverTimeOffset;
 
   void connect(String email, String displayName) {
-    if (socket != null && socket!.connected) return;
-
     _currentEmail = email;
+    _registerName = displayName.trim().isEmpty ? 'Anonymous' : displayName.trim();
+
+    if (socket != null && socket!.connected) {
+      _emitRegister();
+      return;
+    }
+
+    socket?.disconnect();
 
     socket = IO.io(
       GameConstants.serverUrl,
@@ -98,26 +133,7 @@ class SocketService {
     socket?.onConnect((_) async {
       isConnected.value = true;
       print('✅ Connected to server!');
-
-      // Get a fresh Firebase ID token for secure authentication
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null) {
-        print('❌ No authenticated user on connect');
-        socket?.disconnect();
-        return;
-      }
-
-      final String? idToken = await user.getIdToken(true); // force refresh
-      if (idToken == null) {
-        print('❌ Failed to get ID token');
-        socket?.disconnect();
-        return;
-      }
-
-      socket?.emit(SocketEvents.register, {
-        'idToken': idToken,
-        'displayName': displayName,
-      });
+      await _emitRegister();
     });
 
     // ==================== TIME SYNC ====================
@@ -162,6 +178,10 @@ socket?.on(SocketEvents.init, (data) {
 
     final playerData = data['player'] as Map<String, dynamic>? ?? {};
     statsNotifier.value = Map<String, dynamic>.from(playerData);
+    final serverName = playerData['displayName'];
+    if (serverName is String && serverName.trim().isNotEmpty) {
+      _registerName = serverName.trim();
+    }
 
     // Server-authoritative next payouts
     if (playerData['nextPropertyPayouts'] is Map) {
@@ -255,6 +275,15 @@ socket?.on(SocketEvents.updateStats, (data) {
     }
 
     statsNotifier.value = currentStats;
+
+    final updatedName = cleaned['displayName'];
+    if (updatedName is String && updatedName.trim().isNotEmpty) {
+      _registerName = updatedName.trim();
+    } else if (cleaned['dead'] == true ||
+        (cleaned.containsKey('displayName') && updatedName == null)) {
+      // Death or respawn wiped the character name. Don't send it again.
+      _registerName = 'Anonymous';
+    }
 
     // Death handling
     final bool isDeadNow = (statsNotifier.value['dead'] == true) || (statsNotifier.value['health'] ?? 100) <= 0;
@@ -522,23 +551,7 @@ socket?.on(SocketEvents.updateStats, (data) {
 
       socket?.onReconnect((_) async {
         print('🔄 Reconnected to server!');
-        // Re-authenticate with a fresh token on reconnect
-        final user = FirebaseAuth.instance.currentUser;
-        if (user != null) {
-          final String? idToken = await user.getIdToken(true);
-          if (idToken != null) {
-            socket?.emit(SocketEvents.register, {
-              'idToken': idToken,
-              'displayName': user.displayName ?? 'Anonymous',
-            });
-          } else {
-            print('❌ Failed to get ID token on reconnect');
-            socket?.disconnect();
-          }
-        } else {
-          print('❌ No authenticated user on reconnect');
-          socket?.disconnect();
-        }
+        await _emitRegister();
       });
 
       socket?.onDisconnect((_) {

@@ -520,22 +520,10 @@ io.on('connection', (socket) => {
         playerData = recalculateOverallPower(playerData);
       }
 
-      if (playerData.displayName) {
-        playerData.displayNameLower = playerData.displayName.toLowerCase();
-      }
-
-      // IMPORTANT: Never restore name for dead players
-      if (!playerData.displayName && playerData.dead !== true && displayName !== 'Anonymous') {
-        playerData.displayName = displayName;
-        playerData.displayNameLower = displayName.toLowerCase();
-      }
-
       const wasCleaned = cleanupExpiredCrimeFreeze(playerData);
       if (wasCleaned) {
         console.log(`[CLEANUP] Removed expired crime freeze data for ${playerData.displayName || email}`);
       }
-
-      await docRef.set(playerData);
     } else {
       const randomLocation = normalLocations[Math.floor(Math.random() * normalLocations.length)];
 
@@ -545,8 +533,8 @@ io.on('connection', (socket) => {
         maxHealth: 100,
         bullets: 0,
         lastRob: 0,
-        displayName: displayName,
-        displayNameLower: displayName.toLowerCase(),
+        displayName: null,
+        displayNameLower: null,
         location: randomLocation,
         messages: [],
         fcmTokens: [],
@@ -592,23 +580,59 @@ io.on('connection', (socket) => {
       playerData.rank = getRankTitle(playerData.experience || 0);
     }
 
-    if (playerData.displayName) {
-      const name = playerData.displayName;
-      // Check usedNames
-      const usedNameDoc = await db.collection('usedNames').doc(name.toLowerCase()).get();
-      if (usedNameDoc.exists) {
-        // Reject or handle - for now, log and don't save name
-        console.log(`[SERVER] Attempt to reuse taken name ${name} by ${email}`);
-        socket.emit('error', { message: 'Name already taken forever.' });
-        return;  // Don't proceed
+    // A name burned by death must never be written back onto this account,
+    // and a taken name must not abort the whole login. Keep a living saved
+    // name. Otherwise accept the requested name only if it is actually free.
+    const savedName = (typeof playerData.displayName === 'string' && playerData.displayName.trim())
+      ? playerData.displayName.trim()
+      : null;
+    const requestedName = (displayName && displayName !== 'Anonymous') ? displayName : null;
+
+    async function isRetired(name) {
+      if (!name) return false;
+      const snap = await db.collection('usedNames').doc(name.toLowerCase()).get();
+      return snap.exists;
+    }
+
+    async function isUsedBySomeoneElse(name) {
+      if (!name) return false;
+      const taken = await db.collection('players').where('displayName', '==', name).get();
+      return taken.docs.some((d) => d.id !== email);
+    }
+
+    let resolvedName = null;
+
+    if (playerData.dead === true) {
+      if (savedName) removeFromOnlineList(savedName);
+      resolvedName = null;
+    } else if (savedName && !(await isRetired(savedName))) {
+      resolvedName = savedName;
+    } else {
+      if (savedName) {
+        console.log(`[SERVER] Cleared retired name ${savedName} for ${email}`);
+        removeFromOnlineList(savedName);
       }
-      // Also check players for active (though client did, server double-check)
-      const playersQuery = await db.collection('players').where('displayName', '==', name).get();
-      if (!playersQuery.empty && playersQuery.docs[0].id !== email) {  // Allow same email if respawn, but per task, block even same
-        socket.emit('error', { message: 'Name already in use.' });
-        return;
+
+      const askingForRetiredName = requestedName && requestedName === savedName;
+      if (!requestedName || askingForRetiredName) {
+        if (askingForRetiredName) {
+          console.log(`[SERVER] Attempt to reuse taken name ${requestedName} by ${email}`);
+          socket.emit('error', { message: 'Name already taken forever.' });
+          removeFromOnlineList(requestedName);
+        }
+        resolvedName = null;
+      } else if (await isRetired(requestedName) || await isUsedBySomeoneElse(requestedName)) {
+        console.log(`[SERVER] Attempt to reuse taken name ${requestedName} by ${email}`);
+        socket.emit('error', { message: 'Name already taken forever.' });
+        removeFromOnlineList(requestedName);
+        resolvedName = null;
+      } else {
+        resolvedName = requestedName;
       }
     }
+
+    playerData.displayName = resolvedName;
+    playerData.displayNameLower = resolvedName ? resolvedName.toLowerCase() : null;
 
     await docRef.set(playerData);
 
@@ -619,13 +643,13 @@ io.on('connection', (socket) => {
 
     // ==================== Handle dead players FIRST ====================
     socket.data.email = email;
-    socket.data.displayName = playerData.displayName || displayName;
+    socket.data.displayName = playerData.displayName || null;
 
     if (playerData.dead === true || (playerData.health ?? 100) <= 0) {
       // Force death screen and REMOVE from online list
       socket.emit('player-died');
-      removeFromOnlineList(playerData.displayName || displayName);
-      console.log(`[SERVER] ${playerData.displayName || email} reconnected while dead — forcing death screen`);
+      if (socket.data.displayName) removeFromOnlineList(socket.data.displayName);
+      console.log(`[SERVER] ${socket.data.displayName || email} reconnected while dead — forcing death screen`);
       return;  // IMPORTANT: Do NOT add them back to online list
     }
     // If this player is still in prison, add them to the memory list so prison list and rescue work
@@ -634,8 +658,15 @@ io.on('connection', (socket) => {
       console.log(`[SERVER] ${playerData.displayName} reconnected while in prison - tracking restored`);
     }
 
-    onlinePlayers.add(socket.data.displayName);
-    onlineSockets.set(socket.data.displayName, socket);
+    if (!socket.data.displayName) {
+      console.log(`[SERVER] ${email} connected with no display name — online list unchanged`);
+    } else {
+      onlinePlayers.add(socket.data.displayName);
+      onlineSockets.set(socket.data.displayName, socket);
+      console.log(`[SERVER] ${socket.data.displayName} joined - online now: ${onlinePlayers.size}`);
+    }
+
+    io.emit('online-players', Array.from(onlinePlayers));
 
     // Instant bond catch-up so the player sees any overdue coupons immediately
     if (playerData.hasActiveBonds) {
@@ -643,10 +674,6 @@ io.on('connection', (socket) => {
         console.error('[BONDS] Overdue catch-up failed on register:', err);
       });
     }
-
-    io.emit('online-players', Array.from(onlinePlayers));
-
-    console.log(`[SERVER] ${socket.data.displayName} joined - online now: ${onlinePlayers.size}`);
 
     await processOverduePropertiesForPlayer(db, email, onlineSockets);
 
