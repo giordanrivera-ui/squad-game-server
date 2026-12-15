@@ -110,6 +110,7 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         propertyTaxTrailingAlreadyAdded: false,
         propertyTaxGraceIncomeSnapshot: null,
         currentPeriodPropertyIncome: null,
+        propertyIncomeTicks: [],
       };
 
       p.rank = getRankTitle(0);

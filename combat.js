@@ -91,18 +91,19 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
 
   // ==================== CLEAR PROPERTY TAX STATE ON DEATH ====================
   try {
-    await db.collection('players').doc(targetEmail).update({
-      propertyTaxUnpaidBill: admin.firestore.FieldValue.delete(),
-      propertyTaxFreezeAt: admin.firestore.FieldValue.delete(),
-      propertyTaxLastProcessedWeek: admin.firestore.FieldValue.delete(),
-      propertyTaxTrailingAlreadyAdded: admin.firestore.FieldValue.delete(),
-      propertyTaxGraceIncomeSnapshot: admin.firestore.FieldValue.delete(),
-      currentPeriodPropertyIncome: null,
-    });
-    console.log(`[DEATH] Cleared property tax state for ${targetDisplayName}`);
-  } catch (err) {
-    console.error('[DEATH] Failed to clear property tax state:', err.message || err);
-  }
+  await db.collection('players').doc(targetEmail).update({
+    propertyTaxUnpaidBill: admin.firestore.FieldValue.delete(),
+    propertyTaxFreezeAt: admin.firestore.FieldValue.delete(),
+    propertyTaxLastProcessedWeek: admin.firestore.FieldValue.delete(),
+    propertyTaxTrailingAlreadyAdded: admin.firestore.FieldValue.delete(),
+    propertyTaxGraceIncomeSnapshot: admin.firestore.FieldValue.delete(),
+    currentPeriodPropertyIncome: admin.firestore.FieldValue.delete(),
+    propertyIncomeTicks: admin.firestore.FieldValue.delete(),   // ← ADD THIS
+  });
+  console.log(`[DEATH] Cleared property tax state for ${targetDisplayName}`);
+} catch (err) {
+  console.error('[DEATH] Failed to clear property tax state:', err.message || err);
+}
 
   // ==================== CLEAR ALL BONDS ON DEATH ====================
   try {
