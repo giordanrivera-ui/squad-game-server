@@ -5,21 +5,16 @@
  *
  * Updated: Owner income history is now buffered / batched.
  * Updated: Public healing, claim, ad reduction, and broken-bone paths are now fully transactional.
- * Updated: netWorth is calculated server-side and attached before every update-stats emit.
+ * Updated: client-facing fields (netWorth, expectedCurrentPeriodTax) are prepared via prepareForClient before every update-stats emit.
  */
 
 const admin = require('firebase-admin');
-const { logTransaction, getAvailableBalance, hasAdvancedBookkeeping } = require('../../utils');
-const { calculateNetWorth } = require('../../netWorth');
+const { logTransaction, getAvailableBalance, hasAdvancedBookkeeping, prepareForClient } = require('../../utils');
 const {
-  PUBLIC_HEAL_COST,
-  PUBLIC_HEAL_DURATION_MS,
-  AD_REDUCED_HEAL_DURATION_MS,
-  BROKEN_BONE_COST,
-  BROKEN_BONE_LOCATION,
-  DEFAULT_PRIVATE_HEAL_COST,
-  DEFAULT_PRIVATE_HEAL_DURATION_MS,
-  EPINEPHRINE_DURATION_MINUTES,
+  PUBLIC_HEAL_COST, PUBLIC_HEAL_DURATION_MS,
+  AD_REDUCED_HEAL_DURATION_MS, BROKEN_BONE_COST,
+  BROKEN_BONE_LOCATION, DEFAULT_PRIVATE_HEAL_COST,
+  DEFAULT_PRIVATE_HEAL_DURATION_MS, EPINEPHRINE_DURATION_MINUTES,
   DEFAULT_ENHANCED_STAMINA_MINUTES
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
@@ -89,8 +84,7 @@ class HealingService {
       // Success – fresh read for accurate client state
       const fresh = await docRef.get();
       const freshData = fresh.data();
-      freshData.netWorth = calculateNetWorth(freshData);
-      socket.emit('update-stats', freshData);
+      socket.emit('update-stats', prepareForClient(freshData));
       socket.emit('heal-result', {
         success: true,
         message: 'Healing started... (6 minutes remaining)'
@@ -139,8 +133,7 @@ class HealingService {
 
       const fresh = await docRef.get();
       const freshData = fresh.data();
-      freshData.netWorth = calculateNetWorth(freshData);
-      socket.emit('update-stats', freshData);
+      socket.emit('update-stats', prepareForClient(freshData));
       socket.emit('heal-result', {
         success: true,
         message: '✅ You are now fully healed!'
@@ -189,8 +182,7 @@ class HealingService {
 
       const fresh = await docRef.get();
       const freshData = fresh.data();
-      freshData.netWorth = calculateNetWorth(freshData);
-      socket.emit('update-stats', freshData);
+      socket.emit('update-stats', prepareForClient(freshData));
       socket.emit('heal-result', {
         success: true,
         message: '✅ Ad watched! Healing time reduced to 3 minutes total.'
@@ -281,8 +273,7 @@ class HealingService {
 
       const fresh = await docRef.get();
       const freshData = fresh.data();
-      freshData.netWorth = calculateNetWorth(freshData);
-      socket.emit('update-stats', freshData);
+      socket.emit('update-stats', prepareForClient(freshData));
       socket.emit('heal-broken-bone-result', {
         success: true,
         message: '🦴 Bone healed! You feel much better.'
@@ -465,13 +456,12 @@ class HealingService {
 
       const freshPatient = await patientRef.get();
       const patientData = freshPatient.data();
-      patientData.netWorth = calculateNetWorth(patientData);
       socket.emit('new-transaction', {
         amount: -actualHealCost,
         description: `Healed at Private Hospital ($${actualHealCost})`,
         balanceAfter: patientData.balance
       });
-      socket.emit('update-stats', patientData);
+      socket.emit('update-stats', prepareForClient(patientData));
       socket.emit('heal-result', {
         success: true,
         message: `Healing started for $${actualHealCost} (${durationText})`
@@ -484,8 +474,7 @@ class HealingService {
         const ownerSocket = onlineSockets.get(owner.displayName);
         if (ownerSocket) {
           const ownerData = ownerDoc.data();
-          ownerData.netWorth = calculateNetWorth(ownerData);
-          ownerSocket.emit('update-stats', ownerData);
+          ownerSocket.emit('update-stats', prepareForClient(ownerData));
         }
       }
 
@@ -546,8 +535,7 @@ class HealingService {
 
     const fresh = await docRef.get();
     const freshData = fresh.data();
-    freshData.netWorth = calculateNetWorth(freshData);
-    socket.emit('update-stats', freshData);
+    socket.emit('update-stats', prepareForClient(freshData));
     socket.emit('heal-result', { success: true, message: '✅ Fully healed at private hospital!' });
   }
 
@@ -660,14 +648,12 @@ class HealingService {
       const patientData = freshPatient.data();
       const ownerData = freshOwnerDoc.data();
 
-      patientData.netWorth = calculateNetWorth(patientData);
-      socket.emit('update-stats', patientData);
+      socket.emit('update-stats', prepareForClient(patientData));
 
       if (ownerData && ownerData.displayName && onlineSockets) {
         const ownerSocket = onlineSockets.get(ownerData.displayName);
         if (ownerSocket) {
-          ownerData.netWorth = calculateNetWorth(ownerData);
-          ownerSocket.emit('update-stats', ownerData);
+          ownerSocket.emit('update-stats', prepareForClient(ownerData));
         }
       }
 

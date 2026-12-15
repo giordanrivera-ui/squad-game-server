@@ -1,5 +1,4 @@
-const { getAvailableBalance, cleanupExpiredCrimeFreeze } = require('./utils');
-const { calculateNetWorth } = require('./netWorth');
+const { getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient } = require('./utils');
 
 
 function getTrainingDescription(type) {
@@ -122,8 +121,7 @@ function registerFitnessHandlers(socket, { db, logTransaction }) {
     p = updateMaxHealth(p);
 
     await docRef.set(p);
-    p.netWorth = calculateNetWorth(p);
-    socket.emit('update-stats', p);
+    socket.emit('update-stats', prepareForClient(p));
 
     socket.emit('training-result', {
       success: true,

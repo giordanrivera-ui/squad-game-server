@@ -1,12 +1,11 @@
 const admin = require('firebase-admin');
-const { logTransaction, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer } = require('./utils');
+const { logTransaction, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, prepareForClient } = require('./utils');
 const { markPlayerAsDead } = require('./combat.js');
 const { weaponTemplates } = require('./weapons.js');
 const { getPrisonChance } = require('./operations_prison_chance');
 const { calculateBulletSteal } = require('./operations_bullets');
 const { handleBrokenBone } = require('./operations_broken_bones');
 const { applySuccessLoot } = require('./operations_success_loot');
-const { calculateNetWorth } = require('./netWorth');
 
 const lowLevelOps = ["Mug a passerby", "Loot a grocery store", "Rob a bank", "Loot weapons store"];
 const midLevelOps = ["Attack military barracks", "Storm a laboratory", "Attack central issue facility"];
@@ -608,8 +607,7 @@ opportunities.set(p.displayName, opportunityObj);
       bulletsStolen: outcome.bulletsStolen
     });
 
-    p.netWorth = calculateNetWorth(p);
-    socket.emit('update-stats', p);
+    socket.emit('update-stats', prepareForClient(p));
 
     if (diedThisOperation && oldDisplayName) {
       removeFromOnlineList(oldDisplayName);

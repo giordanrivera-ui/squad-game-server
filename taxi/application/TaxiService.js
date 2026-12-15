@@ -10,7 +10,7 @@ const {
   TAXI_OFFLINE_FLUSH_BATCH_SIZE,
   PROCESS_CONCURRENCY,
 } = require('../constants');
-const { calculateNetWorth } = require('../../netWorth');
+const { prepareForClient } = require('../../utils');
 
 class TaxiService {
   constructor() {
@@ -279,8 +279,7 @@ class TaxiService {
     }
 
     if (fullPlayerUpdate) {
-      fullPlayerUpdate.netWorth = calculateNetWorth(fullPlayerUpdate);
-      socket.emit('update-stats', fullPlayerUpdate);
+      socket.emit('update-stats', prepareForClient(fullPlayerUpdate));
     }
   }
 

@@ -270,6 +270,19 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
                               color: Colors.lightBlueAccent,
                             ),
                           ),
+                          // Server-authoritative expected tax for the current period
+                          // (only present after Advanced Bookkeeping is completed)
+                          if (_stats['expectedCurrentPeriodTax'] != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Expected tax this period: \$${NumberFormat('#,###').format((_stats['expectedCurrentPeriodTax'] as num).toInt())}',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.lightBlueAccent,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

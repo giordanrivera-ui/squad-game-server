@@ -1,6 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze } = require('./utils');
-const { calculateNetWorth } = require('./netWorth');
+const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient } = require('./utils');
 
 // ==================== WEAPON MASTER LIST (SERVER-AUTHORITATIVE) ====================
 const weaponTemplates = [
@@ -83,8 +82,7 @@ async function handlePurchaseWeapons(db, socket, data) {
   p.inventory = p.inventory.concat(weaponsWithValue);
 
   await docRef.set(p);
-  p.netWorth = calculateNetWorth(p);
-  socket.emit('update-stats', p);
+  socket.emit('update-stats', prepareForClient(p));
   socket.emit('purchase-result', { success: true, message: 'Weapons purchased!' });
 }
 

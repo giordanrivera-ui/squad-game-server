@@ -1,6 +1,5 @@
 const admin = require('firebase-admin');
-const { calculateNetWorth } = require('./netWorth');
-const { getRankTitle } = require('./utils.js');
+const { getRankTitle, prepareForClient } = require('./utils.js');
 
 // ====================== SPECIAL OPERATIONS MODULE ======================
 const specialOperationConfigs = {
@@ -173,8 +172,7 @@ async function handleInitiateSpecialOp(db, socket, data, logTransaction) {
   p.activeSpecialOperationParty = party;               // new full tracking
 
   await docRef.set(p);
-  p.netWorth = calculateNetWorth(p);
-  socket.emit('update-stats', p);
+  socket.emit('update-stats', prepareForClient(p));
 
   socket.emit('special-op-initiated', { 
     success: true, 
@@ -562,8 +560,7 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
     }
   });
 
-  p.netWorth = calculateNetWorth(p);
-  socket.emit('update-stats', p);
+  socket.emit('update-stats', prepareForClient(p));
 
   console.log(`[SPECIAL-OP] ${p.displayName} assigned ${removedWeapon.name} to ${position}`);
 }

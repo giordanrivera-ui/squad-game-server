@@ -716,10 +716,9 @@ if (hasHealing && healingEndTime != null) {
 }
 
           // ==================== NET WORTH (SERVER-AUTHORITATIVE) ====================
-          // Server calculates and sends netWorth on every init / update-stats.
-          // Client only displays the value. Fallback to 0 if the field is missing
-          // (e.g. during a partial rollout or old server).
-          final int netWorth = (stats['netWorth'] as num?)?.toInt() ?? 0;
+          // Server only includes netWorth when the player has completed Advanced Bookkeeping.
+          // Client displays it only when the field is present.
+          final int? netWorth = (stats['netWorth'] as num?)?.toInt();
 
           return Column(
             children: [

@@ -1,7 +1,6 @@
 const { UPGRADE_COSTS, UPGRADE_BOOSTS } = require("./properties/constants");
 const { getNextPayouts } = require("./properties/PropertyCalculator");
 const { getNextPropertyTaxBillAt, getCurrentPeriodPropertyIncome } = require("./properties/PropertyTaxCalculator");
-const { calculateNetWorth } = require('./netWorth');
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -17,7 +16,7 @@ const io = new Server(server, {
 });
 
 const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
-const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, hasBookkeeping } = require('./utils');
+const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, hasBookkeeping, prepareForClient } = require('./utils');
 const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
   rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
@@ -220,8 +219,7 @@ setInterval(async () => {
             target: hitData.target, 
             reward: hitData.reward 
           });
-          updatedPosterData.netWorth = calculateNetWorth(updatedPosterData, properties);
-          posterSocket.emit('update-stats', updatedPosterData);  // Emit FRESH data
+          posterSocket.emit('update-stats', prepareForClient(updatedPosterData));  // Emit FRESH data via prepareForClient
         }
       }
     }
@@ -756,10 +754,10 @@ io.on('connection', (socket) => {
       playerForInit.currentPeriodPropertyIncome = initPeriodIncome;
     }
 
-    playerForInit.netWorth = calculateNetWorth(playerForInit, properties);
+    const preparedPlayerForInit = prepareForClient(playerForInit);
     
     socket.emit('init', {
-      player: playerForInit,
+      player: preparedPlayerForInit,
       locations: normalLocations,
       travelCosts: travelCosts,
       properties: properties,
@@ -892,8 +890,7 @@ io.on('connection', (socket) => {
 
     const updatedDoc = await docRef.get();
     const updatedData = updatedDoc.data();
-    updatedData.netWorth = calculateNetWorth(updatedData, properties);
-    socket.emit('update-stats', updatedData);
+    socket.emit('update-stats', prepareForClient(updatedData));
   });
 
   // ==================== PLACE HIT (BOUNTY) ====================
@@ -944,8 +941,7 @@ io.on('connection', (socket) => {
 
     const updatedPoster = await posterDoc.ref.get();
     const updatedPosterData = updatedPoster.data();
-    updatedPosterData.netWorth = calculateNetWorth(updatedPosterData, properties);
-    socket.emit('update-stats', updatedPosterData);
+    socket.emit('update-stats', prepareForClient(updatedPosterData));
 
     socket.emit('hit-result', { 
       success: true, 
@@ -1063,8 +1059,7 @@ io.on('connection', (socket) => {
         message: `You successfully rescued ${targetDisplayName}! +15 EXP`
       });
 
-      saver.netWorth = calculateNetWorth(saver, properties);
-      socket.emit('update-stats', saver);
+      socket.emit('update-stats', prepareForClient(saver));
 
       const rescuedSocket = onlineSockets.get(targetDisplayName);
       if (rescuedSocket) {
@@ -1095,8 +1090,7 @@ io.on('connection', (socket) => {
         serverTime: Date.now()
       });
 
-      saver.netWorth = calculateNetWorth(saver, properties);
-      socket.emit('update-stats', saver);
+      socket.emit('update-stats', prepareForClient(saver));
 
       socket.emit('rescue-result', {
         success: false,
@@ -1125,8 +1119,7 @@ io.on('connection', (socket) => {
     p.photoURL = data.photoURL;
 
     await docRef.set(p);
-    p.netWorth = calculateNetWorth(p, properties);
-    socket.emit('update-stats', p);
+    socket.emit('update-stats', prepareForClient(p));
   });
 
   socket.on('update-visibility', async (data) => {
@@ -1142,8 +1135,7 @@ io.on('connection', (socket) => {
     p.showWeapon = data.showWeapon;
 
     await docRef.set(p);
-    p.netWorth = calculateNetWorth(p, properties);
-    socket.emit('update-stats', p);
+    socket.emit('update-stats', prepareForClient(p));
   });
 
   socket.on('purchase-armor', async (data) => { // Purchase armor
@@ -1182,8 +1174,7 @@ io.on('connection', (socket) => {
     p.balance -= data.totalCost;
 
     await docRef.set(p);
-    p.netWorth = calculateNetWorth(p, properties);
-    socket.emit('update-stats', p);
+    socket.emit('update-stats', prepareForClient(p));
   });
 
   // ==================== VEHICLES ====================
@@ -1231,8 +1222,7 @@ io.on('connection', (socket) => {
     }
 
     await docRef.set(p);
-    p.netWorth = calculateNetWorth(p, properties);
-    socket.emit('update-stats', p);
+    socket.emit('update-stats', prepareForClient(p));
   });
 
   socket.on('unequip-armor', async (data) => {
@@ -1257,8 +1247,7 @@ io.on('connection', (socket) => {
     }
 
     await docRef.set(p);
-    p.netWorth = calculateNetWorth(p, properties);
-    socket.emit('update-stats', p);
+    socket.emit('update-stats', prepareForClient(p));
   });
 
   socket.on('buy-property', async (propertyName) => {await handleBuyProperty(db, socket, propertyName);});
@@ -1303,8 +1292,7 @@ io.on('connection', (socket) => {
     }
 
     await docRef.set(p);
-    p.netWorth = calculateNetWorth(p, properties);
-    socket.emit('update-stats', p);
+    socket.emit('update-stats', prepareForClient(p));
     console.log(`[SERVER] Allocated ${attribute} for ${email}`);
   });
 

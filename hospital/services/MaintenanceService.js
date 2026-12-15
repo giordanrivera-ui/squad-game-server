@@ -6,10 +6,9 @@
  */
 
 const admin = require('firebase-admin');
-const { getAvailableBalance } = require('../../utils');
+const { getAvailableBalance, prepareForClient } = require('../../utils');
 const { MAINTENANCE_CHECK_INTERVAL_MS } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
-const { calculateNetWorth } = require('../../netWorth');
 
 class MaintenanceService {
   constructor() {
@@ -150,8 +149,7 @@ class MaintenanceService {
             const freshDoc = await this.db.collection('players').doc(ownerEmail).get();
             if (freshDoc.exists) {
               const freshData = freshDoc.data();
-              freshData.netWorth = calculateNetWorth(freshData);
-              socket.emit('update-stats', freshData);
+              socket.emit('update-stats', prepareForClient(freshData));
             }
           }
         }

@@ -21,7 +21,8 @@ const {
   getAvailableBalance,
   cleanupExpiredCrimeFreeze,
   hasBookkeeping,
-  hasAdvancedBookkeeping
+  hasAdvancedBookkeeping,
+  prepareForClient
 } = require('../utils');
 const {
   PROPERTY_INCOME_BATCH_WINDOW_MS,
@@ -46,7 +47,6 @@ const {
   bornFrozenLastClaim
 } = require('./propertyTaxIntegration');
 const { getNextPropertyTaxBillAt, getCurrentPeriodPropertyIncome } = require('./PropertyTaxCalculator');
-const { calculateNetWorth } = require('../netWorth');
 
 
 function withEstateRates(player, now = Date.now()) {
@@ -345,7 +345,7 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
 
     const socket = getOnlineSocket(onlineSockets, result.displayName, email);
     if (socket) {
-      socket.emit('update-stats', { ...result.updatedPlayer, netWorth: calculateNetWorth(result.updatedPlayer) });
+      socket.emit('update-stats', prepareForClient(result.updatedPlayer));
       if (result.totalAward > 0) {
         socket.emit('income-claimed', { amount: result.totalAward });
       }
@@ -488,7 +488,7 @@ async function buyProperty(db, socket, propertyName) {
       description: `Property Purchased: ${propertyName}`,
       balanceAfter: result.newBalance
     });
-    socket.emit('update-stats', { ...result.updatedPlayer, netWorth: calculateNetWorth(result.updatedPlayer) });
+    socket.emit('update-stats', prepareForClient(result.updatedPlayer));
   } catch (err) {
     if (err.message && err.message.includes('Not enough money')) {
       socket.emit('error', {
@@ -673,7 +673,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
       description: `Upgrade Purchased: ${upgradeName} on ${propertyName}`,
       balanceAfter: result.newBalance
     });
-    socket.emit('update-stats', { ...result.updatedPlayer, netWorth: calculateNetWorth(result.updatedPlayer) });
+    socket.emit('update-stats', prepareForClient(result.updatedPlayer));
   } catch (err) {
     if (err.message && err.message.includes('Not enough money')) {
       socket.emit('error', {
@@ -822,7 +822,7 @@ async function payPropertyTax(db, socket) {
     return;
   }
 
-  socket.emit('update-stats', { ...result.updatedPlayer, netWorth: calculateNetWorth(result.updatedPlayer) });
+  socket.emit('update-stats', prepareForClient(result.updatedPlayer));
   socket.emit('new-transaction', {
     amount: -result.bill,
     description: 'Property Tax Paid',
@@ -943,7 +943,7 @@ async function restampPlayerEstateRates(db, email, onlineSockets) {
 
     const socket = getOnlineSocket(onlineSockets, result.displayName, email);
     if (socket) {
-      socket.emit('update-stats', { ...result.updatedPlayer, netWorth: calculateNetWorth(result.updatedPlayer) });
+      socket.emit('update-stats', prepareForClient(result.updatedPlayer));
       // Lightweight event for instant Properties screen update
       socket.emit('property-payouts-updated', {
         nextPropertyPayouts: result.updatedPlayer.nextPropertyPayouts

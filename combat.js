@@ -1,8 +1,7 @@
 const admin = require('firebase-admin');
-const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer } = require('./utils');
+const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer, prepareForClient } = require('./utils');
 const { getAllHospitalOwnership } = require('./hospital_research');
 const { unregisterPlayerBonds } = require('./bonds.js');
-const { calculateNetWorth } = require('./netWorth');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
 function getUpperBound(exp) {
@@ -299,8 +298,7 @@ async function handleKillAttempt(db, socket, data, deps) {
     const targetSocket = onlineSockets.get(data.target);
     if (targetSocket) {
       targetSocket.emit('player-died');
-      target.netWorth = calculateNetWorth(target);
-      targetSocket.emit('update-stats', target);
+      targetSocket.emit('update-stats', prepareForClient(target));
     }
 
     // === BOUNTY PAYOUT ===
@@ -339,8 +337,7 @@ async function handleKillAttempt(db, socket, data, deps) {
 
   // Send result
   socket.emit('kill-result', { success, message });
-  attacker.netWorth = calculateNetWorth(attacker);
-  socket.emit('update-stats', attacker);
+  socket.emit('update-stats', prepareForClient(attacker));
 }
 
 module.exports = { 

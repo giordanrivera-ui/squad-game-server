@@ -5,12 +5,12 @@ import 'package:google_fonts/google_fonts.dart';
 
 class DashboardBankCard extends StatelessWidget {
   final int balance;
-  final int netWorth;
+  final int? netWorth;
 
   const DashboardBankCard({
     super.key,
     required this.balance,
-    required this.netWorth,
+    this.netWorth,
   });
 
   @override
@@ -79,20 +79,21 @@ class DashboardBankCard extends StatelessWidget {
                 ],
               ),
 
-              // Net Worth (bottom-left)
-              Positioned(
-                bottom: 8,
-                left: 8,
-                child: Text(
-                  'Net Worth: \$${NumberFormat('#,###').format(netWorth)}',
-                  style: GoogleFonts.robotoMono(
-                    fontSize: 15,
-                    color: Colors.amberAccent,
-                    fontWeight: FontWeight.w400,
-                    letterSpacing: 0.1,
+              // Net Worth (bottom-left) — only when server provided it
+              if (netWorth != null)
+                Positioned(
+                  bottom: 8,
+                  left: 8,
+                  child: Text(
+                    'Net Worth: \$${NumberFormat('#,###').format(netWorth)}',
+                    style: GoogleFonts.robotoMono(
+                      fontSize: 15,
+                      color: Colors.amberAccent,
+                      fontWeight: FontWeight.w400,
+                      letterSpacing: 0.1,
+                    ),
                   ),
                 ),
-              ),
 
               // BONDS button (bottom-right)
               Positioned(

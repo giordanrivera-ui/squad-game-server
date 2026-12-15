@@ -1,6 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze } = require('./utils');
-const { calculateNetWorth } = require('./netWorth');
+const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient } = require('./utils');
 
 // ==================== VEHICLE MASTER LIST (SERVER-AUTHORITATIVE) ====================
 const vehicleTemplates = [
@@ -71,8 +70,7 @@ async function handlePurchaseVehicles(db, socket, data) {
   p.inventory = p.inventory.concat(vehiclesWithHealth);
 
   await docRef.set(p);
-  p.netWorth = calculateNetWorth(p);
-  socket.emit('update-stats', p);
+  socket.emit('update-stats', prepareForClient(p));
 
   socket.emit('purchase-result', { success: true, message: 'Vehicles purchased!' });
 }

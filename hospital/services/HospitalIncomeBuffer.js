@@ -1,9 +1,8 @@
 'use strict';
 
 const admin = require('firebase-admin');
-const { hasAdvancedBookkeeping } = require('../../utils');
+const { hasAdvancedBookkeeping, prepareForClient } = require('../../utils');
 const { redisClient } = require('../../redis'); // adjust path if needed
-const { calculateNetWorth } = require('../../netWorth');
 
 const BUFFER_FLUSH_MS = 20_000;
 const BUFFER_MAX_SIZE = 8;
@@ -70,8 +69,7 @@ async function writeSingleIncomeEntry(db, ownerEmail, entry, onlineSockets = nul
         if (socket) {
           for (const ev of eventsToEmit) socket.emit('new-transaction', ev);
           const ownerData = ownerSnap.data();
-          ownerData.netWorth = calculateNetWorth(ownerData);
-          socket.emit('update-stats', ownerData);
+          socket.emit('update-stats', prepareForClient(ownerData));
         }
       }
     }
@@ -204,8 +202,7 @@ async function flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets = null) {
         if (socket) {
           for (const ev of eventsToEmit) socket.emit('new-transaction', ev);
           const ownerData = ownerSnap.data();
-          ownerData.netWorth = calculateNetWorth(ownerData);
-          socket.emit('update-stats', ownerData);
+          socket.emit('update-stats', prepareForClient(ownerData));
         }
       }
     }
@@ -348,8 +345,7 @@ async function flushHospitalIncomeBufferForHospital(
         if (socket) {
           for (const ev of eventsToEmit) socket.emit('new-transaction', ev);
           const ownerData = ownerSnap.data();
-          ownerData.netWorth = calculateNetWorth(ownerData);
-          socket.emit('update-stats', ownerData);
+          socket.emit('update-stats', prepareForClient(ownerData));
         }
       }
     }

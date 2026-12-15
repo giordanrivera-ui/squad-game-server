@@ -1,4 +1,6 @@
 const admin = require('firebase-admin');
+const { calculateNetWorth } = require('./netWorth');
+const { getCurrentPeriodPropertyIncome, billFromIncome } = require('./properties/PropertyTaxCalculator');
 
 function getAvailableBalance(player) {
   if (!player) return 0;
@@ -224,6 +226,23 @@ function getMaxFleetSize(player) {
   return 6;
 }
 
+
+function prepareForClient(player) {
+  if (!player || typeof player !== 'object') return player;
+  const prepared = { ...player }; // temporary shallow copy, discarded after emit
+
+  if (hasAdvancedBookkeeping(player)) {
+    prepared.netWorth = calculateNetWorth(player);
+    const income = getCurrentPeriodPropertyIncome(player);
+    prepared.expectedCurrentPeriodTax = billFromIncome(income);
+  } else {
+    delete prepared.netWorth;
+    delete prepared.expectedCurrentPeriodTax;
+  }
+
+  return prepared;
+}
+
 module.exports = { 
   logTransaction, 
   getRankTitle, 
@@ -235,4 +254,5 @@ module.exports = {
   hasBookkeeping,
   hasAdvancedBookkeeping,
   getMaxFleetSize,
+  prepareForClient,
 };

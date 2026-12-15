@@ -15,7 +15,7 @@ const {
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
 const { timerService } = require('./TimerService');
-const { calculateNetWorth } = require('../../netWorth');
+const { prepareForClient } = require('../../utils');
 
 const RESEARCH_TYPES = {
   EFFICIENT_DOCTORS: 'efficient-doctors',
@@ -162,8 +162,7 @@ class ResearchService {
       // Notify client
       const freshPlayer = await playerRef.get();
       const freshData = freshPlayer.data();
-      freshData.netWorth = calculateNetWorth(freshData);
-      socket.emit('update-stats', freshData);
+      socket.emit('update-stats', prepareForClient(freshData));
       socket.emit('new-transaction', {
         amount: -meta.config.cost,
         description: `Researched: ${meta.name}`,

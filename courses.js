@@ -1,8 +1,7 @@
 const admin = require('firebase-admin');
-const { logTransaction } = require('./utils');
+const { logTransaction, prepareForClient } = require('./utils');
 const { syncPartyTeamSynergy } = require('./specialOperations.js');
 const { restampPlayerEstateRates } = require('./properties');
-const { calculateNetWorth } = require('./netWorth');
 
 
 const ESTATE_COURSE_IDS = new Set([
@@ -182,7 +181,7 @@ const courseTemplates = [
     name: "Advanced Bookkeeping",
     cost: 6000,
     durationMinutes: 2, // 2 minutes for testing 70 minutes for release (20 minutes with ads)
-    effect: "Unlocks fully detailed Transaction History",
+    effect: "Unlocks more financial data",
     requirements: "Bookkeeping completed"
   }
 ];
@@ -702,18 +701,16 @@ async function handlePurchaseCourse(db, socket, courseId, deps = {}) {
 
   const freshSnap = await docRef.get();
   const updatedPlayer = freshSnap.exists ? freshSnap.data() : {};
-  updatedPlayer.netWorth = calculateNetWorth(updatedPlayer);
 
   socket.emit('new-transaction', {
     amount: -course.cost,
     description: `Course Purchased: ${course.name}`,
     balanceAfter: result.newBalance
   });
-  socket.emit('update-stats', {
+  socket.emit('update-stats', prepareForClient({
     balance: updatedPlayer.balance,
-    completedCourses: updatedPlayer.completedCourses || [],
-    netWorth: updatedPlayer.netWorth
-  });
+    completedCourses: updatedPlayer.completedCourses || []
+  }));
   socket.emit('courses-list', getUnifiedCourses(updatedPlayer));
   socket.emit('course-result', {
     success: true,
