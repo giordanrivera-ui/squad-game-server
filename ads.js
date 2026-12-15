@@ -1,4 +1,6 @@
 // ==================== WATCH AD TO REDUCE HEALING TIME ====================
+const { calculateNetWorth } = require('./netWorth');
+
 async function handleWatchAdForFasterHealing(db, socket) {
   const email = socket.data.email;
   if (!email) return;
@@ -36,6 +38,7 @@ async function handleWatchAdForFasterHealing(db, socket) {
 
   await docRef.set(p);
 
+  p.netWorth = calculateNetWorth(p);
   socket.emit('update-stats', p);
   socket.emit('heal-result', { 
     success: true, 

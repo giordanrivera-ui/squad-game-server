@@ -1,4 +1,5 @@
 const { logTransaction } = require('./utils');
+const { calculateNetWorth } = require('./netWorth');
 
 // ==================== LOCATIONS ====================
 const normalLocations = [
@@ -41,6 +42,7 @@ async function handleTravel(db, socket, destination) {
   p.location = destination;
 
   await docRef.set(p);
+  p.netWorth = calculateNetWorth(p);
   socket.emit('update-stats', p);
 }
 

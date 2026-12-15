@@ -1,6 +1,8 @@
 const admin = require('firebase-admin');
 
 function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cleanupJusticeDecisionsForDeadCriminal }) {
+  const { calculateNetWorth } = require('./netWorth');
+
   socket.on('respawn', async () => {
     const email = socket.data.email;
     if (!email) return;
@@ -121,6 +123,7 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
       }
 
       await docRef.set(p);
+      p.netWorth = calculateNetWorth(p);
       socket.emit('update-stats', p);
     }
   });
