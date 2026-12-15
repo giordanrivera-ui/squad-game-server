@@ -97,6 +97,7 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
       propertyTaxLastProcessedWeek: admin.firestore.FieldValue.delete(),
       propertyTaxTrailingAlreadyAdded: admin.firestore.FieldValue.delete(),
       propertyTaxGraceIncomeSnapshot: admin.firestore.FieldValue.delete(),
+      currentPeriodPropertyIncome: null,
     });
     console.log(`[DEATH] Cleared property tax state for ${targetDisplayName}`);
   } catch (err) {
