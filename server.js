@@ -31,7 +31,7 @@ const { startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CON
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership} = require('./hospital.js');
 const { hospitalCounts } = require('./hospital_constants.js');
 const { handleInitiateSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
-const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect } = require('./courses.js');
+const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect, registerCourseHandlers } = require('./courses.js');
 const { normalLocations, travelCosts, handleTravel, handleInitiateTravel, handleConfirmTravel } = require('./travel.js');
 const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
 const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt } = require('./test_handlers');
@@ -857,22 +857,15 @@ io.on('connection', (socket) => {
 
     console.log('[PETER] Hunger manually reset to 100 by admin');
   });
-  // ==================== COURSES ====================
-  socket.on('request-courses', () => {handleRequestCourses(db, socket);});
-  socket.on('purchase-course', async (courseId) => {await handlePurchaseCourse(db, socket, courseId, { onlineSockets, syncPartyTeamSynergy });});
-  socket.on('course-completed', async (courseId) => {
-    const email = socket.data.email;
-    if (!email || typeof courseId !== 'string') return;
-    await handleCourseCompleted(db, email, onlineSockets, courseId);
-  });
 
-  // ==================== PRIVATE MESSAGES, TAXI TYCOON, HOSPITAL & FITNESS ====================
+  // ==================== PRIVATE MESSAGES, TAXI TYCOON, HOSPITAL, FITNESS, COURSES ====================
   registerTaxiHandlers(socket, { db });
   registerHospitalHandlers(socket, { db, hospitalOwnershipRef, onlineSockets, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH });
   registerFitnessHandlers(socket, { db, logTransaction });
   registerSellHandlers(socket, { db, logTransaction });
   registerDeliverJusticeHandlers(socket, { db, onlineSockets, crimeWitnessOpportunities, lootDecisionWindows, clearCrimeFreezeForPlayer, logTransaction });
   registerPrivateMessaging(io, socket, { db, admin, onlineSockets});
+  registerCourseHandlers(socket, { db, onlineSockets, syncPartyTeamSynergy });
 
   // ====================== KILL ATTEMPT ======================
   socket.on('attempt-kill', async (data) => {
@@ -882,19 +875,6 @@ io.on('connection', (socket) => {
       io,
       removeFromOnlineList
     });
-  });
-
-  // ==================== MARTIAL ARTS SELECTION ====================
-  socket.on('select-martial-art', async (data) => {
-    const email = socket.data.email;
-    if (!email || !data.martialArt) return;
-
-    const docRef = db.collection('players').doc(email);
-    await docRef.update({ martialArt: data.martialArt });
-
-    const updatedDoc = await docRef.get();
-    const updatedData = updatedDoc.data();
-    socket.emit('update-stats', prepareForClient(updatedData));
   });
 
   // ==================== PLACE HIT (BOUNTY) ====================
@@ -994,8 +974,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('request-prison-list', () => {
-  handleRequestPrisonList(io, imprisonedPlayers);
-});
+    handleRequestPrisonList(io, imprisonedPlayers);
+  });
 
 socket.on('attempt-rescue', async (targetDisplayName) => {
   await handleAttemptRescue(db, socket, targetDisplayName, {

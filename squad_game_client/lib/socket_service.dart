@@ -243,7 +243,6 @@ socket?.on(SocketEvents.updateStats, (data) {
       }
     }
 
-    final oldRank = statsNotifier.value['rank'] ?? 'Beggar';
     final previous = statsNotifier.value;
     final currentStats = {...previous, ...cleaned};
 
@@ -275,11 +274,13 @@ socket?.on(SocketEvents.updateStats, (data) {
       currentStats['nextPropertyPayouts'] = previous['nextPropertyPayouts'];
     }
 
-    final newRank = currentStats['rank'] ?? oldRank;
+    final previousRank = previous['rank'] as String?;
+    final newRank = currentStats['rank'] as String? ?? previousRank;
 
-    if (newRank != oldRank) {
+    // Only fire on a genuine change after we already had a rank
+    if (previousRank != null && newRank != null && previousRank != newRank) {
       rankUpNotifier.value = {
-        'oldRank': oldRank,
+        'oldRank': previousRank,
         'newRank': newRank,
       };
     }

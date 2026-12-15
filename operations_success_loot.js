@@ -74,7 +74,6 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
             else stolenWeapon = weaponTemplates.find(w => w.name === 'Ruger Mark IV');
 
             if (stolenWeapon) {
-                // ==================== Add value for Net Worth calculation ====================
                 stolenWeapon = {
                     ...stolenWeapon,
                     value: stolenWeapon.cost || 0
@@ -126,7 +125,6 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
             else stolenWeapon = weaponTemplates.find(w => w.name === 'H&K UMP5');
 
             if (stolenWeapon) {
-                // ==================== Add value for Net Worth calculation ====================
                 stolenWeapon = {
                     ...stolenWeapon,
                     value: stolenWeapon.cost || 0
@@ -136,18 +134,30 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         }
     }
 
+  // ==================== EPINEPHRINE (location-restricted + overallPower bonus) ====================
   if (operation === "Storm a laboratory") {
-    if (Math.random() * 100 < 60) {
-        const quality = getEpinephrineQuality(p.skill, p.intelligence || 0);
-        const value = (quality >= 4) ? 30 : 20;
+    const location = p.location;
+    const highPower = (p.overallPower || 0) >= 335;
+    let epinephrineChance = 0;
 
-        epinephrine = {
-          name: "Epinephrine solution",
-          type: "consumable",
-          quality,
-          value
-        };
-      }
+    if (location === "Lónghǎi") {
+      epinephrineChance = highPower ? 60 : 50;
+    } else if (location === "Thornbury" || location === "Valleora" || location === "Sakuragawa") {
+      epinephrineChance = highPower ? 48 : 35;
+    }
+    // All other locations: chance stays 0 → no epinephrine
+
+    if (epinephrineChance > 0 && Math.random() * 100 < epinephrineChance) {
+      const quality = getEpinephrineQuality(p.skill, p.intelligence || 0);
+      const value = (quality >= 4) ? 30 : 20;
+
+      epinephrine = {
+        name: "Epinephrine solution",
+        type: "consumable",
+        quality,
+        value
+      };
+    }
   }
 
   if (operation === "Attack central issue facility") {
@@ -192,7 +202,6 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         else stolenWeapon = weaponTemplates.find(w => w.name === 'M16A4');
 
         if (stolenWeapon) {
-          // ==================== FIX: Add value for Net Worth calculation ====================
           stolenWeapon = {
               ...stolenWeapon,
               value: stolenWeapon.cost || 0
@@ -234,7 +243,6 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         else stolenWeapon = weaponTemplates.find(w => w.name === 'M24 Sniper');
 
         if (stolenWeapon) {
-          // ==================== Add value for Net Worth calculation ====================
           stolenWeapon = {
               ...stolenWeapon,
               value: stolenWeapon.cost || 0

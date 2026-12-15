@@ -131,6 +131,18 @@ function registerFitnessHandlers(socket, { db, logTransaction }) {
       cost: totalCost
     });
   });
+
+  socket.on('select-martial-art', async (data) => {
+    const email = socket.data.email;
+    if (!email || !data.martialArt) return;
+
+    const docRef = db.collection('players').doc(email);
+    await docRef.update({ martialArt: data.martialArt });
+
+    const updatedDoc = await docRef.get();
+    const updatedData = updatedDoc.data();
+    socket.emit('update-stats', prepareForClient(updatedData));
+  });
 }
 
 module.exports = {

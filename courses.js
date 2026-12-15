@@ -723,11 +723,28 @@ async function handlePurchaseCourse(db, socket, courseId, deps = {}) {
   });
 }
 
+function registerCourseHandlers(socket, { db, onlineSockets, syncPartyTeamSynergy }) {
+  socket.on('request-courses', () => {
+    handleRequestCourses(db, socket);
+  });
+
+  socket.on('purchase-course', async (courseId) => {
+    await handlePurchaseCourse(db, socket, courseId, { onlineSockets, syncPartyTeamSynergy });
+  });
+
+  socket.on('course-completed', async (courseId) => {
+    const email = socket.data.email;
+    if (!email || typeof courseId !== 'string') return;
+    await handleCourseCompleted(db, email, onlineSockets, courseId);
+  });
+}
+
 module.exports = {
   courseTemplates,
   handleRequestCourses,
   handlePurchaseCourse,
   startCourseEffectScheduler,
   handleCourseCompleted,
-  catchUpCourseEffectsOnConnect
+  catchUpCourseEffectsOnConnect,
+  registerCourseHandlers
 };
