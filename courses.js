@@ -171,7 +171,7 @@ const courseTemplates = [
     id: "bookkeeping",
     name: "Bookkeeping",
     cost: 4500,
-    durationMinutes: 15,
+    durationMinutes: 2, // 2 minutes for testing 45 minutes for release (15 minutes with ads)
     effect: "Unlocks the Transaction History widget on your dashboard (summarised view)",
     requirements: "None"
   },
@@ -179,7 +179,7 @@ const courseTemplates = [
     id: "advanced-bookkeeping",
     name: "Advanced Bookkeeping",
     cost: 6000,
-    durationMinutes: 15,
+    durationMinutes: 2, // 2 minutes for testing 70 minutes for release (20 minutes with ads)
     effect: "Unlocks fully detailed Transaction History",
     requirements: "Bookkeeping completed"
   }
