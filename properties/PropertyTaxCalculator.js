@@ -326,6 +326,14 @@ if (storedTicks.length > 0) {
   };
 }
 
+
+function getNextPropertyTaxBillAt(now = Date.now()) {
+  // Billing occurs when a tax week closes: the next Sunday 07:00 Europe/London.
+  // The client must display this exact timestamp and must not calculate it.
+  const currentWeekStart = weekStartContaining(now);
+  return nextWeekStart(currentWeekStart);
+}
+
 module.exports = {
   TAX_RATE,
   FEATURE_LAUNCH_TS,
@@ -337,6 +345,7 @@ module.exports = {
   reconstructTicks,
   frozenLastClaim,
   rebuildTax,
+  getNextPropertyTaxBillAt,
   // Exported for unit testing the individual rules
   weeksToProcess,
   incomeForWeek,
