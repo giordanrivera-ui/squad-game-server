@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'socket_service.dart';
+import 'ad_service.dart';
 import 'dart:async';
 import 'game_header.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -32,6 +33,7 @@ class _AirportScreenState extends State<AirportScreen> {
   int _prisonEndTime = 0;
   Timer? _countdownTimer;
   String? _selectedDestination;
+  bool _waitingForAd = false;
 
   bool get _isInPrison => _prisonEndTime > SocketService().currentServerTime;
 
@@ -52,12 +54,54 @@ class _AirportScreenState extends State<AirportScreen> {
     });
 
     SocketService().socket?.on('update-stats', _handleStatsUpdate);
+    SocketService().socket?.on('travel-ad-required', _onTravelAdRequired);
+    SocketService().socket?.on('travel-result', _onTravelResult);
   }
 
   void _handleStatsUpdate(dynamic data) {
     if (data is Map && data.containsKey('prisonEndTime')) {
       setState(() => _prisonEndTime = data['prisonEndTime'] ?? 0);
     }
+  }
+
+  void _onTravelAdRequired(dynamic data) {
+    if (!mounted) return;
+    setState(() => _waitingForAd = true);
+
+    AdService.showRewardedAd(
+      context: context,
+      onAdWatched: () {
+        // Ad fully completed — server is now authorized to charge and move the player
+        SocketService().confirmTravel();
+      },
+      onAdFailed: () {
+        if (!mounted) return;
+        setState(() => _waitingForAd = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Ad required to travel. Please try again.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      },
+    );
+  }
+
+  void _onTravelResult(dynamic data) {
+    if (!mounted) return;
+    setState(() => _waitingForAd = false);
+
+    if (data is! Map) return;
+    final bool success = data['success'] == true;
+    final String message = data['message']?.toString() ??
+        (success ? 'Travel successful.' : 'Travel failed.');
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: success ? Colors.green : Colors.red,
+      ),
+    );
   }
 
   @override
@@ -72,6 +116,8 @@ class _AirportScreenState extends State<AirportScreen> {
   void dispose() {
     _countdownTimer?.cancel();
     SocketService().socket?.off('update-stats', _handleStatsUpdate);
+    SocketService().socket?.off('travel-ad-required', _onTravelAdRequired);
+    SocketService().socket?.off('travel-result', _onTravelResult);
     super.dispose();
   }
 
@@ -168,7 +214,8 @@ class _AirportScreenState extends State<AirportScreen> {
 
         final bool canTravel = _selectedDestination != null &&
             cost != null &&
-            (currentStats['balance'] ?? 0) >= cost;
+            (currentStats['balance'] ?? 0) >= cost &&
+            !_waitingForAd;
 
         return Column(
           children: [
@@ -327,7 +374,9 @@ class _AirportScreenState extends State<AirportScreen> {
 
                   const SizedBox(height: 12),
 
-                  if (_selectedDestination == null)
+                  if (_waitingForAd)
+                    const Text('Complete the ad to travel...', style: TextStyle(color: Colors.amber, fontSize: 16))
+                  else if (_selectedDestination == null)
                     const Text('Please select a destination', style: TextStyle(color: Colors.red, fontSize: 16))
                   else if (cost! > (currentStats['balance'] ?? widget.currentBalance))
                     const Text('Not enough money!', style: TextStyle(color: Colors.red, fontSize: 16))
@@ -344,9 +393,9 @@ class _AirportScreenState extends State<AirportScreen> {
                         backgroundColor: canTravel ? Colors.green : Colors.grey,
                         padding: const EdgeInsets.symmetric(vertical: 18),
                       ),
-                      child: const Text(
-                        '✈️ TRAVEL NOW ✈️',
-                        style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                      child: Text(
+                        _waitingForAd ? 'Waiting for ad...' : '✈️ TRAVEL NOW ✈️',
+                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                       ),
                     ),
                   ),
@@ -365,12 +414,10 @@ class _AirportScreenState extends State<AirportScreen> {
         ? SocketService().travelCosts[_selectedDestination!]
         : null;
 
-    if (_selectedDestination == null || cost == null || (currentStats['balance'] ?? 0) < cost) return;
+    if (_selectedDestination == null || cost == null || (currentStats['balance'] ?? 0) < cost || _waitingForAd) return;
 
-    SocketService().travel(_selectedDestination!);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('✈️ Flying to new city... Enjoy the flight!')),
-    );
+    // Start the ad-gated flow. Money is only deducted after the ad is completed
+    // and the server confirms the authorization.
+    SocketService().initiateTravel(_selectedDestination!);
   }
 }

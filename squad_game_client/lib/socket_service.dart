@@ -146,6 +146,16 @@ class SocketService {
         }
       }
     });
+    // ==================== TRAVEL AD GATE ====================
+    socket?.on('travel-ad-required', (data) {
+      // AirportScreen listens for this to show the ad
+      // (or you can expose a ValueNotifier if preferred)
+    });
+
+    socket?.on('travel-result', (data) {
+      // AirportScreen or a global handler can show the result
+    });
+
 
 socket?.on(SocketEvents.init, (data) {
   if (data is Map) {
@@ -693,6 +703,8 @@ socket?.on(SocketEvents.updateStats, (data) {
     if (msg.isNotEmpty) socket?.emit(SocketEvents.message, msg);
   }
   void travel(String destination) => socket?.emit(SocketEvents.travel, destination);
+  void initiateTravel(String destination) => socket?.emit('initiate-travel', destination);
+  void confirmTravel() => socket?.emit('confirm-travel');
 
   void sendPrivateMessage(String to, dynamic content) {  // content can be String or Map
     final id = DateTime.now().millisecondsSinceEpoch.toString();

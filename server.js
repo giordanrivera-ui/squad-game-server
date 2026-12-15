@@ -31,7 +31,7 @@ const { startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CON
 const { hospitalCounts } = require('./hospital_constants.js');
 const { handleInitiateSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
 const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect } = require('./courses.js');
-const { normalLocations, travelCosts, handleTravel } = require('./travel.js');
+const { normalLocations, travelCosts, handleTravel, handleInitiateTravel, handleConfirmTravel } = require('./travel.js');
 const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
 const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt } = require('./test_handlers');
 const { registerRespawnHandler } = require('./respawn.js');
@@ -1105,7 +1105,13 @@ io.on('connection', (socket) => {
     io.emit('message', `${name}: ${msg}`);
   });
 
-  socket.on('travel', async (destination) => { await handleTravel(db, socket, destination); });
+  socket.on('initiate-travel', (destination) => handleInitiateTravel(db, socket, destination));
+  socket.on('confirm-travel', () => handleConfirmTravel(db, socket));
+
+  // Optional: disable the old direct travel path so it cannot be used to skip the ad
+  socket.on('travel', () => {
+    socket.emit('travel-result', { success: false, message: 'Travel now requires an ad.' });
+  });
 
   socket.on('update-profile', async (data) => {
     const email = socket.data.email;

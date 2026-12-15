@@ -1,4 +1,4 @@
-const { logTransaction, prepareForClient } = require('./utils');
+const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient } = require('./utils');
 
 // ==================== LOCATIONS ====================
 const normalLocations = [
@@ -19,8 +19,23 @@ const travelCosts = {
   "Cawayan Heights": 55
 };
 
-// ==================== TRAVEL HANDLER ====================
-async function handleTravel(db, socket, destination) {
+// ==================== PENDING TRAVEL AUTHORIZATIONS ====================
+// Short-lived in-memory authorizations. No Firestore writes.
+// A hacked client cannot complete travel without a valid pending entry
+// that the server itself created.
+const pendingTravel = new Map(); // email -> { destination, cost, expiresAt }
+const TRAVEL_AD_WINDOW_MS = 3 * 60 * 1000; // 3 minutes to finish the ad
+
+// Periodic cleanup of expired authorizations
+setInterval(() => {
+  const now = Date.now();
+  for (const [email, pending] of pendingTravel) {
+    if (pending.expiresAt < now) pendingTravel.delete(email);
+  }
+}, 60 * 1000);
+
+// ==================== INITIATE TRAVEL (creates ad authorization) ====================
+async function handleInitiateTravel(db, socket, destination) {
   const email = socket.data.email;
   if (!email || typeof destination !== 'string') return;
 
@@ -28,24 +43,149 @@ async function handleTravel(db, socket, destination) {
   const doc = await docRef.get();
   if (!doc.exists) return;
 
-  let p = doc.data();
+  const player = doc.data();
+  cleanupExpiredCrimeFreeze(player);
 
-  if (p.location === destination || travelCosts[destination] === undefined) return;
+  if (player.location === destination || travelCosts[destination] === undefined) {
+    socket.emit('travel-result', { success: false, message: 'Invalid destination.' });
+    return;
+  }
+
+  // Prison check (if you store prisonEndTime on the player)
+  if (player.prisonEndTime && player.prisonEndTime > Date.now()) {
+    socket.emit('travel-result', { success: false, message: 'You cannot travel while in prison.' });
+    return;
+  }
 
   const cost = travelCosts[destination];
-  if (p.balance < cost) return;
+  const available = getAvailableBalance(player);
+  if (available < cost) {
+    socket.emit('travel-result', { success: false, message: 'Not enough money.' });
+    return;
+  }
 
-  await logTransaction(socket, -cost, `Travel to ${destination}`, p, docRef);
-  p.balance -= cost;
+  // Create one-time authorization
+  pendingTravel.set(email, {
+    destination,
+    cost,
+    expiresAt: Date.now() + TRAVEL_AD_WINDOW_MS
+  });
 
-  p.location = destination;
+  socket.emit('travel-ad-required', { destination, cost });
+}
 
-  await docRef.set(p);
-  socket.emit('update-stats', prepareForClient(p));
+// ==================== CONFIRM TRAVEL (only after ad completed) ====================
+async function handleConfirmTravel(db, socket) {
+  const email = socket.data.email;
+  if (!email) return;
+
+  const pending = pendingTravel.get(email);
+  if (!pending || pending.expiresAt < Date.now()) {
+    pendingTravel.delete(email);
+    socket.emit('travel-result', {
+      success: false,
+      message: 'Travel authorization expired or missing. Please try again.'
+    });
+    return;
+  }
+
+  // One-time use
+  pendingTravel.delete(email);
+
+  // Perform the actual transactional travel
+  await handleTravel(db, socket, pending.destination);
+}
+
+// ==================== ACTUAL TRAVEL (transactional, only called after ad) ====================
+async function handleTravel(db, socket, destination) {
+  const email = socket.data.email;
+  if (!email || typeof destination !== 'string') return;
+
+  const docRef = db.collection('players').doc(email);
+
+  let result;
+  try {
+    result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists) return null;
+
+      const player = snap.data();
+
+      // Clean expired freeze on the in-memory object
+      cleanupExpiredCrimeFreeze(player);
+
+      if (player.location === destination || travelCosts[destination] === undefined) {
+        return { skip: true };
+      }
+
+      const cost = travelCosts[destination];
+      const available = getAvailableBalance(player);
+      if (available < cost) {
+        return { skip: true, reason: 'insufficient' };
+      }
+
+      const newBalance = (player.balance || 0) - cost;
+
+      // Only update the two fields that must change
+      tx.update(docRef, {
+        balance: newBalance,
+        location: destination
+      });
+
+      // Write the transaction record atomically with the balance change
+      await logTransaction(
+        socket,
+        -cost,
+        `Travel to ${destination}`,
+        { ...player, balance: newBalance },
+        docRef,
+        tx
+      );
+
+      return {
+        newBalance,
+        destination,
+        cost,
+        displayName: player.displayName
+      };
+    });
+  } catch (err) {
+    console.error('[TRAVEL] transaction failed:', err.message || err);
+    socket.emit('travel-result', { success: false, message: 'Travel failed. Please try again.' });
+    return;
+  }
+
+  if (!result || result.skip) {
+    socket.emit('travel-result', { success: false, message: 'Travel could not be completed.' });
+    return;
+  }
+
+  // Transaction committed — now safe to emit
+  const freshSnap = await docRef.get();
+  const updatedPlayer = freshSnap.exists ? freshSnap.data() : {};
+
+  socket.emit('new-transaction', {
+    amount: -result.cost,
+    description: `Travel to ${result.destination}`,
+    balanceAfter: result.newBalance
+  });
+
+  socket.emit('update-stats', prepareForClient({
+    ...updatedPlayer,
+    balance: result.newBalance,
+    location: result.destination
+  }));
+
+  socket.emit('travel-result', {
+    success: true,
+    message: `Traveled to ${result.destination}.`
+  });
 }
 
 module.exports = {
   normalLocations,
   travelCosts,
-  handleTravel
+  handleTravel,          // kept for any internal callers
+  handleInitiateTravel,
+  handleConfirmTravel
 };
