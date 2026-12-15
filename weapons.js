@@ -25,67 +25,96 @@ const weaponTemplates = [
 ];
 
 // ==================== REQUEST WEAPONS LIST ====================
-function handleRequestWeapons(socket) { socket.emit('weapons-list', weaponTemplates);}
+function handleRequestWeapons(socket) {
+  socket.emit('weapons-list', weaponTemplates);
+}
 
-// ==================== PURCHASE WEAPONS (SECURE SERVER VALIDATION) ====================
+// ==================== PURCHASE WEAPONS (TRANSACTIONAL + SERVER VALIDATION) ====================
 async function handlePurchaseWeapons(db, socket, data) {
   const email = socket.data.email;
-  if (!email || !Array.isArray(data.items) || typeof data.totalCost !== 'number') {
+  if (!email || !Array.isArray(data.items) || typeof data.totalCost !== 'number' || data.totalCost < 0) {
     socket.emit('purchase-result', { success: false, message: 'Invalid request' });
     return;
   }
 
   const docRef = db.collection('players').doc(email);
-  const doc = await docRef.get();
-  if (!doc.exists) return;
 
-  let p = doc.data();
+  try {
+    const updatedPlayer = await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(docRef);
+      if (!doc.exists) throw new Error('PLAYER_NOT_FOUND');
 
-  // Clean up expired crime freeze data if needed
-  const wasCleaned = cleanupExpiredCrimeFreeze(p);
-  if (wasCleaned) {
-    await docRef.set(p);
-  }
+      const p = doc.data();
+      cleanupExpiredCrimeFreeze(p);
 
-  // ==================== Respect crime freeze ====================
-  const availableBalance = getAvailableBalance(p);
-  if (availableBalance < data.totalCost) {
-    socket.emit('purchase-result', { 
-      success: false, 
-      message: 'Not enough money (some funds may be temporarily frozen)' 
+      const availableBalance = getAvailableBalance(p);
+      if (availableBalance < data.totalCost) throw new Error('INSUFFICIENT_FUNDS');
+
+      // Validate every weapon against server master list
+      let calculatedCost = 0;
+      const validatedItems = [];
+
+      for (const item of data.items) {
+        const template = weaponTemplates.find(w => w.name === item.name);
+        if (!template ||
+            template.cost !== item.cost ||
+            template.power !== item.power ||
+            template.type !== item.type) {
+          throw new Error('INVALID_WEAPON_DATA');
+        }
+        calculatedCost += template.cost;
+        validatedItems.push({
+          ...template,
+          value: template.cost || 0,
+        });
+      }
+
+      if (calculatedCost !== data.totalCost) throw new Error('COST_MISMATCH');
+
+      // Apply changes
+      p.inventory = Array.isArray(p.inventory)
+        ? p.inventory.concat(validatedItems)
+        : validatedItems;
+      p.balance -= data.totalCost;
+
+      transaction.set(docRef, p);
+
+      // Write transaction history inside the same transaction
+      const historyRef = docRef.collection('transactions').doc();
+      transaction.set(historyRef, {
+        amount: -data.totalCost,
+        description: 'Weapons Purchased',
+        timestamp: admin.firestore.FieldValue.serverTimestamp(),
+        balanceAfter: p.balance,
+      });
+
+      return p;
     });
-    return;
-  }
 
-  // 2. Validate every weapon against server master list
-  for (const item of data.items) {
-    const template = weaponTemplates.find(w => w.name === item.name);
-    if (!template || template.cost !== item.cost || template.power !== item.power) {
+    // Only emit after the transaction succeeds
+    socket.emit('update-stats', prepareForClient(updatedPlayer));
+    socket.emit('purchase-result', { success: true, message: 'Weapons purchased!' });
+
+  } catch (err) {
+    if (err.message === 'INSUFFICIENT_FUNDS') {
+      socket.emit('purchase-result', {
+        success: false,
+        message: 'Not enough money (some funds may be temporarily frozen)',
+      });
+    } else if (err.message === 'COST_MISMATCH' || err.message === 'INVALID_WEAPON_DATA') {
+      console.warn(`[WEAPONS] Invalid purchase attempt by ${email}`);
       socket.emit('purchase-result', { success: false, message: 'Invalid weapon data' });
-      return;
+    } else if (err.message === 'PLAYER_NOT_FOUND') {
+      // silent
+    } else {
+      console.error('[WEAPONS] Transaction failed:', err);
+      socket.emit('purchase-result', { success: false, message: 'Purchase failed. Please try again.' });
     }
   }
-
-  await logTransaction(socket, -data.totalCost, 'Weapons Purchased', p, docRef);
-
-  p.balance -= data.totalCost;
-
-  // ==================== Add value field for Net Worth calculation ====================
-  const weaponsWithValue = data.items.map(item => ({
-    ...item,
-    value: item.cost || 0,
-    type: 'weapon'
-  }));
-
-  p.inventory = p.inventory.concat(weaponsWithValue);
-
-  await docRef.set(p);
-  socket.emit('update-stats', prepareForClient(p));
-  socket.emit('purchase-result', { success: true, message: 'Weapons purchased!' });
 }
 
 module.exports = {
   weaponTemplates,
   handleRequestWeapons,
-  handlePurchaseWeapons
+  handlePurchaseWeapons,
 };
