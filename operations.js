@@ -589,8 +589,9 @@ opportunities.set(p.displayName, opportunityObj);
     io.emit('prison-list-update', { list: prisonList, serverTime: Date.now() });
 
     if (!outcome.isCaught && outcome.money > 0) {
-      const playerForLog = { balance: oldBalance };
-      await logTransaction(socket, outcome.money, operation, playerForLog, docRef);
+      // Pass the full player so hasAdvancedBookkeeping can see completedCourses
+      // and include a timestamp for Advanced Bookkeeping players.
+      await logTransaction(socket, outcome.money, operation, p, docRef);
     }
 
     socket.emit('operation-result', {
