@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient } = require('./utils');
+const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient, hasAdvancedBookkeeping } = require('./utils');
 
 // ==================== WEAPON MASTER LIST (SERVER-AUTHORITATIVE) ====================
 const weaponTemplates = [
@@ -93,6 +93,18 @@ async function handlePurchaseWeapons(db, socket, data) {
 
     // Only emit after the transaction succeeds
     socket.emit('update-stats', prepareForClient(updatedPlayer));
+
+    // Emit new-transaction so the client transaction history updates
+    const txPayload = {
+      amount: -data.totalCost,
+      description: 'Weapons Purchased',
+      balanceAfter: updatedPlayer.balance,
+    };
+    if (hasAdvancedBookkeeping(updatedPlayer)) {
+      txPayload.timestamp = Date.now();
+    }
+    socket.emit('new-transaction', txPayload);
+
     socket.emit('purchase-result', { success: true, message: 'Weapons purchased!' });
 
   } catch (err) {

@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient } = require('./utils');
+const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient, hasAdvancedBookkeeping } = require('./utils');
 
 const armorTemplates = [
   // Footwear
@@ -77,7 +77,7 @@ async function handlePurchaseArmor(db, socket, data) {
 
       transaction.set(docRef, p);
 
-      // Log inside the transaction
+      // Write transaction history inside the same transaction
       const historyRef = docRef.collection('transactions').doc();
       transaction.set(historyRef, {
         amount: -data.totalCost,
@@ -89,7 +89,20 @@ async function handlePurchaseArmor(db, socket, data) {
       return p;
     });
 
+    // Only emit after the transaction succeeds
     socket.emit('update-stats', prepareForClient(updatedPlayer));
+
+    // Emit new-transaction so the client transaction history updates
+    const txPayload = {
+      amount: -data.totalCost,
+      description: 'Armor Purchased',
+      balanceAfter: updatedPlayer.balance,
+    };
+    if (hasAdvancedBookkeeping(updatedPlayer)) {
+      txPayload.timestamp = Date.now();
+    }
+    socket.emit('new-transaction', txPayload);
+
     socket.emit('purchase-result', { success: true, message: 'Armor purchased!' });
 
   } catch (err) {
@@ -98,6 +111,8 @@ async function handlePurchaseArmor(db, socket, data) {
     } else if (err.message === 'COST_MISMATCH' || err.message === 'INVALID_ARMOR_DATA') {
       console.warn(`[ARMOR] Invalid purchase attempt by ${email}`);
       socket.emit('purchase-result', { success: false, message: 'Invalid armor data' });
+    } else if (err.message === 'PLAYER_NOT_FOUND') {
+      // silent
     } else {
       console.error('[ARMOR] Transaction failed:', err);
       socket.emit('purchase-result', { success: false, message: 'Purchase failed. Please try again.' });
