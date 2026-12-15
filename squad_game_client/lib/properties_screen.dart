@@ -202,9 +202,18 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
   Widget build(BuildContext context) {
     final owned = List<String>.from(_stats['ownedProperties'] ?? []);
     final ownedUpgrades = Map<String, dynamic>.from(_stats['ownedUpgrades'] ?? {});
-    final available = (_stats['availableBalance'] as num?)?.toInt()
-        ?? (_stats['balance'] as num?)?.toInt()
-        ?? 0;
+    final int balance = (_stats['balance'] as num?)?.toInt() ?? 0;
+final int? availableBalance = (_stats['availableBalance'] as num?)?.toInt();
+
+// Only honor availableBalance while a crime freeze is actually active.
+// Adjust the field name if your server uses a different key.
+final freezeUntil = (_stats['crimeFreezeUntil'] as num?)?.toInt();
+final bool crimeFrozen = freezeUntil != null &&
+    freezeUntil > SocketService().currentServerTime;
+
+final int available = (crimeFrozen && availableBalance != null)
+    ? availableBalance
+    : balance;
 
     final costs = SocketService().upgradeCosts;
     final boosts = SocketService().upgradeBoosts;

@@ -687,28 +687,29 @@ async function payPropertyTax(db, socket) {
       const freezeAt = player.propertyTaxFreezeAt || null;
       const now = Date.now();
 
-      // Pause-resume: for any cycle that was still open when the freeze started,
-      // advance lastClaim by the frozen duration so remaining time is preserved
-      // and no income is awarded for the period the property was frozen.
-      if (freezeAt && now >= freezeAt) {
-        const intervalMs = CLAIM_INTERVAL_MS;
-        player.propertyClaims = (player.propertyClaims || []).map(claim => {
-          if (!claim || typeof claim.lastClaim !== 'number') return claim;
+      // Pause-resume: preserve remaining time for any cycle that was still open
+// when the freeze started. After unfreeze the client’s normal formula
+// remaining = interval - (now - lastClaim) will show that same remaining.
+if (freezeAt && now >= freezeAt) {
+  const intervalMs = CLAIM_INTERVAL_MS;
+  player.propertyClaims = (player.propertyClaims || []).map(claim => {
+    if (!claim || typeof claim.lastClaim !== 'number') return claim;
 
-          const last = claim.lastClaim;
-          // Open cycle at freeze time (frozenLastClaim left lastClaim unchanged)
-          if (last + intervalMs > freezeAt) {
-            const elapsedBeforeFreeze = freezeAt - last;
-            return {
-              ...claim,
-              lastClaim: now - elapsedBeforeFreeze
-            };
-          }
-          // Cycles that had already completed intervals before freeze
-          // were already advanced by frozenLastClaim; leave them alone.
-          return claim;
-        });
-      }
+    const last = claim.lastClaim;
+    // Only adjust cycles that had not yet completed when freeze began
+    if (last + intervalMs > freezeAt) {
+      const elapsedBeforeFreeze = Math.max(0, freezeAt - last);
+      // Set lastClaim so that (now - lastClaim) == elapsedBeforeFreeze
+      // → remaining becomes exactly the time that was left at freeze
+      return {
+        ...claim,
+        lastClaim: now - elapsedBeforeFreeze
+      };
+    }
+    // Completed intervals were already advanced by frozenLastClaim; leave them
+    return claim;
+  });
+}
 
       player.propertyTaxUnpaidBill = 0;
       player.propertyTaxFreezeAt = null;
