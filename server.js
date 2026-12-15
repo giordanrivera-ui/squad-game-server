@@ -1,6 +1,6 @@
 const { UPGRADE_COSTS, UPGRADE_BOOSTS } = require("./properties/constants");
 const { getNextPayouts } = require("./properties/PropertyCalculator");
-const { getNextPropertyTaxBillAt } = require("./properties/PropertyTaxCalculator");
+const { getNextPropertyTaxBillAt, getCurrentPeriodPropertyIncome } = require("./properties/PropertyTaxCalculator");
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -640,9 +640,11 @@ io.on('connection', (socket) => {
     const nextPropertyPayouts = getNextPayouts(playerData, Date.now());
     const availableBalance = getAvailableBalance(playerData);
     const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(Date.now());
+    const currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(playerData, Date.now());
     playerData.nextPropertyPayouts = nextPropertyPayouts;
     playerData.availableBalance = availableBalance;
     playerData.nextPropertyTaxBillAt = nextPropertyTaxBillAt;
+    playerData.currentPeriodPropertyIncome = currentPeriodPropertyIncome;
 
     // ==================== Handle dead players FIRST ====================
     socket.data.email = email;
@@ -740,6 +742,7 @@ io.on('connection', (socket) => {
     playerForInit.nextPropertyPayouts = getNextPayouts(playerForInit);
     playerForInit.availableBalance = getAvailableBalance(playerForInit);
     playerForInit.nextPropertyTaxBillAt = getNextPropertyTaxBillAt(Date.now());
+    playerForInit.currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(playerForInit, Date.now());
 
     socket.emit('init', {
       player: playerForInit,

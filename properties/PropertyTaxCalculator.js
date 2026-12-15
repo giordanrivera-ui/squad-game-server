@@ -33,6 +33,22 @@ function nextWeekStart(weekStart) {
   return toLondon(weekStart).plus({ weeks: 1 }).toMillis();
 }
 
+function getCurrentPeriodPropertyIncome(player, now = Date.now()) {
+  if (!player) return 0;
+  const ticks = Array.isArray(player.propertyIncomeTicks) ? player.propertyIncomeTicks : [];
+  const periodStart = weekStartContaining(now);
+  const periodEnd = nextWeekStart(periodStart);
+
+  return ticks
+    .filter(t =>
+      t &&
+      typeof t.endTime === 'number' &&
+      t.endTime >= periodStart &&
+      t.endTime < periodEnd
+    )
+    .reduce((sum, t) => sum + (t.amount || 0), 0);
+}
+
 function graceDeadline(weekStart) {
   return toLondon(weekStart).set({ hour: 15, minute: 0, second: 0, millisecond: 0 }).toMillis();
 }
@@ -346,7 +362,7 @@ module.exports = {
   frozenLastClaim,
   rebuildTax,
   getNextPropertyTaxBillAt,
-  // Exported for unit testing the individual rules
+  getCurrentPeriodPropertyIncome,
   weeksToProcess,
   incomeForWeek,
   shouldFreezeAt,

@@ -34,6 +34,8 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
   }
 
   int get _unpaidTax => (_stats['propertyTaxUnpaidBill'] as num?)?.toInt() ?? 0;
+  int? get _currentPeriodIncome =>
+    (_stats['currentPeriodPropertyIncome'] as num?)?.toInt();
 
   /// Server-authoritative timestamp of the next tax bill.
   /// The client never calculates this; it only displays the remaining time.
@@ -266,6 +268,42 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
                               fontSize: 18,
                               fontWeight: FontWeight.bold,
                               color: Colors.lightBlueAccent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+                        ),
+          // Server-authoritative income for the current tax period.
+          // Shown only when the server sends the value (basic bookkeeping).
+          if (_currentPeriodIncome != null && owned.isNotEmpty)
+            Card(
+              color: Colors.green[900],
+              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    const Icon(Icons.account_balance_wallet, color: Colors.greenAccent, size: 22),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Property income this tax period',
+                            style: TextStyle(fontSize: 14, color: Colors.white70),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '\$${NumberFormat('#,###').format(_currentPeriodIncome)}',
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.greenAccent,
                             ),
                           ),
                         ],
