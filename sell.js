@@ -1,4 +1,6 @@
 function registerSellHandlers(socket, { db, logTransaction }) {
+  const { calculateNetWorth } = require('./netWorth');
+
   socket.on('sell-items', async (data) => {
     const email = socket.data.email;
     if (!email || !Array.isArray(data.items) || typeof data.totalSellValue !== 'number' || ![60, 80, 100].includes(data.rate)) return;
@@ -47,6 +49,7 @@ function registerSellHandlers(socket, { db, logTransaction }) {
         success: false,
         message: `Sale failed! Banned from selling for ${banMs / (60 * 60 * 1000)} hours.`,
       });
+      p.netWorth = calculateNetWorth(p);
       socket.emit('update-stats', p);
       return;
     }
@@ -75,6 +78,7 @@ function registerSellHandlers(socket, { db, logTransaction }) {
 
     await docRef.set(p);
     socket.emit('sell-result', { success: true, message: 'Items sold!' });
+    p.netWorth = calculateNetWorth(p);
     socket.emit('update-stats', p);
   });
 }

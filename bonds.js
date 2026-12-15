@@ -1,5 +1,6 @@
 const admin = require('firebase-admin');
 const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, hasAdvancedBookkeeping } = require('./utils');
+const { calculateNetWorth } = require('./netWorth');
 
 // ==================== BOND CONFIGURATION ====================
 const BOND_MATURITY_MS = 80 * 60 * 1000;
@@ -289,6 +290,7 @@ async function handleBuyBond(db, socket, bondData) {
     await logTransaction(socket, -bondData.cost, `Bond Purchased: ${bondData.title}`,
       { ...fresh, balance: balanceBefore }, docRef);
 
+    fresh.netWorth = calculateNetWorth(fresh);
     socket.emit('update-stats', fresh);
     const intervalMinutes = BOND_PAYMENT_INTERVAL_MS / (60 * 1000);
 
@@ -436,6 +438,7 @@ async function processPlayerBondPayments(email, now) {
       const socket = onlineSockets.get(result.displayName);
       if (socket) {
         const fresh = (await playerDocRef.get()).data();
+        fresh.netWorth = calculateNetWorth(fresh);
         socket.emit('update-stats', fresh);
         socket.emit('new-transaction', {
           amount: result.totalRefund,

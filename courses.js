@@ -2,6 +2,8 @@ const admin = require('firebase-admin');
 const { logTransaction } = require('./utils');
 const { syncPartyTeamSynergy } = require('./specialOperations.js');
 const { restampPlayerEstateRates } = require('./properties');
+const { calculateNetWorth } = require('./netWorth');
+
 
 const ESTATE_COURSE_IDS = new Set([
   'property-acumen',
@@ -700,6 +702,7 @@ async function handlePurchaseCourse(db, socket, courseId, deps = {}) {
 
   const freshSnap = await docRef.get();
   const updatedPlayer = freshSnap.exists ? freshSnap.data() : {};
+  updatedPlayer.netWorth = calculateNetWorth(updatedPlayer);
 
   socket.emit('new-transaction', {
     amount: -course.cost,
@@ -708,7 +711,8 @@ async function handlePurchaseCourse(db, socket, courseId, deps = {}) {
   });
   socket.emit('update-stats', {
     balance: updatedPlayer.balance,
-    completedCourses: updatedPlayer.completedCourses || []
+    completedCourses: updatedPlayer.completedCourses || [],
+    netWorth: updatedPlayer.netWorth
   });
   socket.emit('courses-list', getUnifiedCourses(updatedPlayer));
   socket.emit('course-result', {

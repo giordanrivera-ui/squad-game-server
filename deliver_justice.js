@@ -1,4 +1,5 @@
 const admin = require('firebase-admin');
+const { calculateNetWorth } = require('./netWorth');
 
 // ==================== HELPER: Clean up expired loot decision safely ====================
 async function cleanupExpiredLootDecision(witnessName, savedDecision, db) {
@@ -206,7 +207,9 @@ async function processLootDecision(witnessName, choice, witnessSocket = null, is
     });
     if (lootSuccess) {
       const updatedWitness = await witnessRef.get();
-      witnessSocket.emit('update-stats', updatedWitness.data());
+      const witnessData = updatedWitness.data();
+      witnessData.netWorth = calculateNetWorth(witnessData);
+      witnessSocket.emit('update-stats', witnessData);
     }
   }
 
@@ -219,7 +222,9 @@ async function processLootDecision(witnessName, choice, witnessSocket = null, is
     });
     if (lootSuccess) {
       const updatedCriminal = await criminalRef.get();
-      criminalSocket.emit('update-stats', updatedCriminal.data());
+      const criminalData = updatedCriminal.data();
+      criminalData.netWorth = calculateNetWorth(criminalData);
+      criminalSocket.emit('update-stats', criminalData);
     }
   }
 

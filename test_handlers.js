@@ -1,5 +1,6 @@
 const admin = require('firebase-admin');
 const { logTransaction, getRankTitle, addExperienceAndGrantPoints } = require('./utils');
+const { calculateNetWorth } = require('./netWorth');
 
 // ==================== TEST HANDLERS ====================
 
@@ -15,6 +16,7 @@ async function handleAddTestExp(db, socket, amount) {
   p = await addExperienceAndGrantPoints(docRef, p, amount);
 
   await docRef.set(p);
+  p.netWorth = calculateNetWorth(p);
   socket.emit('update-stats', p);
 }
 
@@ -33,6 +35,7 @@ async function handleAddTestMoney(db, socket, amount) {
   p.balance = (p.balance || 0) + amount;
 
   await docRef.set(p);
+  p.netWorth = calculateNetWorth(p);
   socket.emit('update-stats', p);
 }
 
@@ -59,6 +62,7 @@ async function handleAddTestBullets(db, socket, amount) {
 
   try {
     await docRef.set(p);
+    p.netWorth = calculateNetWorth(p);
     socket.emit('update-stats', p);
     console.log(`[SERVER] Sent update-stats to ${email}`);
   } catch (error) {
@@ -78,6 +82,7 @@ async function handleResetMartialArt(db, socket) {
   p.martialArt = null;           // Clear the martial art
 
   await docRef.set(p);
+  p.netWorth = calculateNetWorth(p);
   socket.emit('update-stats', p);
 
   console.log(`[TEST] Martial art reset for ${email}`);

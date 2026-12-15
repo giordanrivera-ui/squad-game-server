@@ -715,40 +715,11 @@ if (hasHealing && healingEndTime != null) {
   }
 }
 
-          // ==================== NET WORTH CALCULATION ====================
-          final int bankBalance = (stats['balance'] as num?)?.toInt() ?? 0;
-
-          final List<dynamic> inventory = stats['inventory'] as List<dynamic>? ?? [];
-          int inventoryValue = 0;
-
-          for (var item in inventory) {
-            if (item is Map) {
-              final itemValue = (item['value'] as num?)?.toInt() 
-                  ?? (item['cost'] as num?)?.toInt() 
-                  ?? 0;
-              inventoryValue += itemValue;
-            }
-          }
-
-          final int inventoryAt60Percent = (inventoryValue * 0.6).floor();
-
-          int propertiesValue = 0;
-          final List<dynamic> ownedPropertyNames = stats['ownedProperties'] as List<dynamic>? ?? [];
-          final List<Map<String, dynamic>> allProperties = SocketService().properties;
-
-          for (var name in ownedPropertyNames) {
-            if (name is String) {
-              final prop = allProperties.firstWhere(
-                (p) => p['name'] == name,
-                orElse: () => {},
-              );
-              if (prop.isNotEmpty) {
-                propertiesValue += (prop['cost'] as num?)?.toInt() ?? 0;
-              }
-            }
-          }
-
-          final int netWorth = bankBalance + inventoryAt60Percent + propertiesValue;
+          // ==================== NET WORTH (SERVER-AUTHORITATIVE) ====================
+          // Server calculates and sends netWorth on every init / update-stats.
+          // Client only displays the value. Fallback to 0 if the field is missing
+          // (e.g. during a partial rollout or old server).
+          final int netWorth = (stats['netWorth'] as num?)?.toInt() ?? 0;
 
           return Column(
             children: [
