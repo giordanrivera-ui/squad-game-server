@@ -95,6 +95,29 @@ const processing = new Set();
 let timer = null;
 let deps = null;
 
+// Rate limiting for client-triggered actions (in-memory only)
+const propertyRateLimits = new Map(); // email -> { buy: ts, upgrade: ts, tax: ts }
+
+function isRateLimited(email, action, cooldownMs) {
+  if (!email) return false;
+  const now = Date.now();
+  const entry = propertyRateLimits.get(email) || {};
+  const last = entry[action] || 0;
+  if (now - last < cooldownMs) return true;
+  entry[action] = now;
+  propertyRateLimits.set(email, entry);
+  return false;
+}
+
+// Periodic cleanup of old rate-limit entries
+setInterval(() => {
+  const now = Date.now();
+  for (const [email, entry] of propertyRateLimits) {
+    const newest = Math.max(entry.buy || 0, entry.upgrade || 0, entry.tax || 0);
+    if (now - newest > 60 * 1000) propertyRateLimits.delete(email);
+  }
+}, 60 * 1000);
+
 const MAX_CONCURRENCY = 15;
 
 function pruneTicks(ticks, lastProcessedWeek, now, trailingAlreadyAdded = false) {
@@ -372,6 +395,7 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
 async function buyProperty(db, socket, propertyName) {
   const email = getSocketEmail(socket);
   if (!email || typeof propertyName !== 'string') return;
+  if (isRateLimited(email, 'buy', 3000)) return;
 
   const prop = getProperty(propertyName);
   if (!prop) return;
@@ -511,6 +535,7 @@ async function buyProperty(db, socket, propertyName) {
 async function buyUpgrade(db, socket, propertyName, upgradeName) {
   const email = getSocketEmail(socket);
   if (!email || typeof propertyName !== 'string' || typeof upgradeName !== 'string') return;
+  if (isRateLimited(email, 'upgrade', 3000)) return;
 
   const cost = getUpgradeCost(propertyName, upgradeName);
   if (cost === undefined) return;
@@ -710,6 +735,7 @@ async function claimIncome(db, socket) {
 async function payPropertyTax(db, socket) {
   const email = getSocketEmail(socket);
   if (!email) return;
+  if (isRateLimited(email, 'tax', 5000)) return;
 
   const playerRef = db.collection('players').doc(email);
 

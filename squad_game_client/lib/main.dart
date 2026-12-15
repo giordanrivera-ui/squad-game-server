@@ -826,9 +826,30 @@ Builder(
                               if (hasAdvanced && tx['timestamp'] != null)
                                 Padding(
                                   padding: const EdgeInsets.only(right: 8),
-                                  child: Text(
-                                    _formatTxTime(tx['timestamp']),
-                                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                  child: LayoutBuilder(
+                                    builder: (context, constraints) {
+                                      final isPhone = MediaQuery.of(context).size.width < 600;
+                                      if (isPhone) {
+                                        return Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              _formatTxDate(tx['timestamp']),
+                                              style: const TextStyle(fontSize: 10, color: Colors.grey),
+                                            ),
+                                            Text(
+                                              _formatTxTimeOnly(tx['timestamp']),
+                                              style: const TextStyle(fontSize: 10, color: Colors.grey),
+                                            ),
+                                          ],
+                                        );
+                                      }
+                                      return Text(
+                                        _formatTxTime(tx['timestamp']),
+                                        style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                      );
+                                    },
                                   ),
                                 ),
                               Text(
@@ -1254,6 +1275,30 @@ void _showPeterSighting() {
       return '';
     }
     return DateFormat('MMM d, HH:mm').format(dt.toLocal());
+  }
+
+  String _formatTxDate(dynamic ts) {
+    DateTime dt;
+    if (ts is Timestamp) {
+      dt = ts.toDate();
+    } else if (ts is int) {
+      dt = DateTime.fromMillisecondsSinceEpoch(ts);
+    } else {
+      return '';
+    }
+    return DateFormat('MMM d').format(dt.toLocal());
+  }
+
+  String _formatTxTimeOnly(dynamic ts) {
+    DateTime dt;
+    if (ts is Timestamp) {
+      dt = ts.toDate();
+    } else if (ts is int) {
+      dt = DateTime.fromMillisecondsSinceEpoch(ts);
+    } else {
+      return '';
+    }
+    return DateFormat('HH:mm').format(dt.toLocal());
   }
 
   @override
