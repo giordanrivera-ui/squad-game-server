@@ -196,6 +196,7 @@ socket?.on(SocketEvents.init, (data) {
     final bool isDeadNow = (playerData['dead'] == true) || (playerData['health'] ?? 100) <= 0;
     if (isDeadNow) {
       deathNotifier.value = true;
+      statsNotifier.value['currentPeriodPropertyIncome'] = null;
     }
     statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
     statsNotifier.value['lastMidLevelOp'] = statsNotifier.value['lastMidLevelOp'] ?? 0;
@@ -289,7 +290,7 @@ socket?.on(SocketEvents.updateStats, (data) {
     final bool isDeadNow = (statsNotifier.value['dead'] == true) || (statsNotifier.value['health'] ?? 100) <= 0;
     if (isDeadNow) {
       deathNotifier.value = true;
-      statsNotifier.value = {...statsNotifier.value, 'rank': 'Beggar'};
+      statsNotifier.value = {...statsNotifier.value, 'rank': 'Beggar', 'currentPeriodPropertyIncome': null, 'propertyIncomeTicks': null,};
     }
 
     statsNotifier.value['bullets'] = statsNotifier.value['bullets'] ?? 0;
