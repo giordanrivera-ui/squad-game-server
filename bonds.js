@@ -437,13 +437,17 @@ async function processPlayerBondPayments(email, now) {
       if (socket) {
         const fresh = (await playerDocRef.get()).data();
         socket.emit('update-stats', prepareForClient(fresh));
-        socket.emit('new-transaction', {
+        const txPayload = {
           amount: result.totalRefund,
           description: result.isMaturity
             ? 'Bond Coupon Payment & Maturity'
             : 'Bond Coupon Payment',
           balanceAfter: fresh.balance
-        });
+        };
+        if (hasAdvancedBookkeeping(fresh)) {
+          txPayload.timestamp = Date.now();
+        }
+        socket.emit('new-transaction', txPayload);
       }
     }
 

@@ -15,7 +15,7 @@ const {
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
 const { timerService } = require('./TimerService');
-const { prepareForClient } = require('../../utils');
+const { prepareForClient, hasAdvancedBookkeeping } = require('../../utils');
 
 const RESEARCH_TYPES = {
   EFFICIENT_DOCTORS: 'efficient-doctors',
@@ -163,11 +163,15 @@ class ResearchService {
       const freshPlayer = await playerRef.get();
       const freshData = freshPlayer.data();
       socket.emit('update-stats', prepareForClient(freshData));
-      socket.emit('new-transaction', {
+      const txPayload = {
         amount: -meta.config.cost,
         description: `Researched: ${meta.name}`,
         balanceAfter: newBalanceAfter
-      });
+      };
+      if (hasAdvancedBookkeeping(freshData)) {
+        txPayload.timestamp = Date.now();
+      }
+      socket.emit('new-transaction', txPayload);
       socket.emit('research-result', {
         success: true,
         message: `🔬 Researching ${meta.name}... (${meta.config.durationMs / 1000} seconds)`

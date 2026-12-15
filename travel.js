@@ -1,4 +1,4 @@
-const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient } = require('./utils');
+const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient, hasAdvancedBookkeeping } = require('./utils');
 
 // ==================== LOCATIONS ====================
 const normalLocations = [
@@ -26,11 +26,18 @@ const travelCosts = {
 const pendingTravel = new Map(); // email -> { destination, cost, expiresAt }
 const TRAVEL_AD_WINDOW_MS = 3 * 60 * 1000; // 3 minutes to finish the ad
 
-// Periodic cleanup of expired authorizations
+// ==================== RATE LIMITING ====================
+const travelCooldowns = new Map(); // email -> lastInitiateAt
+const TRAVEL_INITIATE_COOLDOWN_MS = 5 * 1000; // 5 seconds between initiate attempts
+
+// Periodic cleanup of expired authorizations and old cooldowns
 setInterval(() => {
   const now = Date.now();
   for (const [email, pending] of pendingTravel) {
     if (pending.expiresAt < now) pendingTravel.delete(email);
+  }
+  for (const [email, ts] of travelCooldowns) {
+    if (now - ts > TRAVEL_INITIATE_COOLDOWN_MS * 2) travelCooldowns.delete(email);
   }
 }, 60 * 1000);
 
@@ -38,6 +45,17 @@ setInterval(() => {
 async function handleInitiateTravel(db, socket, destination) {
   const email = socket.data.email;
   if (!email || typeof destination !== 'string') return;
+
+  // Rate limit initiate attempts
+  const last = travelCooldowns.get(email) || 0;
+  if (Date.now() - last < TRAVEL_INITIATE_COOLDOWN_MS) {
+    socket.emit('travel-result', {
+      success: false,
+      message: 'Please wait a few seconds before trying to travel again.'
+    });
+    return;
+  }
+  travelCooldowns.set(email, Date.now());
 
   const docRef = db.collection('players').doc(email);
   const doc = await docRef.get();
@@ -51,7 +69,7 @@ async function handleInitiateTravel(db, socket, destination) {
     return;
   }
 
-  // Prison check (if you store prisonEndTime on the player)
+  // Prison check
   if (player.prisonEndTime && player.prisonEndTime > Date.now()) {
     socket.emit('travel-result', { success: false, message: 'You cannot travel while in prison.' });
     return;
@@ -164,11 +182,15 @@ async function handleTravel(db, socket, destination) {
   const freshSnap = await docRef.get();
   const updatedPlayer = freshSnap.exists ? freshSnap.data() : {};
 
-  socket.emit('new-transaction', {
+  const txPayload = {
     amount: -result.cost,
     description: `Travel to ${result.destination}`,
     balanceAfter: result.newBalance
-  });
+  };
+  if (hasAdvancedBookkeeping(updatedPlayer)) {
+    txPayload.timestamp = Date.now();
+  }
+  socket.emit('new-transaction', txPayload);
 
   socket.emit('update-stats', prepareForClient({
     ...updatedPlayer,

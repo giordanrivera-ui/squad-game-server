@@ -350,11 +350,15 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
         socket.emit('income-claimed', { amount: result.totalAward });
       }
       for (const entry of result.historyEntries || []) {
-        socket.emit('new-transaction', {
+        const txPayload = {
           amount: entry.amount,
           description: entry.description,
           balanceAfter: result.newBalance
-        });
+        };
+        if (hasAdvancedBookkeeping(result.updatedPlayer)) {
+          txPayload.timestamp = Date.now();
+        }
+        socket.emit('new-transaction', txPayload);
       }
     }
   } catch (err) {
@@ -483,11 +487,15 @@ async function buyProperty(db, socket, propertyName) {
       unregisterPlayer(email);
     }
 
-    socket.emit('new-transaction', {
+    const txPayload = {
       amount: -result.cost,
       description: `Property Purchased: ${propertyName}`,
       balanceAfter: result.newBalance
-    });
+    };
+    if (hasAdvancedBookkeeping(result.updatedPlayer)) {
+      txPayload.timestamp = Date.now();
+    }
+    socket.emit('new-transaction', txPayload);
     socket.emit('update-stats', prepareForClient(result.updatedPlayer));
   } catch (err) {
     if (err.message && err.message.includes('Not enough money')) {
@@ -662,17 +670,25 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
     }
 
     for (const entry of result.historyEntries || []) {
-      socket.emit('new-transaction', {
+      const txPayload = {
         amount: entry.amount,
         description: entry.description,
         balanceAfter: result.newBalance
-      });
+      };
+      if (hasAdvancedBookkeeping(result.updatedPlayer)) {
+        txPayload.timestamp = Date.now();
+      }
+      socket.emit('new-transaction', txPayload);
     }
-    socket.emit('new-transaction', {
+    const purchasePayload = {
       amount: -result.cost,
       description: `Upgrade Purchased: ${upgradeName} on ${propertyName}`,
       balanceAfter: result.newBalance
-    });
+    };
+    if (hasAdvancedBookkeeping(result.updatedPlayer)) {
+      purchasePayload.timestamp = Date.now();
+    }
+    socket.emit('new-transaction', purchasePayload);
     socket.emit('update-stats', prepareForClient(result.updatedPlayer));
   } catch (err) {
     if (err.message && err.message.includes('Not enough money')) {
@@ -823,11 +839,15 @@ async function payPropertyTax(db, socket) {
   }
 
   socket.emit('update-stats', prepareForClient(result.updatedPlayer));
-  socket.emit('new-transaction', {
+  const taxPayload = {
     amount: -result.bill,
     description: 'Property Tax Paid',
     balanceAfter: result.newBalance
-  });
+  };
+  if (hasAdvancedBookkeeping(result.updatedPlayer)) {
+    taxPayload.timestamp = Date.now();
+  }
+  socket.emit('new-transaction', taxPayload);
 
   if (result.nextClaimTime) {
     registerPlayer(email, result.nextClaimTime);

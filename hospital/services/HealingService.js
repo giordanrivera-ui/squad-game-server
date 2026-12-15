@@ -456,11 +456,15 @@ class HealingService {
 
       const freshPatient = await patientRef.get();
       const patientData = freshPatient.data();
-      socket.emit('new-transaction', {
+      const txPayload = {
         amount: -actualHealCost,
         description: `Healed at Private Hospital ($${actualHealCost})`,
         balanceAfter: patientData.balance
-      });
+      };
+      if (hasAdvancedBookkeeping(patientData)) {
+        txPayload.timestamp = Date.now();
+      }
+      socket.emit('new-transaction', txPayload);
       socket.emit('update-stats', prepareForClient(patientData));
       socket.emit('heal-result', {
         success: true,

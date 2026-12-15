@@ -53,11 +53,15 @@ async function logTransaction(socket, amount, description, playerData, docRef, t
   };
 
   if (!transaction) {
-    socket.emit('new-transaction', {
+    const payload = {
       amount: amount,
       description: description,
       balanceAfter: Math.round(newBalance)
-    });
+    };
+    if (hasAdvancedBookkeeping(playerData)) {
+      payload.timestamp = Date.now();
+    }
+    socket.emit('new-transaction', payload);
   }
 
   try {

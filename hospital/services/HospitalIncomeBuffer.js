@@ -67,8 +67,12 @@ async function writeSingleIncomeEntry(db, ownerEmail, entry, onlineSockets = nul
         const displayName = ownerSnap.data().displayName;
         const socket = displayName ? onlineSockets.get(displayName) : null;
         if (socket) {
-          for (const ev of eventsToEmit) socket.emit('new-transaction', ev);
           const ownerData = ownerSnap.data();
+          const includeTs = hasAdvancedBookkeeping(ownerData);
+          for (const ev of eventsToEmit) {
+            if (includeTs) ev.timestamp = Date.now();
+            socket.emit('new-transaction', ev);
+          }
           socket.emit('update-stats', prepareForClient(ownerData));
         }
       }
@@ -200,8 +204,12 @@ async function flushHospitalIncomeBuffer(db, ownerEmail, onlineSockets = null) {
         const displayName = ownerSnap.data().displayName;
         const socket = displayName ? onlineSockets.get(displayName) : null;
         if (socket) {
-          for (const ev of eventsToEmit) socket.emit('new-transaction', ev);
           const ownerData = ownerSnap.data();
+          const includeTs = hasAdvancedBookkeeping(ownerData);
+          for (const ev of eventsToEmit) {
+            if (includeTs) ev.timestamp = Date.now();
+            socket.emit('new-transaction', ev);
+          }
           socket.emit('update-stats', prepareForClient(ownerData));
         }
       }
@@ -343,8 +351,12 @@ async function flushHospitalIncomeBufferForHospital(
         const displayName = ownerSnap.data().displayName;
         const socket = displayName ? onlineSockets.get(displayName) : null;
         if (socket) {
-          for (const ev of eventsToEmit) socket.emit('new-transaction', ev);
           const ownerData = ownerSnap.data();
+          const includeTs = hasAdvancedBookkeeping(ownerData);
+          for (const ev of eventsToEmit) {
+            if (includeTs) ev.timestamp = Date.now();
+            socket.emit('new-transaction', ev);
+          }
           socket.emit('update-stats', prepareForClient(ownerData));
         }
       }

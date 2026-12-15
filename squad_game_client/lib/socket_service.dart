@@ -997,6 +997,7 @@ socket?.on(SocketEvents.updateStats, (data) {
           'description': data['description'] ?? 'Unknown',
           'amount': (data['amount'] as num?)?.toInt() ?? 0,
           'balanceAfter': (data['balanceAfter'] as num?)?.toInt() ?? 0,
+          'timestamp': data['timestamp'], // already stored in Firestore
         };
       }).toList();
 

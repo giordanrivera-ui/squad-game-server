@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, prepareForClient } = require('./utils');
+const { logTransaction, prepareForClient, hasAdvancedBookkeeping } = require('./utils');
 const { syncPartyTeamSynergy } = require('./specialOperations.js');
 const { restampPlayerEstateRates } = require('./properties');
 
@@ -702,11 +702,16 @@ async function handlePurchaseCourse(db, socket, courseId, deps = {}) {
   const freshSnap = await docRef.get();
   const updatedPlayer = freshSnap.exists ? freshSnap.data() : {};
 
-  socket.emit('new-transaction', {
+  const txPayload = {
     amount: -course.cost,
     description: `Course Purchased: ${course.name}`,
     balanceAfter: result.newBalance
-  });
+  };
+  if (hasAdvancedBookkeeping(updatedPlayer)) {
+    txPayload.timestamp = Date.now();
+  }
+  socket.emit('new-transaction', txPayload);
+
   socket.emit('update-stats', prepareForClient({
     balance: updatedPlayer.balance,
     completedCourses: updatedPlayer.completedCourses || []

@@ -18,6 +18,7 @@ import 'crime_alert_overlay.dart';
 import 'deliver_justice_overlay.dart';
 import 'audio_service.dart';
 import 'peter_sighting_overlay.dart';
+import 'ad_service.dart';
 
 // Global plugin instance
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin = FlutterLocalNotificationsPlugin();
@@ -41,6 +42,9 @@ void main() async {
   AudioService().playBackgroundMusic();
 
   await MobileAds.instance.initialize();
+
+  // Pre-load the rewarded ad so travel and hospital can use it immediately
+  AdService.loadRewardedAd();
 
   await MobileAds.instance.updateRequestConfiguration(
     RequestConfiguration(
@@ -316,11 +320,15 @@ _socketService.socket?.on('loot-decision-result', (data) {
 
         final currentList = List<Map<String, dynamic>>.from(_socketService.transactionHistoryNotifier.value);
 
-        currentList.insert(0, {
+        final entry = {
           'description': data['description'] ?? 'Unknown',
           'amount': amount,
           'balanceAfter': serverBalanceAfter,
-        });
+        };
+        if (data['timestamp'] != null) {
+          entry['timestamp'] = data['timestamp'];
+        }
+        currentList.insert(0, entry);
 
         if (currentList.length > 25) {
           currentList.removeLast();
@@ -806,10 +814,23 @@ Builder(
                         final isPositive = amount > 0;
                         final balanceAfter = tx['balanceAfter'] ?? 0;
 
+                        final hasAdvanced = completedCourses.any((c) =>
+                            c is Map &&
+                            c['id'] == 'advanced-bookkeeping' &&
+                            (c['completionTime'] as int? ?? 0) <= now);
+
                         return Padding(
                           padding: const EdgeInsets.symmetric(vertical: 4),
                           child: Row(
                             children: [
+                              if (hasAdvanced && tx['timestamp'] != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: Text(
+                                    _formatTxTime(tx['timestamp']),
+                                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                  ),
+                                ),
                               Text(
                                 isPositive ? '+$amount' : '$amount',
                                 style: TextStyle(
@@ -1220,6 +1241,19 @@ void _showPeterSighting() {
     _incomeClaimWaiting = true;
     _lastIncomeClaimAttempt = now;
     _socketService.claimIncome();
+  }
+
+
+  String _formatTxTime(dynamic ts) {
+    DateTime dt;
+    if (ts is Timestamp) {
+      dt = ts.toDate();
+    } else if (ts is int) {
+      dt = DateTime.fromMillisecondsSinceEpoch(ts);
+    } else {
+      return '';
+    }
+    return DateFormat('MMM d, HH:mm').format(dt.toLocal());
   }
 
   @override

@@ -10,7 +10,7 @@ const {
   TAXI_OFFLINE_FLUSH_BATCH_SIZE,
   PROCESS_CONCURRENCY,
 } = require('../constants');
-const { prepareForClient } = require('../../utils');
+const { prepareForClient, hasAdvancedBookkeeping } = require('../../utils');
 
 class TaxiService {
   constructor() {
@@ -259,14 +259,19 @@ class TaxiService {
 
     if (moneyEvents.length && finalBalance != null) {
       let running = finalBalance - moneyEvents.reduce((s, e) => s + e.amount, 0);
+      const includeTimestamp = fullPlayerUpdate && hasAdvancedBookkeeping(fullPlayerUpdate);
 
       for (const ev of moneyEvents) {
         running += ev.amount;
-        socket.emit('new-transaction', {
+        const txPayload = {
           amount: ev.amount,
           description: ev.description,
           balanceAfter: running,
-        });
+        };
+        if (includeTimestamp) {
+          txPayload.timestamp = Date.now();
+        }
+        socket.emit('new-transaction', txPayload);
       }
     }
 
