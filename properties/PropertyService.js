@@ -302,7 +302,9 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
             const nextPropertyPayouts = getNextPayouts(player, now);
       const availableBalance = getAvailableBalance(player);
       const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
-      const currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(player, now);
+      const currentPeriodPropertyIncome = hasBookkeeping(player)
+  ? getCurrentPeriodPropertyIncome(player, now)
+  : null;
 
       return {
         totalAward,
@@ -314,7 +316,7 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
         nextPropertyPayouts,
         availableBalance,
         nextPropertyTaxBillAt,
-        currentPeriodPropertyIncome,
+        ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
         taxUpdates,
         historyEntries,
         updatedPlayer: {
@@ -324,7 +326,7 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
           nextPropertyPayouts,
           availableBalance,
           nextPropertyTaxBillAt,
-          currentPeriodPropertyIncome
+          ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
         }
       };
     });
@@ -415,7 +417,9 @@ async function buyProperty(db, socket, propertyName) {
       const nextPropertyPayouts = getNextPayouts(player, now);
       const availableBalance = getAvailableBalance(player);
       const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
-      const currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(player, now);
+      const currentPeriodPropertyIncome = hasBookkeeping(player)
+  ? getCurrentPeriodPropertyIncome(player, now)
+  : null;
 
       const updates = {
         balance: admin.firestore.FieldValue.increment(-prop.cost),
@@ -451,7 +455,7 @@ async function buyProperty(db, socket, propertyName) {
         nextPropertyPayouts,
         availableBalance,
         nextPropertyTaxBillAt,
-        currentPeriodPropertyIncome,
+        ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
         updatedPlayer: {
           ...player,
           balance: newBalance,
@@ -462,7 +466,7 @@ async function buyProperty(db, socket, propertyName) {
           nextPropertyPayouts,
           availableBalance,
           nextPropertyTaxBillAt,
-          currentPeriodPropertyIncome,
+          ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
           ...taxUpdates
         }
       };
@@ -573,7 +577,9 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
       const nextPropertyPayouts = getNextPayouts(player, now);
       const availableBalance = getAvailableBalance(player);
       const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
-      const currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(player, now);
+      const currentPeriodPropertyIncome = hasBookkeeping(player)
+  ? getCurrentPeriodPropertyIncome(player, now)
+  : null;
 
       const updates = {
         balance: admin.firestore.FieldValue.increment(overdueAward - cost),
@@ -628,7 +634,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
                 nextPropertyPayouts,
         availableBalance,
         nextPropertyTaxBillAt,
-        currentPeriodPropertyIncome,
+        ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
         updatedPlayer: {
           ...player,
           balance: newBalance,
@@ -638,7 +644,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
           nextPropertyPayouts,
           availableBalance,
           nextPropertyTaxBillAt,
-          currentPeriodPropertyIncome,
+          ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
           ...taxUpdates
         }
       };
@@ -741,7 +747,9 @@ async function payPropertyTax(db, socket) {
       const nextClaimTime = getEarliestNextClaimTime(player.propertyClaims, owned);
       const nextPropertyPayouts = getNextPayouts(player, now);
       const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
-      const currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(player, now);
+      const currentPeriodPropertyIncome = hasBookkeeping(player)
+  ? getCurrentPeriodPropertyIncome(player, now)
+  : null;
 
       const bill = Math.abs(payment.balanceDelta);
       const newBalance = Math.round((player.balance || 0) - bill);
@@ -782,7 +790,7 @@ async function payPropertyTax(db, socket) {
                 nextPropertyPayouts,
         availableBalance,
         nextPropertyTaxBillAt,
-        currentPeriodPropertyIncome,
+        ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
         updatedPlayer: {
           ...player,
           balance: newBalance,
@@ -792,7 +800,7 @@ async function payPropertyTax(db, socket) {
           nextPropertyPayouts,
           availableBalance,
           nextPropertyTaxBillAt,
-          currentPeriodPropertyIncome
+          ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
         }
       };
     });
@@ -893,7 +901,9 @@ async function restampPlayerEstateRates(db, email, onlineSockets) {
       const nextPropertyPayouts = getNextPayouts(player, now);
       const availableBalance = getAvailableBalance(player);
       const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
-      const currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(player, now);
+      const currentPeriodPropertyIncome = hasBookkeeping(player)
+  ? getCurrentPeriodPropertyIncome(player, now)
+  : null;
 
       const updates = {
         propertyClaims: player.propertyClaims,
@@ -915,7 +925,7 @@ async function restampPlayerEstateRates(db, email, onlineSockets) {
           nextPropertyPayouts,
           availableBalance,
           nextPropertyTaxBillAt,
-          currentPeriodPropertyIncome
+          ...(currentPeriodPropertyIncome != null && { currentPeriodPropertyIncome }),
         }
       };
     });

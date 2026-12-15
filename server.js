@@ -16,7 +16,7 @@ const io = new Server(server, {
 });
 
 const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
-const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer } = require('./utils');
+const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, hasBookkeeping } = require('./utils');
 const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
   rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
@@ -637,14 +637,19 @@ io.on('connection', (socket) => {
 
     await docRef.set(playerData);
 
-    const nextPropertyPayouts = getNextPayouts(playerData, Date.now());
+        const nextPropertyPayouts = getNextPayouts(playerData, Date.now());
     const availableBalance = getAvailableBalance(playerData);
     const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(Date.now());
-    const currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(playerData, Date.now());
     playerData.nextPropertyPayouts = nextPropertyPayouts;
     playerData.availableBalance = availableBalance;
     playerData.nextPropertyTaxBillAt = nextPropertyTaxBillAt;
-    playerData.currentPeriodPropertyIncome = currentPeriodPropertyIncome;
+
+    const currentPeriodPropertyIncome = hasBookkeeping(playerData)
+      ? getCurrentPeriodPropertyIncome(playerData, Date.now())
+      : null;
+    if (currentPeriodPropertyIncome != null) {
+      playerData.currentPeriodPropertyIncome = currentPeriodPropertyIncome;
+    }
 
     // ==================== Handle dead players FIRST ====================
     socket.data.email = email;
@@ -738,11 +743,16 @@ io.on('connection', (socket) => {
       });
     }
 
-    // Attach server-authoritative property data for the client
     playerForInit.nextPropertyPayouts = getNextPayouts(playerForInit);
     playerForInit.availableBalance = getAvailableBalance(playerForInit);
     playerForInit.nextPropertyTaxBillAt = getNextPropertyTaxBillAt(Date.now());
-    playerForInit.currentPeriodPropertyIncome = getCurrentPeriodPropertyIncome(playerForInit, Date.now());
+
+    const initPeriodIncome = hasBookkeeping(playerForInit)
+      ? getCurrentPeriodPropertyIncome(playerForInit, Date.now())
+      : null;
+    if (initPeriodIncome != null) {
+      playerForInit.currentPeriodPropertyIncome = initPeriodIncome;
+    }
 
     socket.emit('init', {
       player: playerForInit,
