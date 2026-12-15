@@ -45,6 +45,7 @@ const {
   buildPaymentUpdates,
   bornFrozenLastClaim
 } = require('./propertyTaxIntegration');
+const { getNextPropertyTaxBillAt } = require('./PropertyTaxCalculator');
 
 function withEstateRates(player, now = Date.now()) {
   const claims = Array.isArray(player.propertyClaims) ? player.propertyClaims : [];
@@ -300,6 +301,7 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
 
       const nextPropertyPayouts = getNextPayouts(player, now);
       const availableBalance = getAvailableBalance(player);
+      const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
 
       return {
         totalAward,
@@ -310,6 +312,7 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
         propertyClaims: player.propertyClaims,
         nextPropertyPayouts,
         availableBalance,
+        nextPropertyTaxBillAt,
         taxUpdates,
         historyEntries,
         updatedPlayer: {
@@ -317,7 +320,8 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
           balance: newBalance,
           nextPropertyClaimTime: nextClaimTime,
           nextPropertyPayouts,
-          availableBalance
+          availableBalance,
+          nextPropertyTaxBillAt
         }
       };
     });
@@ -407,6 +411,7 @@ async function buyProperty(db, socket, propertyName) {
 
       const nextPropertyPayouts = getNextPayouts(player, now);
       const availableBalance = getAvailableBalance(player);
+      const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
 
       const updates = {
         balance: admin.firestore.FieldValue.increment(-prop.cost),
@@ -441,6 +446,7 @@ async function buyProperty(db, socket, propertyName) {
         propertyTaxFreezeAt: taxUpdates.propertyTaxFreezeAt || null,
         nextPropertyPayouts,
         availableBalance,
+        nextPropertyTaxBillAt,
         updatedPlayer: {
           ...player,
           balance: newBalance,
@@ -450,6 +456,7 @@ async function buyProperty(db, socket, propertyName) {
           nextPropertyClaimTime: nextClaimTime,
           nextPropertyPayouts,
           availableBalance,
+          nextPropertyTaxBillAt,
           ...taxUpdates
         }
       };
@@ -559,6 +566,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
 
       const nextPropertyPayouts = getNextPayouts(player, now);
       const availableBalance = getAvailableBalance(player);
+      const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
 
       const updates = {
         balance: admin.firestore.FieldValue.increment(overdueAward - cost),
@@ -612,6 +620,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
         propertyTaxFreezeAt: taxUpdates.propertyTaxFreezeAt || null,
         nextPropertyPayouts,
         availableBalance,
+        nextPropertyTaxBillAt,
         updatedPlayer: {
           ...player,
           balance: newBalance,
@@ -620,6 +629,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
           nextPropertyClaimTime: nextClaimTime,
           nextPropertyPayouts,
           availableBalance,
+          nextPropertyTaxBillAt,
           ...taxUpdates
         }
       };
@@ -687,29 +697,28 @@ async function payPropertyTax(db, socket) {
       const freezeAt = player.propertyTaxFreezeAt || null;
       const now = Date.now();
 
-      // Pause-resume: preserve remaining time for any cycle that was still open
-// when the freeze started. After unfreeze the client’s normal formula
-// remaining = interval - (now - lastClaim) will show that same remaining.
-if (freezeAt && now >= freezeAt) {
-  const intervalMs = CLAIM_INTERVAL_MS;
-  player.propertyClaims = (player.propertyClaims || []).map(claim => {
-    if (!claim || typeof claim.lastClaim !== 'number') return claim;
+      // Pause-resume: for any cycle that was still open when the freeze started,
+      // advance lastClaim by the frozen duration so remaining time is preserved
+      // and no income is awarded for the period the property was frozen.
+      if (freezeAt && now >= freezeAt) {
+        const intervalMs = CLAIM_INTERVAL_MS;
+        player.propertyClaims = (player.propertyClaims || []).map(claim => {
+          if (!claim || typeof claim.lastClaim !== 'number') return claim;
 
-    const last = claim.lastClaim;
-    // Only adjust cycles that had not yet completed when freeze began
-    if (last + intervalMs > freezeAt) {
-      const elapsedBeforeFreeze = Math.max(0, freezeAt - last);
-      // Set lastClaim so that (now - lastClaim) == elapsedBeforeFreeze
-      // → remaining becomes exactly the time that was left at freeze
-      return {
-        ...claim,
-        lastClaim: now - elapsedBeforeFreeze
-      };
-    }
-    // Completed intervals were already advanced by frozenLastClaim; leave them
-    return claim;
-  });
-}
+          const last = claim.lastClaim;
+          // Open cycle at freeze time (frozenLastClaim left lastClaim unchanged)
+          if (last + intervalMs > freezeAt) {
+            const elapsedBeforeFreeze = freezeAt - last;
+            return {
+              ...claim,
+              lastClaim: now - elapsedBeforeFreeze
+            };
+          }
+          // Cycles that had already completed intervals before freeze
+          // were already advanced by frozenLastClaim; leave them alone.
+          return claim;
+        });
+      }
 
       player.propertyTaxUnpaidBill = 0;
       player.propertyTaxFreezeAt = null;
@@ -722,6 +731,7 @@ if (freezeAt && now >= freezeAt) {
       const owned = Array.isArray(player.ownedProperties) ? player.ownedProperties : [];
       const nextClaimTime = getEarliestNextClaimTime(player.propertyClaims, owned);
       const nextPropertyPayouts = getNextPayouts(player, now);
+      const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
 
       const bill = Math.abs(payment.balanceDelta);
       const newBalance = Math.round((player.balance || 0) - bill);
@@ -761,6 +771,7 @@ if (freezeAt && now >= freezeAt) {
         nextClaimTime,
         nextPropertyPayouts,
         availableBalance,
+        nextPropertyTaxBillAt,
         updatedPlayer: {
           ...player,
           balance: newBalance,
@@ -768,7 +779,8 @@ if (freezeAt && now >= freezeAt) {
           propertyTaxFreezeAt: null,
           nextPropertyClaimTime: nextClaimTime,
           nextPropertyPayouts,
-          availableBalance
+          availableBalance,
+          nextPropertyTaxBillAt
         }
       };
     });
@@ -868,6 +880,7 @@ async function restampPlayerEstateRates(db, email, onlineSockets) {
       const nextClaimTime = getEarliestNextClaimTime(player.propertyClaims, owned);
       const nextPropertyPayouts = getNextPayouts(player, now);
       const availableBalance = getAvailableBalance(player);
+      const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(now);
 
       const updates = {
         propertyClaims: player.propertyClaims,
@@ -887,7 +900,8 @@ async function restampPlayerEstateRates(db, email, onlineSockets) {
           ...player,
           nextPropertyClaimTime: nextClaimTime,
           nextPropertyPayouts,
-          availableBalance
+          availableBalance,
+          nextPropertyTaxBillAt
         }
       };
     });

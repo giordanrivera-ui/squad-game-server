@@ -35,6 +35,17 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
 
   int get _unpaidTax => (_stats['propertyTaxUnpaidBill'] as num?)?.toInt() ?? 0;
 
+  /// Server-authoritative timestamp of the next tax bill.
+  /// The client never calculates this; it only displays the remaining time.
+  int? get _nextTaxBillAt => (_stats['nextPropertyTaxBillAt'] as num?)?.toInt();
+
+  int get _taxBillRemainingMs {
+    final at = _nextTaxBillAt;
+    if (at == null) return 0;
+    final remaining = at - SocketService().currentServerTime;
+    return remaining > 0 ? remaining : 0;
+  }
+
   static const List<String> upgrades = [
     'Fiber Optic',
     'Smart Appliances',
@@ -203,17 +214,16 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
     final owned = List<String>.from(_stats['ownedProperties'] ?? []);
     final ownedUpgrades = Map<String, dynamic>.from(_stats['ownedUpgrades'] ?? {});
     final int balance = (_stats['balance'] as num?)?.toInt() ?? 0;
-final int? availableBalance = (_stats['availableBalance'] as num?)?.toInt();
+    final int? availableBalance = (_stats['availableBalance'] as num?)?.toInt();
 
-// Only honor availableBalance while a crime freeze is actually active.
-// Adjust the field name if your server uses a different key.
-final freezeUntil = (_stats['crimeFreezeUntil'] as num?)?.toInt();
-final bool crimeFrozen = freezeUntil != null &&
-    freezeUntil > SocketService().currentServerTime;
+    // Only honor availableBalance while a crime freeze is actually active.
+    final freezeUntil = (_stats['crimeFreezeUntil'] as num?)?.toInt();
+    final bool crimeFrozen = freezeUntil != null &&
+        freezeUntil > SocketService().currentServerTime;
 
-final int available = (crimeFrozen && availableBalance != null)
-    ? availableBalance
-    : balance;
+    final int available = (crimeFrozen && availableBalance != null)
+        ? availableBalance
+        : balance;
 
     final costs = SocketService().upgradeCosts;
     final boosts = SocketService().upgradeBoosts;
@@ -227,6 +237,44 @@ final int available = (crimeFrozen && availableBalance != null)
       ),
       body: Column(
         children: [
+          // Server-authoritative next tax bill countdown.
+          // Resets only when the server sends a new nextPropertyTaxBillAt after billing.
+          if (_nextTaxBillAt != null && owned.isNotEmpty)
+            Card(
+              color: Colors.blueGrey[900],
+              margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    const Icon(Icons.receipt_long, color: Colors.lightBlueAccent, size: 22),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Next property tax bill',
+                            style: TextStyle(fontSize: 14, color: Colors.white70),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _taxBillRemainingMs > 0
+                                ? _formatTime(_taxBillRemainingMs)
+                                : 'Billing in progress…',
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.lightBlueAccent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (_unpaidTax > 0)
             Card(
               color: Colors.red[900],

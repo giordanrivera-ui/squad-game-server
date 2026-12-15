@@ -1,5 +1,6 @@
 const { UPGRADE_COSTS, UPGRADE_BOOSTS } = require("./properties/constants");
 const { getNextPayouts } = require("./properties/PropertyCalculator");
+const { getNextPropertyTaxBillAt } = require("./properties/PropertyTaxCalculator");
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -638,8 +639,10 @@ io.on('connection', (socket) => {
 
     const nextPropertyPayouts = getNextPayouts(playerData, Date.now());
     const availableBalance = getAvailableBalance(playerData);
+    const nextPropertyTaxBillAt = getNextPropertyTaxBillAt(Date.now());
     playerData.nextPropertyPayouts = nextPropertyPayouts;
     playerData.availableBalance = availableBalance;
+    playerData.nextPropertyTaxBillAt = nextPropertyTaxBillAt;
 
     // ==================== Handle dead players FIRST ====================
     socket.data.email = email;
@@ -736,6 +739,7 @@ io.on('connection', (socket) => {
     // Attach server-authoritative property data for the client
     playerForInit.nextPropertyPayouts = getNextPayouts(playerForInit);
     playerForInit.availableBalance = getAvailableBalance(playerForInit);
+    playerForInit.nextPropertyTaxBillAt = getNextPropertyTaxBillAt(Date.now());
 
     socket.emit('init', {
       player: playerForInit,
