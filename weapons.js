@@ -25,9 +25,7 @@ const weaponTemplates = [
 ];
 
 // ==================== REQUEST WEAPONS LIST ====================
-function handleRequestWeapons(socket) {
-  socket.emit('weapons-list', weaponTemplates);
-}
+function handleRequestWeapons(socket) { socket.emit('weapons-list', weaponTemplates);}
 
 // ==================== PURCHASE WEAPONS (SECURE SERVER VALIDATION) ====================
 async function handlePurchaseWeapons(db, socket, data) {

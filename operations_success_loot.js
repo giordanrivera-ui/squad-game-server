@@ -74,7 +74,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
             else stolenWeapon = weaponTemplates.find(w => w.name === 'Ruger Mark IV');
 
             if (stolenWeapon) {
-                // ==================== FIX: Add value for Net Worth calculation ====================
+                // ==================== Add value for Net Worth calculation ====================
                 stolenWeapon = {
                     ...stolenWeapon,
                     value: stolenWeapon.cost || 0
@@ -126,7 +126,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
             else stolenWeapon = weaponTemplates.find(w => w.name === 'H&K UMP5');
 
             if (stolenWeapon) {
-                // ==================== FIX: Add value for Net Worth calculation ====================
+                // ==================== Add value for Net Worth calculation ====================
                 stolenWeapon = {
                     ...stolenWeapon,
                     value: stolenWeapon.cost || 0
@@ -234,7 +234,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         else stolenWeapon = weaponTemplates.find(w => w.name === 'M24 Sniper');
 
         if (stolenWeapon) {
-          // ==================== FIX: Add value for Net Worth calculation ====================
+          // ==================== Add value for Net Worth calculation ====================
           stolenWeapon = {
               ...stolenWeapon,
               value: stolenWeapon.cost || 0

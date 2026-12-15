@@ -41,6 +41,9 @@ const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
 const { registerDeliverJusticeHandlers, cleanupExpiredLootDecision, processLootDecision } = require('./deliver_justice');
 const registerPrivateMessaging = require('./privateMessages');
+const { handleUpdateProfile, handleUpdateVisibility } = require('./profile.js');
+const { handleRequestPrisonList, handleAttemptRescue } = require('./prison');
+const { handleRequestArmor, handlePurchaseArmor } = require('./armor');
 
 // Firebase Admin
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
@@ -990,114 +993,17 @@ io.on('connection', (socket) => {
     await handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets });
   });
 
-  // ==================== REQUEST PRISON LIST (This was missing) ====================
   socket.on('request-prison-list', () => {
-    const prisonList = Array.from(imprisonedPlayers, ([displayName, prisonEndTime]) => ({
-      displayName,
-      prisonEndTime
-    }));
-    io.emit('prison-list-update', {
-      list: prisonList,
-      serverTime: Date.now()
-    });
+  handleRequestPrisonList(io, imprisonedPlayers);
+});
+
+socket.on('attempt-rescue', async (targetDisplayName) => {
+  await handleAttemptRescue(db, socket, targetDisplayName, {
+    io,
+    imprisonedPlayers,
+    onlineSockets,
+    releasePlayerFromPrison
   });
-
-  // ==================== RESCUE / SAVE PLAYER ====================
-  socket.on('attempt-rescue', async (targetDisplayName) => {
-    const saverName = socket.data.displayName;
-    const saverEmail = socket.data.email;
-    if (!saverName || !saverEmail || saverName === targetDisplayName) return;
-
-    const saverDocRef = db.collection('players').doc(saverEmail);
-    const saverDoc = await saverDocRef.get();
-    if (!saverDoc.exists) return;
-
-    let saver = saverDoc.data();
-    const saverStealth = saver.stealth || 0;
-
-    // Cannot rescue while in prison
-    if (Date.now() < (saver.prisonEndTime || 0)) {
-      socket.emit('rescue-result', { success: false, message: 'You are in prison and cannot rescue others.' });
-      return;
-    }
-
-    // Target must actually be imprisoned
-    if (!imprisonedPlayers.has(targetDisplayName)) {
-      socket.emit('rescue-result', { success: false, message: 'That player is not in prison.' });
-      return;
-    }
-
-    // ==================== DYNAMIC RESCUE CHANCE ====================
-    let rescueChance = 0.75;
-    if (saverStealth >= 10) {
-      rescueChance = 0.80;
-    }
-
-    const isSuccess = Math.random() < rescueChance;
-
-    if (isSuccess) {
-      // ==================== SUCCESS PATH (UPDATED) ====================
-      await releasePlayerFromPrison(targetDisplayName);
-
-      // Also reset lastLowLevelOp
-      const targetQuery = await db.collection('players')
-        .where('displayName', '==', targetDisplayName)
-        .limit(1)
-        .get();
-
-      if (!targetQuery.empty) {
-        await targetQuery.docs[0].ref.update({
-          lastLowLevelOp: 0
-        });
-      }
-
-      // Give saver +15 EXP
-      saver.experience = (saver.experience || 0) + 15;
-      await saverDocRef.set(saver);
-
-      socket.emit('rescue-result', {
-        success: true,
-        message: `You successfully rescued ${targetDisplayName}! +15 EXP`
-      });
-
-      socket.emit('update-stats', prepareForClient(saver));
-
-      const rescuedSocket = onlineSockets.get(targetDisplayName);
-      if (rescuedSocket) {
-        rescuedSocket.emit('update-stats', { prisonEndTime: 0 });
-        rescuedSocket.emit('player-rescued', {
-          rescuer: saverName,
-          message: `You were rescued by ${saverName}!`
-        });
-        rescuedSocket.emit('rescue-result', {
-          success: true,
-          message: 'You have been rescued from prison!'
-        });
-      }
-    } else {
-      // ==================== FAILURE PATH (unchanged) ====================
-      const prisonEnd = Date.now() + 60000;
-      saver.prisonEndTime = prisonEnd;
-      imprisonedPlayers.set(saverName, prisonEnd);
-
-      await saverDocRef.set(saver);
-
-      const prisonList = Array.from(imprisonedPlayers, ([dn, et]) => ({
-        displayName: dn,
-        prisonEndTime: et
-      }));
-      io.emit('prison-list-update', {
-        list: prisonList,
-        serverTime: Date.now()
-      });
-
-      socket.emit('update-stats', prepareForClient(saver));
-
-      socket.emit('rescue-result', {
-        success: false,
-        message: `Rescue failed! You have been sent to prison for 60 seconds.`
-      });
-    }
 });
 
   // ==================== OTHER HANDLERS ====================
@@ -1110,91 +1016,18 @@ io.on('connection', (socket) => {
   socket.on('confirm-travel', () => handleConfirmTravel(db, socket));
 
   // Optional: disable the old direct travel path so it cannot be used to skip the ad
-  socket.on('travel', () => {
-    socket.emit('travel-result', { success: false, message: 'Travel now requires an ad.' });
-  });
+  socket.on('travel', () => { socket.emit('travel-result', { success: false, message: 'Travel now requires an ad.' });});
 
-  socket.on('update-profile', async (data) => {
-    const email = socket.data.email;
-    if (!email || typeof data.photoURL !== 'string') return;
+  socket.on('update-profile', async (data) => { await handleUpdateProfile(db, socket, data); });
+  socket.on('update-visibility', async (data) => { await handleUpdateVisibility(db, socket, data); });
 
-    const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
-
-    let p = doc.data();
-    p.photoURL = data.photoURL;
-
-    await docRef.set(p);
-    socket.emit('update-stats', prepareForClient(p));
-  });
-
-  socket.on('update-visibility', async (data) => {
-    const email = socket.data.email;
-    if (!email || typeof data.showArmor !== 'boolean' || typeof data.showWeapon !== 'boolean') return;
-
-    const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
-
-    let p = doc.data();
-    p.showArmor = data.showArmor;
-    p.showWeapon = data.showWeapon;
-
-    await docRef.set(p);
-    socket.emit('update-stats', prepareForClient(p));
-  });
-
-  socket.on('purchase-armor', async (data) => { // Purchase armor
-    const email = socket.data.email;
-    if (!email || !Array.isArray(data.items) || typeof data.totalCost !== 'number') return;
-
-    const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
-
-    let p = doc.data();
-
-    const wasCleaned = cleanupExpiredCrimeFreeze(p);
-    if (wasCleaned) {
-      await docRef.set(p);
-    }
-
-    const availableBalance = getAvailableBalance(p);
-    if (availableBalance < data.totalCost) {
-        socket.emit('error', { message: 'Not enough money (some funds may be temporarily frozen)' });
-        return;
-    }
-
-    // Validate total cost on server to prevent cheating
-    let calculatedCost = 0;
-    for (const item of data.items) {
-      if (typeof item.cost === 'number') {
-        calculatedCost += item.cost;
-      }
-    }
-    if (calculatedCost !== data.totalCost) return; // Mismatch, possible cheat
-
-    // Add items to inventory (append full objects)
-    p.inventory = p.inventory.concat(data.items);
-    await logTransaction(socket, -data.totalCost, 'Gear Purchased (Armor/Weapons)', p, docRef);   // p = playerData, docRef = the Firestore reference
-    p.balance -= data.totalCost;
-
-    await docRef.set(p);
-    socket.emit('update-stats', prepareForClient(p));
-  });
-
-  // ==================== VEHICLES ====================
+  // ==================== VEHICLES, ARMOR & WEAPONS====================
   socket.on('request-vehicles', () => handleRequestVehicles(socket));
-
   socket.on('purchase-vehicles', async (data) => {await handlePurchaseVehicles(db, socket, data);});
-  
-  // ==================== WEAPONS ====================
   socket.on('request-weapons', () => handleRequestWeapons(socket));
-
-  socket.on('purchase-weapons', async (data) => {
-    await handlePurchaseWeapons(db, socket, data);
-  });
+  socket.on('purchase-weapons', async (data) => { await handlePurchaseWeapons(db, socket, data) });
+  socket.on('request-armor', () => handleRequestArmor(socket));
+  socket.on('purchase-armor', (data) => handlePurchaseArmor(db, socket, data));
   
   socket.on('equip-armor', async (data) => { // Equip armor
     const email = socket.data.email;
@@ -1271,9 +1104,7 @@ io.on('connection', (socket) => {
   // ==================== ALLOCATE ATTRIBUTE POINTS ====================
   socket.on('allocate-attribute', async (data) => {
     await handleAllocateAttribute(db, socket, data, {
-      recalculateOverallPower,
-      syncPartyMemberMarksmanship,
-      onlineSockets
+      recalculateOverallPower, syncPartyMemberMarksmanship, onlineSockets
     });
   });
 

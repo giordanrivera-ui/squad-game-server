@@ -25,9 +25,7 @@ class SocketService {
 
   // Rescue celebration trigger (for the nice animation)
   final ValueNotifier<Map<String, String>?> rescueNotifier = ValueNotifier(null);
-  // Rank-up celebration trigger
   final ValueNotifier<Map<String, String>?> rankUpNotifier = ValueNotifier(null);
-  // Crime alert notifier
   final ValueNotifier<Map<String, dynamic>?> crimeAlertNotifier = ValueNotifier(null);
 
   // Peter the Beggar sighting notifier (bottom-right overlay)
@@ -58,6 +56,7 @@ class SocketService {
 
   final ValueNotifier<List<Map<String, dynamic>>> vehicleListNotifier = ValueNotifier([]);
   final ValueNotifier<List<Map<String, dynamic>>> weaponListNotifier = ValueNotifier([]);
+  final ValueNotifier<List<Map<String, dynamic>>> armorListNotifier = ValueNotifier([]);
 
   final ValueNotifier<Map<String, dynamic>> hospitalOwnershipNotifier = ValueNotifier({});
 
@@ -435,17 +434,9 @@ socket?.on(SocketEvents.updateStats, (data) {
       }
     });
 
-    socket?.on('vehicles-list', (data) {
-      if (data is List) {
-        vehicleListNotifier.value = List<Map<String, dynamic>>.from(data);
-      }
-    });
-
-    socket?.on('weapons-list', (data) {
-      if (data is List) {
-        weaponListNotifier.value = List<Map<String, dynamic>>.from(data);
-      }
-    });
+    socket?.on('vehicles-list', (data) { if (data is List) { vehicleListNotifier.value = List<Map<String, dynamic>>.from(data); }});
+    socket?.on('weapons-list', (data) { if (data is List) { weaponListNotifier.value = List<Map<String, dynamic>>.from(data); }});
+    socket?.on('armor-list', (data) { if (data is List) { armorListNotifier.value = List<Map<String, dynamic>>.from(data); }});
 
     // Prison list updates
     socket?.on('prison-list-update', (payload) {
@@ -742,20 +733,9 @@ socket?.on(SocketEvents.updateStats, (data) {
     _healingClaimWatcher = null;
   }
 
-  void startHealing() {
-    socket?.emit('start-healing');
-  }
-
+  void startHealing() { socket?.emit('start-healing');}
   void healBrokenBone() => socket?.emit('heal-broken-bone');
 
-  void updatePhotoURL(String url) => socket?.emit('update-profile', {'photoURL': url});
-
-  void purchaseArmor(List<Map<String, dynamic>> items, int totalCost) {
-    socket?.emit('purchase-armor', {
-      'items': items,
-      'totalCost': totalCost,
-    });
-  }
 
   void requestCourses() {
     socket?.emit(SocketEvents.requestCourses);
@@ -870,6 +850,11 @@ socket?.on(SocketEvents.updateStats, (data) {
     socket?.emit('request-prison-list');
   }
 
+  void updatePhotoURL(String url) => socket?.emit('update-profile', {'photoURL': url});
+  void allocateAttribute(String attribute) {
+    if (!['intelligence', 'skill', 'marksmanship'].contains(attribute)) return;
+    socket?.emit('allocate-attribute', { 'attribute': attribute });
+  }
   void updateVisibility(bool showArmor, bool showWeapon) {
     socket?.emit('update-visibility', {
       'showArmor': showArmor,
@@ -897,64 +882,25 @@ socket?.on(SocketEvents.updateStats, (data) {
   }
 
   void buyProperty(String name) => socket?.emit('buy-property', name);
-
-  void buyUpgrade(String propertyName, String upgradeName) {
-    socket?.emit('buy-upgrade', {
-      'propertyName': propertyName,
-      'upgradeName': upgradeName,
-    });
-  }
-
+  void buyUpgrade(String propertyName, String upgradeName) { socket?.emit('buy-upgrade', { 'propertyName': propertyName, 'upgradeName': upgradeName,});}
   void payPropertyTax() => socket?.emit('pay-property-tax');
-
-  void allocateAttribute(String attribute) {
-    if (!['intelligence', 'skill', 'marksmanship'].contains(attribute)) return;
-    socket?.emit('allocate-attribute', { 'attribute': attribute });
-  }
-  
   void claimIncome() => socket?.emit('claim-income');
 
-  void requestBondMarket() {
-    socket?.emit('request-bond-market');
-  }
+  void requestBondMarket() { socket?.emit('request-bond-market');}
+  void refreshBondMarket() { socket?.emit('refresh-bond-market');}
+  void buyBond(Map<String, dynamic> bond) { socket?.emit('buy-bond', bond);}
 
-  void refreshBondMarket() {
-    socket?.emit('refresh-bond-market');
-  }
-
-  void buyBond(Map<String, dynamic> bond) {
-    socket?.emit('buy-bond', bond);
-  }
-
-  void requestVehicles() {
-    socket?.emit('request-vehicles');
-  }
-
-  void purchaseVehicles(List<Map<String, dynamic>> items, int totalCost) {
-    socket?.emit('purchase-vehicles', {
-      'items': items,
-      'totalCost': totalCost,
-    });
-  }
-
-  void requestWeapons() {
-    socket?.emit('request-weapons');
-  }
-
-  void purchaseWeapons(List<Map<String, dynamic>> items, int totalCost) {
-    socket?.emit('purchase-weapons', {
-      'items': items,
-      'totalCost': totalCost,
-    });
-  }
+  void requestVehicles() { socket?.emit('request-vehicles'); }
+  void requestArmor() { socket?.emit('request-armor'); }
+  void requestWeapons() { socket?.emit('request-weapons'); }
+  void purchaseVehicles(List<Map<String, dynamic>> items, int totalCost) { socket?.emit('purchase-vehicles', { 'items': items, 'totalCost': totalCost,});}
+  void purchaseArmor(List<Map<String, dynamic>> items, int totalCost) { socket?.emit('purchase-armor', { 'items': items, 'totalCost': totalCost,});}
+  void purchaseWeapons(List<Map<String, dynamic>> items, int totalCost) { socket?.emit('purchase-weapons', { 'items': items, 'totalCost': totalCost,});}
 
   void respawn() => socket?.emit('respawn');
 
-    // Test buttons
   void addTestExp() => socket?.emit('add-test-exp', 70);
   void addTestMoney(int amount) => socket?.emit('add-test-money', amount);
-
-  // Add this method in SocketService class (e.g., below addTestMoney)
   void addTestBullets(int amount) => socket?.emit('add-test-bullets', amount);
   
   void disconnect() {
@@ -962,7 +908,6 @@ socket?.on(SocketEvents.updateStats, (data) {
     isConnected.value = false;
   }
 
-  // ← ADD THIS NEW METHOD HERE
   void placeHit(String target, int reward, int durationDays) {
     if (target.isNotEmpty && reward >= 1000) {
       socket?.emit('place-hit', {
