@@ -39,6 +39,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     let message = currentMessage;
     let stolenWeapon = null;
     let epinephrine = null;
+    let bpc157 = null;
 
     if (operation === "Loot weapons store") {
         let stealChance = 0.22;
@@ -160,6 +161,36 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     }
   }
 
+  // ==================== BPC-157 (location-restricted) ====================
+  if (operation === "Storm a laboratory") {
+    const location = p.location;
+    let bpcChance = 0;
+
+    if (location === "Lónghǎi") {
+      bpcChance = 90;
+    } else if (location === "Thornbury") {
+      bpcChance = 25;
+    } else if (location === "Riverstone") {
+      bpcChance = 15;
+    } else if (location === "Valleora") {
+      bpcChance = 15;
+    } else if (location === "Sakuragawa") {
+      bpcChance = 20;
+    }
+
+    if (bpcChance > 0 && Math.random() * 100 < bpcChance) {
+      const quality = getEpinephrineQuality(p.skill, p.intelligence || 0);
+      const value = (quality >= 4) ? 30 : 20;
+
+      bpc157 = {
+        name: "BPC-157",
+        type: "consumable",
+        quality,
+        value
+      };
+    }
+  }
+
   if (operation === "Attack central issue facility") {
     let stealChance = 0.05;
       if (exp > 49) stealChance = 0.08;
@@ -255,7 +286,8 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
   return {
     message,
     stolenWeapon,
-    epinephrine
+    epinephrine,
+    bpc157
   };
 }
 

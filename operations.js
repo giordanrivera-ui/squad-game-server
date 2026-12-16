@@ -35,6 +35,7 @@ function resolveOperation(p, operation, level, exp) {
   let message = "";
   let stolenWeapon = null;
   let epinephrine = null;
+  let bpc157 = null;
   let bulletsStolen = 0;
   let shouldDie = false;
   let oldDisplayName = null;
@@ -230,6 +231,7 @@ function resolveOperation(p, operation, level, exp) {
     message = lootResult.message;
     stolenWeapon = lootResult.stolenWeapon;
     epinephrine = lootResult.epinephrine;
+    bpc157 = lootResult.bpc157;
 
     // Bullet Stealing
     const bulletResult = calculateBulletSteal(level, message);
@@ -256,6 +258,7 @@ function resolveOperation(p, operation, level, exp) {
     isCaught,
     stolenWeapon,
     epinephrine,
+    bpc157,
     bulletsStolen,
     shouldDie,
     oldDisplayName,
@@ -455,6 +458,9 @@ async function handleExecuteOperation(db, socket, data, deps) {
         if (outcome.epinephrine) {
           p.inventory.push(outcome.epinephrine);
         }
+        if (outcome.bpc157) {
+          p.inventory.push(outcome.bpc157);
+        }
         if (outcome.bulletsStolen > 0) {
           p.bullets = (p.bullets || 0) + outcome.bulletsStolen;
         }
@@ -487,6 +493,9 @@ async function handleExecuteOperation(db, socket, data, deps) {
           }
           if (outcome.epinephrine) {
             outcome.epinephrine.frozenUntil = p.crimeFreezeUntil;
+          }
+          if (outcome.bpc157) {
+            outcome.bpc157.frozenUntil = p.crimeFreezeUntil;
           }
         }
       }
@@ -605,6 +614,7 @@ opportunities.set(p.displayName, opportunityObj);
       prisonEndTime,
       stolenWeapon: outcome.stolenWeapon,
       epinephrine: outcome.epinephrine,
+      bpc157: outcome.bpc157,
       bulletsStolen: outcome.bulletsStolen
     });
 

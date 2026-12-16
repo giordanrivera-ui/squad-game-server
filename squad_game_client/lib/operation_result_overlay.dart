@@ -10,6 +10,7 @@ class OperationResultOverlay extends StatefulWidget {
   final int totalDefense;
   final Map<String, dynamic>? stolenWeapon;
   final Map<String, dynamic>? epinephrine;
+  final Map<String, dynamic>? bpc157;
   final int bulletsStolen;
   final VoidCallback onDismiss;
 
@@ -22,6 +23,7 @@ class OperationResultOverlay extends StatefulWidget {
     required this.totalDefense,
     this.stolenWeapon,
     this.epinephrine,
+    this.bpc157,
     this.bulletsStolen = 0,
     required this.onDismiss,
   });
@@ -152,6 +154,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
   Widget build(BuildContext context) {
     final bool hasStolenWeapon = widget.stolenWeapon != null;
     final bool hasEpinephrine = widget.epinephrine != null;
+    final bool hasBpc157 = widget.bpc157 != null;
     final bool hasBullets = widget.bulletsStolen > 0;
 
     // Use the pre-computed message (no more random switching)
@@ -242,7 +245,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                         ],
 
                         // ==================== ADAPTIVE LOOT SECTION ====================
-                        if (hasStolenWeapon || hasEpinephrine || hasBullets) ...[
+                        if (hasStolenWeapon || hasEpinephrine || hasBpc157 || hasBullets) ...[
                           const SizedBox(height: 24),
                           const Divider(color: Colors.white24, thickness: 1),
                           const SizedBox(height: 12),
@@ -260,11 +263,18 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                                 final quality = widget.epinephrine!['quality'];
                                 final bulletWord = widget.bulletsStolen > 1 ? 'Bullets' : 'Bullet';
                                 headerText = 'Epinephrine (Quality $quality) and $bulletWord Acquired';
+                              } else if (hasBpc157 && hasBullets) {
+                                final quality = widget.bpc157!['quality'];
+                                final bulletWord = widget.bulletsStolen > 1 ? 'Bullets' : 'Bullet';
+                                headerText = 'BPC-157 (Quality $quality) and $bulletWord Acquired';
                               } else if (hasStolenWeapon) {
                                 headerText = 'Weapon Acquired';
                               } else if (hasEpinephrine) {
                                 final quality = widget.epinephrine!['quality'];
                                 headerText = 'Epinephrine Quality $quality Acquired';
+                              } else if (hasBpc157) {
+                                final quality = widget.bpc157!['quality'];
+                                headerText = 'BPC-157 Quality $quality Acquired';
                               } else {
                                 final bulletWord = widget.bulletsStolen > 1 ? 'Bullets' : 'Bullet';
                                 headerText = '$bulletWord Acquired';
@@ -334,6 +344,27 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                                     const SizedBox(height: 8),
                                     Text(
                                       'Quality ${widget.epinephrine!['quality']}',
+                                      style: const TextStyle(fontSize: 15, color: Colors.white70),
+                                    ),
+                                  ],
+                                ),
+                              ],
+
+                              // BPC-157
+                              if (hasBpc157) ...[
+                                if (hasStolenWeapon || hasEpinephrine || hasBullets) const SizedBox(width: 32),
+                                Column(
+                                  children: [
+                                    Image.asset(
+                                      'assets/bpc157_${widget.bpc157!['quality']}.png',
+                                      width: 80,
+                                      height: 80,
+                                      fit: BoxFit.contain,
+                                      errorBuilder: (_, __, ___) => const Icon(Icons.science, size: 70, color: Colors.cyanAccent),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'Quality ${widget.bpc157!['quality']}',
                                       style: const TextStyle(fontSize: 15, color: Colors.white70),
                                     ),
                                   ],

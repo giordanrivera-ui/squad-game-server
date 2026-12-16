@@ -166,6 +166,11 @@ flutter:
     - assets/epinephrine_3.png
     - assets/epinephrine_4.png
     - assets/epinephrine_5.png
+    - assets/bpc157_1.png
+    - assets/bpc157_2.png
+    - assets/bpc157_3.png
+    - assets/bpc157_4.png
+    - assets/bpc157_5.png
     - assets/bullet.jpg
     - assets/inventory.png
     - assets/lofi.mp3

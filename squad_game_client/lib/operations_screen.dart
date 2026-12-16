@@ -91,6 +91,7 @@ class _OperationsScreenState extends State<OperationsScreen>
           totalDefense: data['totalDefense'] ?? 0,
           stolenWeapon: data['stolenWeapon'],
           epinephrine: data['epinephrine'],
+          bpc157: data['bpc157'],
           bulletsStolen: data['bulletsStolen'] ?? 0,
           onDismiss: () {
             _operationResultOverlay?.remove();
