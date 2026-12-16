@@ -40,7 +40,7 @@ const hospitalCounts = {
   "Eichenwald": 1,
   "Montclair": 1,
   "Valleora": 1,
-  "Lónghǎi": 2,
+  "Lónghǎi": 3,
   "Sakuragawa": 2,
   "Cawayan Heights": 1
 };
