@@ -6,7 +6,7 @@
  */
 
 const admin = require('firebase-admin');
-const { getAvailableBalance, prepareForClient } = require('../../utils');
+const { getAvailableBalance, prepareForClient, hasAdvancedBookkeeping } = require('../../utils');
 const { MAINTENANCE_CHECK_INTERVAL_MS } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
 
@@ -155,13 +155,25 @@ class MaintenanceService {
             }
           }
 
-          // Notify owner with fresh stats
+          // Notify owner with fresh stats + live transaction entries
           const socket = this.onlineSockets.get(txResult.displayName);
           if (socket && txResult.totalDeducted > 0) {
             const freshDoc = await this.db.collection('players').doc(ownerEmail).get();
             if (freshDoc.exists) {
               const freshData = freshDoc.data();
               socket.emit('update-stats', prepareForClient(freshData));
+
+              // Emit new-transaction so the dashboard history updates live
+              const includeTs = hasAdvancedBookkeeping(freshData);
+              for (const paid of txResult.paidHospitals) {
+                const payload = {
+                  amount: -paid.fee,
+                  description: `Hospital Maintenance - Injury Healing ($${paid.fee})`,
+                  balanceAfter: paid.balanceAfter
+                };
+                if (includeTs) payload.timestamp = Date.now();
+                socket.emit('new-transaction', payload);
+              }
             }
           }
         }

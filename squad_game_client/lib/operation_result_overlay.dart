@@ -294,10 +294,12 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
 
                           const SizedBox(height: 16),
 
-                          // Images Layout
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
+                          // Images Layout (horizontally scrollable)
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
                               // Weapon
                               if (hasStolenWeapon) ...[
                                 Column(
@@ -410,6 +412,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                                 ),
                               ],
                             ],
+                            ),
                           ),
                         ],
                       ],
