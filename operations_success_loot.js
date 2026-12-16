@@ -142,7 +142,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     let epinephrineChance = 0;
 
     if (location === "Lónghǎi") {
-      epinephrineChance = highPower ? 60 : 95; // 50 in actual
+      epinephrineChance = highPower ? 60 : 50; // 50 in actual
     } else if (location === "Thornbury" || location === "Valleora" || location === "Sakuragawa") {
       epinephrineChance = highPower ? 48 : 35;
     }
@@ -167,7 +167,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     let bpcChance = 0;
 
     if (location === "Lónghǎi") {
-      bpcChance = 95; // 18 in actual
+      bpcChance = 18; // 18 in actual
     } else if (location === "Thornbury") {
       bpcChance = 25;
     } else if (location === "Riverstone") {

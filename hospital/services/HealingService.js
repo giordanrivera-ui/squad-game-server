@@ -85,6 +85,17 @@ class HealingService {
       const fresh = await docRef.get();
       const freshData = fresh.data();
       socket.emit('update-stats', prepareForClient(freshData));
+
+      const publicTxPayload = {
+        amount: -PUBLIC_HEAL_COST,
+        description: 'Started Healing ($50)',
+        balanceAfter: freshData.balance
+      };
+      if (hasAdvancedBookkeeping(freshData)) {
+        publicTxPayload.timestamp = Date.now();
+      }
+      socket.emit('new-transaction', publicTxPayload);
+
       socket.emit('heal-result', {
         success: true,
         message: 'Healing started... (6 minutes remaining)'
@@ -274,6 +285,17 @@ class HealingService {
       const fresh = await docRef.get();
       const freshData = fresh.data();
       socket.emit('update-stats', prepareForClient(freshData));
+
+      const boneTxPayload = {
+        amount: -BROKEN_BONE_COST,
+        description: 'Broken Bone Healing ($110)',
+        balanceAfter: freshData.balance
+      };
+      if (hasAdvancedBookkeeping(freshData)) {
+        boneTxPayload.timestamp = Date.now();
+      }
+      socket.emit('new-transaction', boneTxPayload);
+
       socket.emit('heal-broken-bone-result', {
         success: true,
         message: '🦴 Bone healed! You feel much better.'
