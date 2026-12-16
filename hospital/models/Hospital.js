@@ -54,6 +54,7 @@ class Hospital {
 
     // Misc (kept for compatibility)
     this.createdAt = data.createdAt || Date.now();
+    this.nextMaintenanceTime = data.nextMaintenanceTime || null;
   }
 
   /** Convert back to plain object suitable for Firestore / broadcast */
@@ -83,7 +84,8 @@ class Hospital {
       enhancedConstitutionResearchEndTime: this.enhancedConstitutionResearchEndTime,
       nextResearchEndTime: this.nextResearchEndTime || null,
       selectedEpinephrineQuality: this.selectedEpinephrineQuality,
-      createdAt: this.createdAt
+      createdAt: this.createdAt,
+      nextMaintenanceTime: this.nextMaintenanceTime || null
     };
   }
 
@@ -158,6 +160,7 @@ calculateMaintenanceFee() {
     this.offerEnhancedConstitution = false;
     this.selectedEpinephrineQuality = null;
     this.nextResearchEndTime = 0;
+    this.nextMaintenanceTime = null;
   }
 
   /** Apply release defaults (exact original) */
@@ -179,6 +182,7 @@ calculateMaintenanceFee() {
     this.offerEnhancedConstitution = false;
     this.selectedEpinephrineQuality = null;
     this.nextResearchEndTime = 0;
+    this.nextMaintenanceTime = null;
     // Note: service toggles other than the performance ones are left as-is on release
     // (matching original which only reset the listed fields)
   }

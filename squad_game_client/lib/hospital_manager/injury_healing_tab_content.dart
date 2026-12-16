@@ -328,7 +328,43 @@ class _InjuryHealingTabContentState extends State<InjuryHealingTabContent> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 16),
+
+                // Server-authoritative next maintenance countdown
+                Builder(
+                  builder: (context) {
+                    final int? nextMaint = freshHospital['nextMaintenanceTime'] as int?;
+                    final bool showTimer = nextMaint != null &&
+                        nextMaint > SocketService().currentServerTime &&
+                        (freshHospital['offerInjuryHealing'] == true);
+
+                    if (!showTimer) return const SizedBox.shrink();
+
+                    final remainingMs = nextMaint! - SocketService().currentServerTime;
+                    final minutes = remainingMs ~/ 60000;
+                    final seconds = ((remainingMs % 60000) ~/ 1000).toString().padLeft(2, '0');
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.timer_outlined, color: Colors.orange, size: 20),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Next maintenance in $minutes:$seconds',
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.orange,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 8),
               ],
             );
           },

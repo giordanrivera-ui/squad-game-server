@@ -79,6 +79,7 @@ class MaintenanceService {
 
           const paidHospitals = [];
           const toDisableThisOwner = [];
+          const hospitalsPaid = [];
 
           // Sort by fee ascending → pay cheapest first (exact original)
           const hospitalsWithFees = ownerHospitals
@@ -109,6 +110,7 @@ class MaintenanceService {
               });
 
               paidHospitals.push({ fee, balanceAfter: runningBalance });
+              hospitalsPaid.push(item.id);
             } else {
               toDisableThisOwner.push({
                 id: item.id,
@@ -129,7 +131,8 @@ class MaintenanceService {
             displayName: owner.displayName || ownerEmail,
             paidHospitals,
             totalDeducted,
-            hospitalsToDisable: toDisableThisOwner
+            hospitalsToDisable: toDisableThisOwner,
+            hospitalsPaid
           };
         });
 
@@ -142,6 +145,15 @@ class MaintenanceService {
           }
 
           hospitalsToDisable.push(...txResult.hospitalsToDisable);
+
+          // Reset nextMaintenanceTime for every hospital that was paid
+          if (txResult.hospitalsPaid && txResult.hospitalsPaid.length > 0) {
+            for (const hospitalId of txResult.hospitalsPaid) {
+              await hospitalRepository.update(hospitalId, (h) => {
+                h.nextMaintenanceTime = Date.now() + MAINTENANCE_CHECK_INTERVAL_MS;
+              });
+            }
+          }
 
           // Notify owner with fresh stats
           const socket = this.onlineSockets.get(txResult.displayName);
@@ -163,6 +175,7 @@ class MaintenanceService {
       for (const item of hospitalsToDisable) {
         await hospitalRepository.update(item.id, (h) => {
           h.offerInjuryHealing = false;
+          h.nextMaintenanceTime = null;
         });
       }
 

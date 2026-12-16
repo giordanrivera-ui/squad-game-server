@@ -15,7 +15,8 @@ const {
   DEFAULT_PRIVATE_HEAL_COST,
   DEFAULT_PRIVATE_HEAL_DURATION_MS,
   DEFAULT_STAMINA_COST,
-  DEFAULT_CONSTITUTION_COST
+  DEFAULT_CONSTITUTION_COST,
+  MAINTENANCE_CHECK_INTERVAL_MS
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
 const { timerService } = require('./TimerService');
@@ -81,7 +82,8 @@ class OwnershipService {
           offerEnhancedStamina: false,
           offerEnhancedConstitution: false,
           selectedEpinephrineQuality: null,
-          nextResearchEndTime: 0
+          nextResearchEndTime: 0,
+          nextMaintenanceTime: null
         };
       });
 
@@ -144,7 +146,8 @@ class OwnershipService {
           offerEnhancedStamina: false,
           offerEnhancedConstitution: false,
           selectedEpinephrineQuality: null,
-          nextResearchEndTime: 0
+          nextResearchEndTime: 0,
+          nextMaintenanceTime: null
           // Intentionally leave other service toggles as-is (matches original)
         };
       });
@@ -191,7 +194,7 @@ class OwnershipService {
           throw new Error('You do not own this hospital.');
         }
 
-        // Special case: enabling Injury Healing requires ≥ $10 available
+        // Special case: enabling Injury Healing requires ≥ $100 available
         if (field === 'offerInjuryHealing' && value === true) {
           const playerRef = db.collection('players').doc(email);
           const playerSnap = await transaction.get(playerRef);
@@ -200,6 +203,18 @@ class OwnershipService {
           if (availableBalance < 100) {
             throw new Error('You need at least $100 available balance to enable Injury Healing (maintenance fee).');
           }
+
+          return {
+            [field]: value,
+            nextMaintenanceTime: Date.now() + MAINTENANCE_CHECK_INTERVAL_MS
+          };
+        }
+
+        if (field === 'offerInjuryHealing' && value === false) {
+          return {
+            [field]: value,
+            nextMaintenanceTime: null
+          };
         }
 
         return { [field]: value };
