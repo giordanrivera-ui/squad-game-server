@@ -315,7 +315,7 @@ class _InjuryHealingTabContentState extends State<InjuryHealingTabContent> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '\$$currentFee every 2 minutes',
+                              '\$$currentFee every 20 minutes',
                               style: const TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.bold,

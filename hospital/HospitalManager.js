@@ -158,8 +158,8 @@ class HospitalManager {
       customHealingDuration: healingDurationMs || 240000,
       calculateMaintenanceFee() {
         const durationSec = Math.round((this.customHealingDuration || 240000) / 1000);
-        if (durationSec >= 240) return 10;
-        let fee = 10;
+        if (durationSec >= 240) return 100;
+        let fee = 100;
         if (durationSec < 240) {
           const reductionsTier1 = Math.floor((240 - durationSec) / 20);
           fee += Math.min(reductionsTier1, 3) * 40;

@@ -197,7 +197,7 @@ class OwnershipService {
           const playerSnap = await transaction.get(playerRef);
           const playerData = playerSnap.exists ? playerSnap.data() : {};
           const availableBalance = getAvailableBalance(playerData);
-          if (availableBalance < 10) {
+          if (availableBalance < 100) {
             throw new Error('You need at least $100 available balance to enable Injury Healing (maintenance fee).');
           }
         }
