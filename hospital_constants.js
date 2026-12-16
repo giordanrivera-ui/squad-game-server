@@ -58,8 +58,8 @@ const BROKEN_BONE_COST = 110;
 const BROKEN_BONE_LOCATION = "Lónghǎi";
 const DEFAULT_STAMINA_COST = 150;
 const DEFAULT_CONSTITUTION_COST = 150;
-const MAINTENANCE_CHECK_INTERVAL_MS = 120000; // 2 minutes
-const BASE_MAINTENANCE_FEE = 10;
+const MAINTENANCE_CHECK_INTERVAL_MS = 20 * 60 * 1000; // 20 minutes
+const BASE_MAINTENANCE_FEE = 100;
 
 // Epinephrine quality → Enhanced Stamina duration (minutes)
 const EPINEPHRINE_DURATION_MINUTES = {

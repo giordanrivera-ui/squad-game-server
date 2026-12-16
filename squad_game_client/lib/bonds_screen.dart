@@ -194,12 +194,19 @@ class _PersonalBondsScreenState extends State<PersonalBondsScreen> {
                   itemBuilder: (context, index) {
                     final bond = ownedBonds[index] as Map<dynamic, dynamic>;
                     final maturityTime = bond['maturityTime'] as int? ?? 0;
-                    final now = SocketService().currentServerTime;
-                    final remainingMs = (maturityTime - now).clamp(0, 480000);
-                    final progress = remainingMs / 480000.0;
+final purchaseTime = bond['purchaseTime'] as int? ?? 0;
+final now = SocketService().currentServerTime;
 
-                    final minutesLeft = (remainingMs ~/ 60000);
-                    final secondsLeft = ((remainingMs % 60000) ~/ 1000).toString().padLeft(2, '0');
+// Total duration is derived from the bond itself (falls back to 80 min only if purchaseTime is missing)
+final int totalMs = (maturityTime > purchaseTime)
+    ? maturityTime - purchaseTime
+    : 80 * 60 * 1000;
+
+final remainingMs = (maturityTime - now).clamp(0, totalMs);
+final progress = totalMs > 0 ? remainingMs / totalMs : 0.0;
+
+final minutesLeft = (remainingMs ~/ 60000);
+final secondsLeft = ((remainingMs % 60000) ~/ 1000).toString().padLeft(2, '0');
 
                     return Card(
                       margin: const EdgeInsets.only(bottom: 16),
