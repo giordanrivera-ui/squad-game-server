@@ -944,7 +944,7 @@ ValueListenableBuilder<Map<String, dynamic>>(
   valueListenable: SocketService().statsNotifier,
   builder: (context, stats, _) {
     final int balance = (stats['balance'] ?? 0).toInt();
-    final bool canAffordMaintenance = balance >= 10;
+    final bool canAffordMaintenance = balance >= 100;
     final bool isInjuryHealingCurrentlyOn = freshHospital['offerInjuryHealing'] ?? false;
 
     return SizedBox(

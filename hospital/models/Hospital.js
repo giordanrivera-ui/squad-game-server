@@ -87,24 +87,23 @@ class Hospital {
     };
   }
 
-  /** Exact original maintenance fee formula */
   calculateMaintenanceFee() {
     const durationSec = Math.round((this.customHealingDuration || DEFAULT_PRIVATE_HEAL_DURATION_MS) / 1000);
 
-    if (durationSec >= 240) return BASE_MAINTENANCE_FEE;
+    if (durationSec >= 240) return 100;
 
-    let fee = BASE_MAINTENANCE_FEE;
+    let fee = 100;
 
     // Tier 1 reductions (240s → 180s)
     if (durationSec < 240) {
       const reductionsTier1 = Math.floor((240 - durationSec) / 20);
-      fee += Math.min(reductionsTier1, 3) * 4;
+      fee += Math.min(reductionsTier1, 3) * 40;
     }
 
     // Tier 2 reductions (below 180s)
     if (durationSec < 180) {
       const reductionsTier2 = Math.floor((180 - durationSec) / 20);
-      fee += reductionsTier2 * 5;
+      fee += reductionsTier2 * 50;
     }
 
     return fee;
