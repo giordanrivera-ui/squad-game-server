@@ -54,19 +54,19 @@ class _InjuryHealingTabContentState extends State<InjuryHealingTabContent> {
   }
 
   // ==================== Dynamic Maintenance Fee Calculator ====================
-  int _calculateMaintenanceFee(int durationSeconds) {
-    if (durationSeconds >= 240) return 10;
+ int _calculateMaintenanceFee(int durationSeconds) {
+    if (durationSeconds >= 240) return 100;
 
-    int fee = 10;
+    int fee = 100;
 
     if (durationSeconds < 240) {
       final reductionsTier1 = ((240 - durationSeconds) / 20).floor();
-      fee += reductionsTier1.clamp(0, 3) * 4;
+      fee += reductionsTier1.clamp(0, 3) * 40;
     }
 
     if (durationSeconds < 180) {
       final reductionsTier2 = ((180 - durationSeconds) / 20).floor();
-      fee += reductionsTier2 * 5;
+      fee += reductionsTier2 * 50;
     }
 
     return fee;

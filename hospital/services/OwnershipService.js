@@ -198,7 +198,7 @@ class OwnershipService {
           const playerData = playerSnap.exists ? playerSnap.data() : {};
           const availableBalance = getAvailableBalance(playerData);
           if (availableBalance < 10) {
-            throw new Error('You need at least $10 available balance to enable Injury Healing (maintenance fee).');
+            throw new Error('You need at least $100 available balance to enable Injury Healing (maintenance fee).');
           }
         }
 

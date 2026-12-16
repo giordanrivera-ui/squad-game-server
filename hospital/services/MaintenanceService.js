@@ -32,7 +32,7 @@ class MaintenanceService {
       });
     }, MAINTENANCE_CHECK_INTERVAL_MS);
 
-    console.log('[HOSPITAL MAINT] Maintenance checker started (every 2 minutes)');
+    console.log('[HOSPITAL MAINT] Maintenance checker started (every 20 minutes)');
   }
 
   stop() {

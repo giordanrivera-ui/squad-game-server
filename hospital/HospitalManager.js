@@ -162,11 +162,11 @@ class HospitalManager {
         let fee = 10;
         if (durationSec < 240) {
           const reductionsTier1 = Math.floor((240 - durationSec) / 20);
-          fee += Math.min(reductionsTier1, 3) * 4;
+          fee += Math.min(reductionsTier1, 3) * 40;
         }
         if (durationSec < 180) {
           const reductionsTier2 = Math.floor((180 - durationSec) / 20);
-          fee += reductionsTier2 * 5;
+          fee += reductionsTier2 * 50;
         }
         return fee;
       }
