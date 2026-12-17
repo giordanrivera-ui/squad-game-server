@@ -1,8 +1,9 @@
 /**
- * MaintenanceService – exact original fee formula, 2-minute cadence,
- * cheapest-first payment, auto-disable, transaction logging.
- * Optimised: the interval is only active while at least one hospital
- * is offering Injury Healing (no wasted work when none are active).
+ * MaintenanceService – fee formula, cheapest-first payment, auto-disable,
+ * transaction logging, and offline catch-up.
+ *
+ * nextMaintenanceTime is the single source of truth for when a hospital is due.
+ * The periodic checker and the catch-up path both honour it.
  */
 
 const admin = require('firebase-admin');
@@ -23,7 +24,6 @@ class MaintenanceService {
     this.onlineSockets = onlineSockets;
     this.io = io;
 
-    // Start the checker. It will no-op quickly when nothing is offering.
     if (this.intervalId) clearInterval(this.intervalId);
 
     this.intervalId = setInterval(() => {
@@ -42,18 +42,59 @@ class MaintenanceService {
     }
   }
 
-  async _runCheck() {
-    // Fast path: use in-memory cache – only hospitals that currently offer healing
+  /**
+   * Process overdue maintenance.
+   * @param {string|null} ownerEmail – if provided, only that owner is processed.
+   *                                   if null, every owner with overdue hospitals is processed.
+   * Safe to call on server start and on player reconnect.
+   */
+  async catchUpForOwner(ownerEmail = null) {
+    const now = Date.now();
     const offering = [];
+
     for (const [id, hospital] of hospitalRepository.cache) {
-      if (hospital.offerInjuryHealing === true && hospital.ownerEmail) {
+      if (hospital.offerInjuryHealing !== true || !hospital.ownerEmail) continue;
+      if (ownerEmail && hospital.ownerEmail !== ownerEmail) continue;
+
+      const next = hospital.nextMaintenanceTime;
+      // Due if missing or already in the past
+      if (!next || next <= now) {
         offering.push({ id, hospital });
       }
     }
 
     if (offering.length === 0) return;
 
-    // Group by owner
+    await this._processOffering(offering);
+  }
+
+  async _runCheck() {
+    // Periodic tick: treat any hospital whose nextMaintenanceTime is due (or missing)
+    // as eligible. This makes the interval itself catch-up safe.
+    const now = Date.now();
+    const offering = [];
+
+    for (const [id, hospital] of hospitalRepository.cache) {
+      if (hospital.offerInjuryHealing !== true || !hospital.ownerEmail) continue;
+
+      const next = hospital.nextMaintenanceTime;
+      if (!next || next <= now) {
+        offering.push({ id, hospital });
+      }
+    }
+
+    if (offering.length === 0) return;
+
+    await this._processOffering(offering);
+  }
+
+  /**
+   * Shared payment logic used by both the periodic checker and catch-up.
+   * Groups by owner, pays cheapest-first, writes transaction docs,
+   * advances nextMaintenanceTime, emits live updates when the owner is online,
+   * and auto-disables hospitals that cannot be paid.
+   */
+  async _processOffering(offering) {
     const hospitalsByOwner = {};
     for (const item of offering) {
       const email = item.hospital.ownerEmail;
@@ -81,7 +122,6 @@ class MaintenanceService {
           const toDisableThisOwner = [];
           const hospitalsPaid = [];
 
-          // Sort by fee ascending → pay cheapest first (exact original)
           const hospitalsWithFees = ownerHospitals
             .map(({ id, hospital }) => ({
               id,
@@ -146,16 +186,17 @@ class MaintenanceService {
 
           hospitalsToDisable.push(...txResult.hospitalsToDisable);
 
-          // Reset nextMaintenanceTime for every hospital that was paid
+          // Advance nextMaintenanceTime for every hospital that was paid
           if (txResult.hospitalsPaid && txResult.hospitalsPaid.length > 0) {
+            const nextTime = Date.now() + MAINTENANCE_CHECK_INTERVAL_MS;
             for (const hospitalId of txResult.hospitalsPaid) {
               await hospitalRepository.update(hospitalId, (h) => {
-                h.nextMaintenanceTime = Date.now() + MAINTENANCE_CHECK_INTERVAL_MS;
+                h.nextMaintenanceTime = nextTime;
               });
             }
           }
 
-          // Notify owner with fresh stats + live transaction entries
+          // Notify owner if online
           const socket = this.onlineSockets.get(txResult.displayName);
           if (socket && txResult.totalDeducted > 0) {
             const freshDoc = await this.db.collection('players').doc(ownerEmail).get();
@@ -163,7 +204,6 @@ class MaintenanceService {
               const freshData = freshDoc.data();
               socket.emit('update-stats', prepareForClient(freshData));
 
-              // Emit new-transaction so the dashboard history updates live
               const includeTs = hasAdvancedBookkeeping(freshData);
               for (const paid of txResult.paidHospitals) {
                 const payload = {
@@ -195,7 +235,6 @@ class MaintenanceService {
         `[HOSPITAL MAINT] Auto-disabled Injury Healing on ${hospitalsToDisable.length} hospital(s).`
       );
 
-      // Notify affected owners (deduplicated)
       const notifiedOwners = new Set();
       for (const item of hospitalsToDisable) {
         if (notifiedOwners.has(item.ownerEmail)) continue;

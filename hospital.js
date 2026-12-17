@@ -111,6 +111,10 @@ function startHospitalMaintenanceChecker(db, deps) {
   return hospitalManager.startMaintenanceChecker(db, deps);
 }
 
+async function catchUpHospitalMaintenanceForOwner(ownerEmail = null) {
+  return hospitalManager.catchUpMaintenanceForOwner(ownerEmail);
+}
+
 function calculateMaintenanceFee(healingDurationMs) {
   return hospitalManager.calculateMaintenanceFee(healingDurationMs);
 }
@@ -241,6 +245,7 @@ module.exports = {
   handleReleaseHospital,
   handleUpdateHospitalService,
   startHospitalMaintenanceChecker,
+  catchUpHospitalMaintenanceForOwner,
   handleStartPrivateHealing,
   handleClaimPrivateHealing,
   handleUpdateHospitalHealCost,

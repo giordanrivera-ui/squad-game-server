@@ -377,7 +377,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                               if (hasBullets) ...[
                                 if (hasStolenWeapon || hasEpinephrine) const SizedBox(width: 32),
                                 Transform.translate(
-                                  offset: Offset(0, -12),
+                                  offset: Offset(0, -8),
                                   child: Stack(
                                     alignment: Alignment.center,
                                     children: [

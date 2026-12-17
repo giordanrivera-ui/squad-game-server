@@ -28,7 +28,8 @@ const { weaponTemplates, handleRequestWeapons, handlePurchaseWeapons } = require
 const { vehicleTemplates, handleRequestVehicles, handlePurchaseVehicles } = require('./vehicles.js');
 const { startTaxiScheduler, registerTaxiHandlers, taxiService, scheduler } = require('./taxi');
 const { startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH, handleUpdateHospitalStaminaCost, handleUpdateHospitalConstitutionCost, handlePurchaseEnhancedStamina, 
-  handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership} = require('./hospital.js');
+  handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership,
+  catchUpHospitalMaintenanceForOwner} = require('./hospital.js');
 const { hospitalCounts } = require('./hospital_constants.js');
 const { handleInitiateSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
 const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect, registerCourseHandlers } = require('./courses.js');
@@ -399,6 +400,9 @@ const onlineSockets = new Map();
 
     await startTaxiScheduler(db, { onlineSockets });
     startHospitalMaintenanceChecker(db, { onlineSockets, io });
+
+    // Catch up any maintenance that became due while the server was down
+    await catchUpHospitalMaintenanceForOwner(null);
   } catch (err) {
     console.error('[STARTUP] Failed to start auto-checkers:', err);
   }
@@ -695,6 +699,12 @@ io.on('connection', (socket) => {
       await catchUpCourseEffectsOnConnect(db, email, onlineSockets);
     } catch (err) {
       console.error('[COURSE] Connect catch-up failed:', err.message || err);
+    }
+
+    try {
+      await catchUpHospitalMaintenanceForOwner(email);
+    } catch (err) {
+      console.error('[HOSPITAL MAINT] Connect catch-up failed:', err);
     }
 
     // Taxi catch-up + inject live state into init payload

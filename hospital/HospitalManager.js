@@ -147,6 +147,10 @@ class HospitalManager {
     return maintenanceService.start(db, deps);
   }
 
+  catchUpMaintenanceForOwner(ownerEmail = null) {
+    return maintenanceService.catchUpForOwner(ownerEmail);
+  }
+
   // ---------- Helpers used by old API ----------
   getAllOwnership() {
     return hospitalRepository.getAllOwnership();
