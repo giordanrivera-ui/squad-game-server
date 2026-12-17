@@ -608,6 +608,19 @@ opportunities.set(p.displayName, opportunityObj);
       && (level === 'mid' || level === 'high')
       && Math.random() < 0.5;
 
+    // Server-authoritative decision prompt (currently only for Attack military barracks)
+    let decisionPrompt = null;
+    if (requiresDecision && operation === "Attack military barracks") {
+      const roll = Math.random();
+      if (roll < 0.35) {
+        decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with a Mossberg 590 Shotgun";
+      } else if (roll < 0.70) {
+        decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with a Remington R1 Enhanced";
+      } else {
+        decisionPrompt = "You notice a Corolla with the keys in the drivers seat.";
+      }
+    }
+
     socket.emit('operation-result', {
       operation,
       money: outcome.money,
@@ -621,7 +634,8 @@ opportunities.set(p.displayName, opportunityObj);
       epinephrine: outcome.epinephrine,
       bpc157: outcome.bpc157,
       bulletsStolen: outcome.bulletsStolen,
-      requiresDecision
+      requiresDecision,
+      decisionPrompt
     });
 
     socket.emit('update-stats', prepareForClient(p));

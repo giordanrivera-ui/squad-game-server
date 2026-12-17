@@ -7,12 +7,14 @@ class OperationDecisionOverlay extends StatefulWidget {
   final VoidCallback onDismiss;
   final VoidCallback? onLeftTap;
   final VoidCallback? onRightTap;
+  final String? prompt;
 
   const OperationDecisionOverlay({
     super.key,
     required this.onDismiss,
     this.onLeftTap,
     this.onRightTap,
+    this.prompt,
   });
 
   @override
@@ -93,6 +95,18 @@ class _OperationDecisionOverlayState extends State<OperationDecisionOverlay>
                           color: Colors.white,
                         ),
                       ),
+                      if (widget.prompt != null && widget.prompt!.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        Text(
+                          widget.prompt!,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            color: Colors.white70,
+                            height: 1.35,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
                       const SizedBox(height: 24),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,

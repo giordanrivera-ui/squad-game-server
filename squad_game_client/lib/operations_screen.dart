@@ -113,6 +113,7 @@ class _OperationsScreenState extends State<OperationsScreen>
         _operationDecisionOverlay?.remove();
         _operationDecisionOverlay = OverlayEntry(
           builder: (context) => OperationDecisionOverlay(
+            prompt: map['decisionPrompt'] as String?,
             onDismiss: () {
               _operationDecisionOverlay?.remove();
               _operationDecisionOverlay = null;
