@@ -403,6 +403,10 @@ const onlineSockets = new Map();
 
     // Catch up any maintenance that became due while the server was down
     await catchUpHospitalMaintenanceForOwner(null);
+
+    // Schedule precise timers for hospitals that still have a future due time
+    const { maintenanceService } = require('./hospital/services/MaintenanceService');
+    maintenanceService.scheduleAllFuture();
   } catch (err) {
     console.error('[STARTUP] Failed to start auto-checkers:', err);
   }

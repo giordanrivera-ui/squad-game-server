@@ -21,6 +21,7 @@ const {
 const { hospitalRepository } = require('./HospitalRepository');
 const { timerService } = require('./TimerService');
 const { flushHospitalIncomeBufferForHospital } = require('./HospitalIncomeBuffer');
+const { maintenanceService } = require('./MaintenanceService');
 
 class OwnershipService {
   async claimHospital(socket, data) {
@@ -94,6 +95,7 @@ class OwnershipService {
 
       // Only cancel timers after the claim has successfully committed
       timerService.cancelAllForHospital(docId);
+      maintenanceService.cancelMaintenance(docId);
 
       socket.emit('hospital-claim-result', {
         success: true,
@@ -154,6 +156,7 @@ class OwnershipService {
 
       // Only reached if the transaction succeeded
       timerService.cancelAllForHospital(docId);
+      maintenanceService.cancelMaintenance(docId);
 
       const db = hospitalRepository.db;
       if (db) {
@@ -222,8 +225,17 @@ class OwnershipService {
 
       console.log(`[HOSPITAL] ${email} updated ${field} on ${docId} → ${value}`);
 
-      if (field === 'offerInjuryHealing' && value === false) {
-        console.log(`[HOSPITAL] Injury Healing turned OFF for ${docId} — maintenance fee stopped`);
+      // Precise maintenance timer
+      if (field === 'offerInjuryHealing') {
+        if (value === true) {
+          const h = hospitalRepository.get(docId);
+          if (h?.nextMaintenanceTime) {
+            maintenanceService.scheduleMaintenance(docId, h.nextMaintenanceTime);
+          }
+        } else {
+          maintenanceService.cancelMaintenance(docId);
+          console.log(`[HOSPITAL] Injury Healing turned OFF for ${docId} — maintenance fee stopped`);
+        }
       }
     } catch (err) {
       socket.emit('error', { message: err.message || 'Update failed.' });

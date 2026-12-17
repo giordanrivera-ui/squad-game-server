@@ -10,6 +10,7 @@ const admin = require('firebase-admin');
 const { getAvailableBalance, prepareForClient, hasAdvancedBookkeeping } = require('../../utils');
 const { MAINTENANCE_CHECK_INTERVAL_MS } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
+const { timerService } = require('./TimerService');
 
 class MaintenanceService {
   constructor() {
@@ -34,6 +35,40 @@ class MaintenanceService {
     }, MAINTENANCE_CHECK_INTERVAL_MS);
 
     console.log('[HOSPITAL MAINT] Maintenance checker started (every 20 minutes)');
+  }
+
+  /**
+   * Schedule a precise one-shot timer for a single hospital.
+   * Safe to call repeatedly — TimerService cancels any previous timer for the same key.
+   */
+  scheduleMaintenance(hospitalId, nextTime) {
+    if (!hospitalId || !nextTime || nextTime <= Date.now()) return;
+    const key = `maint:${hospitalId}`;
+    timerService.schedule(key, nextTime, async () => {
+      const hospital = hospitalRepository.get(hospitalId);
+      const ownerEmail = hospital?.ownerEmail || null;
+      if (ownerEmail) {
+        await this.catchUpForOwner(ownerEmail);
+      }
+    });
+  }
+
+  cancelMaintenance(hospitalId) {
+    if (!hospitalId) return;
+    timerService.cancel(`maint:${hospitalId}`);
+  }
+
+  /**
+   * After startup catch-up has run, schedule precise timers for every
+   * hospital that still has a future nextMaintenanceTime.
+   */
+  scheduleAllFuture() {
+    const now = Date.now();
+    for (const [id, hospital] of hospitalRepository.cache) {
+      if (hospital.offerInjuryHealing === true && hospital.nextMaintenanceTime > now) {
+        this.scheduleMaintenance(id, hospital.nextMaintenanceTime);
+      }
+    }
   }
 
   stop() {
@@ -208,6 +243,8 @@ class MaintenanceService {
               await hospitalRepository.update(hospitalId, (h) => {
                 h.nextMaintenanceTime = nextTime;
               });
+              // Schedule the next precise timer
+              this.scheduleMaintenance(hospitalId, nextTime);
             }
           }
 
@@ -246,6 +283,7 @@ class MaintenanceService {
           h.offerInjuryHealing = false;
           h.nextMaintenanceTime = null;
         });
+        this.cancelMaintenance(item.id);
       }
 
       console.log(

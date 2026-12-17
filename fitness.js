@@ -35,10 +35,25 @@ function updateMaxHealth(player) {
   return player;
 }
 
+const trainingCooldowns = new Map(); // email → last allowed training timestamp
+const TRAINING_COOLDOWN_MS = 2000;
+
 function registerFitnessHandlers(socket, { db, logTransaction }) {
   socket.on('perform-training', async (data) => {
     const email = socket.data.email;
     if (!email || !data.type) return;
+
+    // Rate limit: 1 training every 2 seconds
+    const now = Date.now();
+    const last = trainingCooldowns.get(email) || 0;
+    if (now - last < TRAINING_COOLDOWN_MS) {
+      socket.emit('training-result', {
+        success: false,
+        message: 'You need a short rest between training sessions.'
+      });
+      return;
+    }
+    trainingCooldowns.set(email, now);
 
     const docRef = db.collection('players').doc(email);
     const doc = await docRef.get();
