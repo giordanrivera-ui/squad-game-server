@@ -1091,11 +1091,8 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
     await handlePayPropertyTax(db, socket);
   });
 
-  // ==================== ALLOCATE ATTRIBUTE POINTS ====================
   socket.on('allocate-attribute', async (data) => {
-    await handleAllocateAttribute(db, socket, data, {
-      recalculateOverallPower, syncPartyMemberMarksmanship, onlineSockets
-    });
+    await handleAllocateAttribute(db, socket, data, { recalculateOverallPower, syncPartyMemberMarksmanship, onlineSockets });
   });
 
   socket.on('claim-income', async () => {await handleClaimIncome(db, socket);});

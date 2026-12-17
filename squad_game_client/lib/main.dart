@@ -723,6 +723,22 @@ if (hasHealing && healingEndTime != null) {
   }
 }
 
+// Prison
+final int? prisonEndTime = stats['prisonEndTime'] as int?;
+final bool hasPrison = 
+    prisonEndTime != null && prisonEndTime > SocketService().currentServerTime;
+
+String? prisonRemainingText;
+if (hasPrison && prisonEndTime != null) {
+  final remainingMs = prisonEndTime - SocketService().currentServerTime;
+  if (remainingMs > 0) {
+    final remainingSeconds = (remainingMs / 1000).ceil();
+    final minutes = remainingSeconds ~/ 60;
+    final seconds = remainingSeconds % 60;
+    prisonRemainingText = '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+}
+
           // ==================== NET WORTH (SERVER-AUTHORITATIVE) ====================
           // Server only includes netWorth when the player has completed Advanced Bookkeeping.
           // Client displays it only when the field is present.
@@ -737,6 +753,8 @@ if (hasHealing && healingEndTime != null) {
                 staminaRemainingText: staminaRemainingText,
                 hasHealing: hasHealing,
                 healingRemainingText: healingRemainingText,
+                hasPrison: hasPrison,
+                prisonRemainingText: prisonRemainingText,
                 onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
                 onDeveloperOptionsPressed: _showDeveloperOptions,
               ),

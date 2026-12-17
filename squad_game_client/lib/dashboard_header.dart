@@ -9,6 +9,8 @@ class DashboardHeader extends StatelessWidget {
   final String? staminaRemainingText;
   final bool hasHealing;                    // NEW
   final String? healingRemainingText;       // NEW
+  final bool hasPrison;
+  final String? prisonRemainingText;
   final VoidCallback onMenuPressed;
   final VoidCallback? onDeveloperOptionsPressed;
 
@@ -20,6 +22,8 @@ class DashboardHeader extends StatelessWidget {
     this.staminaRemainingText,
     required this.hasHealing,
     this.healingRemainingText,
+    required this.hasPrison,
+    this.prisonRemainingText,
     required this.onMenuPressed,
     this.onDeveloperOptionsPressed,
   });
@@ -260,6 +264,28 @@ class DashboardHeader extends StatelessWidget {
                   const Icon(Icons.whatshot, size: 20, color: Colors.red),
                   const SizedBox(width: 4),
                   Text('${stats['kills'] ?? 0}', style: const TextStyle(fontSize: 16, color: Colors.white)),
+
+                  // Prison timer
+                  if (hasPrison) ...[
+                    const SizedBox(width: 10),
+                    Tooltip(
+                      message: 'Time remaining in prison',
+                      waitDuration: const Duration(milliseconds: 400),
+                      child: const Icon(Icons.lock, color: Colors.grey, size: 20),
+                    ),
+                    if (prisonRemainingText != null)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: Text(
+                          prisonRemainingText!,
+                          style: const TextStyle(
+                            color: Colors.grey,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                  ],
                 ],
               ),
             ],

@@ -17,6 +17,7 @@ class MaintenanceService {
     this.db = null;
     this.onlineSockets = null;
     this.io = null;
+    this.processingOwners = new Set(); // single-flight lock per owner
   }
 
   start(db, { onlineSockets, io }) {
@@ -105,9 +106,23 @@ class MaintenanceService {
     const hospitalsToDisable = [];
 
     for (const [ownerEmail, ownerHospitals] of Object.entries(hospitalsByOwner)) {
+      // Single-flight: skip if another catch-up is already processing this owner
+      if (this.processingOwners.has(ownerEmail)) {
+        console.log(`[HOSPITAL MAINT] Skipping concurrent catch-up for ${ownerEmail}`);
+        continue;
+      }
+      this.processingOwners.add(ownerEmail);
+
       const ownerRef = this.db.collection('players').doc(ownerEmail);
 
       try {
+        // Re-validate under the lock – drop hospitals whose timer was already advanced
+        const now = Date.now();
+        const stillDue = ownerHospitals.filter(({ hospital }) => {
+          const next = hospital.nextMaintenanceTime;
+          return !next || next <= now;
+        });
+        if (stillDue.length === 0) continue;
         const txResult = await this.db.runTransaction(async (transaction) => {
           const ownerSnap = await transaction.get(ownerRef);
           if (!ownerSnap.exists) {
@@ -122,7 +137,7 @@ class MaintenanceService {
           const toDisableThisOwner = [];
           const hospitalsPaid = [];
 
-          const hospitalsWithFees = ownerHospitals
+          const hospitalsWithFees = stillDue
             .map(({ id, hospital }) => ({
               id,
               hospital,
@@ -219,6 +234,8 @@ class MaintenanceService {
         }
       } catch (err) {
         console.error(`[HOSPITAL MAINT] Transaction failed for owner ${ownerEmail}:`, err);
+      } finally {
+        this.processingOwners.delete(ownerEmail);
       }
     }
 
