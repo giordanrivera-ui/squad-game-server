@@ -1,4 +1,4 @@
-function getPrisonChance(level, exp) {
+function getPrisonChance(level, exp, overallPower = 0) {
   let prisonChance;
 
   if (level === "mid") {
@@ -58,6 +58,11 @@ function getPrisonChance(level, exp) {
     if (exp > 25864) prisonChance = 0.08;
     if (exp > 31514) prisonChance = 0.07;
     if (exp > 38214) prisonChance = 0.06;
+  }
+
+  // High power reduces prison chance by 2 percentage points
+  if (overallPower > 610) {
+    prisonChance = Math.max(0, prisonChance - 0.02);
   }
 
   return prisonChance;

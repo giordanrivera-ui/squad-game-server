@@ -5,12 +5,14 @@ function handleBrokenBone(player, level, message) {
   // === Chance to break a bone this operation ===
   let brokenBoneChance = 0;
 
+  const highStrength = (player.strength || 0) >= 20;
+
   if (level === "low") {
-    brokenBoneChance = 0.05;
+    brokenBoneChance = highStrength ? 0.03 : 0.05;
   } else if (level === "mid") {
-    brokenBoneChance = 0.09;
+    brokenBoneChance = highStrength ? 0.07 : 0.09;
   } else if (level === "high") {
-    brokenBoneChance = 0.14;
+    brokenBoneChance = highStrength ? 0.12 : 0.14;
   }
 
   if (!player.hasBrokenBone && brokenBoneChance > 0 && Math.random() < brokenBoneChance) {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'socket_service.dart';
 import 'dart:async';
 import 'operation_result_overlay.dart';
+import 'operation_decision_overlay.dart';
 import 'package:flutter/services.dart';
 import 'special_ops_tab.dart';
 import 'game_header.dart';
@@ -73,35 +74,58 @@ class _OperationsScreenState extends State<OperationsScreen>
   }
 
   OverlayEntry? _operationResultOverlay;
+  OverlayEntry? _operationDecisionOverlay;
+
+  void _showOperationResult(Map<String, dynamic> data) {
+    _operationResultOverlay?.remove();
+
+    _operationResultOverlay = OverlayEntry(
+      builder: (context) => OperationResultOverlay(
+        operation: data['operation'] ?? 'Operation',
+        money: data['money'] ?? 0,
+        message: data['message'] ?? 'Operation successful!',
+        actualDamage: data['actualDamage'] ?? 0,
+        totalDefense: data['totalDefense'] ?? 0,
+        stolenWeapon: data['stolenWeapon'],
+        epinephrine: data['epinephrine'],
+        bulletsStolen: data['bulletsStolen'] ?? 0,
+        onDismiss: () {
+          _operationResultOverlay?.remove();
+          _operationResultOverlay = null;
+        },
+      ),
+    );
+
+    Overlay.of(context).insert(_operationResultOverlay!);
+    HapticFeedback.mediumImpact();
+  }
 
   void _onOperationResult(dynamic data) {
     if (data == null || !mounted) return;
 
     final bool success = data['isCaught'] != true;
+    final map = Map<String, dynamic>.from(data as Map);
 
     if (success) {
-      _operationResultOverlay?.remove();
+      final bool requiresDecision = map['requiresDecision'] == true;
 
-      _operationResultOverlay = OverlayEntry(
-        builder: (context) => OperationResultOverlay(
-          operation: data['operation'] ?? 'Operation',
-          money: data['money'] ?? 0,
-          message: data['message'] ?? 'Operation successful!',
-          actualDamage: data['actualDamage'] ?? 0,
-          totalDefense: data['totalDefense'] ?? 0,
-          stolenWeapon: data['stolenWeapon'],
-          epinephrine: data['epinephrine'],
-          bpc157: data['bpc157'],
-          bulletsStolen: data['bulletsStolen'] ?? 0,
-          onDismiss: () {
-            _operationResultOverlay?.remove();
-            _operationResultOverlay = null;
-          },
-        ),
-      );
-
-      Overlay.of(context).insert(_operationResultOverlay!);
-      HapticFeedback.mediumImpact();
+      if (requiresDecision) {
+        _operationDecisionOverlay?.remove();
+        _operationDecisionOverlay = OverlayEntry(
+          builder: (context) => OperationDecisionOverlay(
+            onDismiss: () {
+              _operationDecisionOverlay?.remove();
+              _operationDecisionOverlay = null;
+              // Either shape chosen — show the normal reward as usual
+              _showOperationResult(map);
+            },
+          ),
+        );
+        Overlay.of(context).insert(_operationDecisionOverlay!);
+        HapticFeedback.mediumImpact();
+      } else {
+        _showOperationResult(map);
+      }
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -131,6 +155,7 @@ class _OperationsScreenState extends State<OperationsScreen>
     _tabController.dispose();
     SocketService().socket?.off('operation-result', _onOperationResult);
     _operationResultOverlay?.remove();
+    _operationDecisionOverlay?.remove();
     super.dispose();
   }
 

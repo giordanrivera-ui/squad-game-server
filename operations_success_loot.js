@@ -60,6 +60,11 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         if (exp > 31514) stealChance = 0.82;
         if (exp > 38214) stealChance = 0.89;
 
+        // High power (+2% steal chance)
+        if ((p.overallPower || 0) > 610) {
+          stealChance = Math.min(1, stealChance + 0.02);
+        }
+
         if (Math.random() < stealChance) {
             let knifeThreshold = 30, batThreshold = 55, macheteThreshold = 75, maulThreshold = 95;
 
@@ -103,18 +108,52 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         if (exp > 31514) stealChance = 0.82;
         if (exp > 38214) stealChance = 0.86;
 
+        // High power (+2% steal chance)
+        if ((p.overallPower || 0) > 610) {
+          stealChance = Math.min(1, stealChance + 0.02);
+        }
+
         if (Math.random() < stealChance) {
             const isEichenwald = p.location === "Eichenwald";
             let glockThreshold, remingtonThreshold, waltherThreshold, mossbergThreshold, mp5Threshold, ump5Threshold;
 
             if (isEichenwald) {
-            if (exp <= 3514) { glockThreshold = 38; remingtonThreshold = 60; waltherThreshold = 75; mossbergThreshold = 91; mp5Threshold = 97; ump5Threshold = 100; }
-            else if (exp <= 10214) { glockThreshold = 25; remingtonThreshold = 47; waltherThreshold = 65; mossbergThreshold = 85; mp5Threshold = 95; ump5Threshold = 100; }
-            else { glockThreshold = 16; remingtonThreshold = 28; waltherThreshold = 50; mossbergThreshold = 70; mp5Threshold = 88; ump5Threshold = 100; }
+              if (exp <= 3514) { 
+                glockThreshold = 35; // 35%
+                remingtonThreshold = 56; // 21%
+                waltherThreshold = 72; // 16%
+                mossbergThreshold = 90; // 18%
+                mp5Threshold = 96; // 6%
+                ump5Threshold = 100; } // 4%
+              else if (exp <= 10214) { 
+                glockThreshold = 23; // 23%
+                remingtonThreshold = 43; // 20%
+                waltherThreshold = 63; // 20%
+                mossbergThreshold = 83; // 20%
+                mp5Threshold = 94; // 11%
+                ump5Threshold = 100; } // 6%
+              else { 
+                glockThreshold = 12; // 12%
+                remingtonThreshold = 23; // 11%
+                waltherThreshold = 46; // 23%
+                mossbergThreshold = 68; // 22%
+                mp5Threshold = 88; // 20%
+                ump5Threshold = 100; } // 12%
             } else {
-            glockThreshold = 42; remingtonThreshold = 72; mossbergThreshold = 91; mp5Threshold = 97;
-            if (exp > 3514) { glockThreshold = 33; remingtonThreshold = 63; mossbergThreshold = 85; mp5Threshold = 95; }
-            if (exp > 10214) { glockThreshold = 24; remingtonThreshold = 48; mossbergThreshold = 70; mp5Threshold = 88; }
+                glockThreshold = 42; 
+                remingtonThreshold = 72; 
+                mossbergThreshold = 91; 
+                mp5Threshold = 97;
+              if (exp > 3514) { 
+                glockThreshold = 33; 
+                remingtonThreshold = 63; 
+                mossbergThreshold = 85; 
+                mp5Threshold = 95; }
+              if (exp > 10214) { 
+                glockThreshold = 24; 
+                remingtonThreshold = 48; 
+                mossbergThreshold = 70; 
+                mp5Threshold = 88; }
             }
 
             const rand = Math.random() * 100;
@@ -210,7 +249,12 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
       if (exp > 31514) stealChance = 0.57;
       if (exp > 38214) stealChance = 0.61;
 
-      if (Math.random() < stealChance) {
+        // High power (+2% steal chance)
+        if ((p.overallPower || 0) > 610) {
+          stealChance = Math.min(1, stealChance + 0.02);
+        }
+
+        if (Math.random() < stealChance) {
         const isVostokgrad = p.location === "Vostokgrad";
         let ump5Threshold, ak74Threshold, brenThreshold, carbineThreshold, scarThreshold, m16Threshold;
 
@@ -261,7 +305,12 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
       if (exp > 31514) stealChance = 0.52;
       if (exp > 38214) stealChance = 0.56;
 
-      if (Math.random() < stealChance) {
+        // High power (+2% steal chance)
+        if ((p.overallPower || 0) > 610) {
+          stealChance = Math.min(1, stealChance + 0.02);
+        }
+
+        if (Math.random() < stealChance) {
         let m4Threshold, scarThreshold, m16Threshold, m24Threshold;
         if (exp <= 3514) { m4Threshold = 45; scarThreshold = 75; m16Threshold = 91; m24Threshold = 100; }
         else if (exp <= 10214) { m4Threshold = 38; scarThreshold = 68; m16Threshold = 89; m24Threshold = 100; }

@@ -211,7 +211,7 @@ function resolveOperation(p, operation, level, exp) {
   }
 
   // PRISON CHANCE =====================================================
-  const prisonChance = getPrisonChance(level, exp);
+  const prisonChance = getPrisonChance(level, exp, p.overallPower || 0);
   const isCaught = Math.random() < prisonChance;
 
   // Calculate defense and actual damage ONLY ONCE for the whole operation
@@ -603,6 +603,11 @@ opportunities.set(p.displayName, opportunityObj);
       await logTransaction(socket, outcome.money, operation, p, docRef);
     }
 
+    // 50% chance a successful mid/high op requires a decision before the reward is shown
+    const requiresDecision = !outcome.isCaught
+      && (level === 'mid' || level === 'high')
+      && Math.random() < 0.5;
+
     socket.emit('operation-result', {
       operation,
       money: outcome.money,
@@ -615,7 +620,8 @@ opportunities.set(p.displayName, opportunityObj);
       stolenWeapon: outcome.stolenWeapon,
       epinephrine: outcome.epinephrine,
       bpc157: outcome.bpc157,
-      bulletsStolen: outcome.bulletsStolen
+      bulletsStolen: outcome.bulletsStolen,
+      requiresDecision
     });
 
     socket.emit('update-stats', prepareForClient(p));
