@@ -259,9 +259,27 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         let ump5Threshold, ak74Threshold, brenThreshold, carbineThreshold, scarThreshold, m16Threshold;
 
         if (isVostokgrad) {
-          if (exp <= 3514) { ump5Threshold = 42; ak74Threshold = 64; brenThreshold = 76; carbineThreshold = 92; scarThreshold = 98; m16Threshold = 100; }
-          else if (exp <= 10214) { ump5Threshold = 32; ak74Threshold = 55; brenThreshold = 70; carbineThreshold = 88; scarThreshold = 96; m16Threshold = 100; }
-          else { ump5Threshold = 25; ak74Threshold = 45; brenThreshold = 63; carbineThreshold = 82; scarThreshold = 94; m16Threshold = 100; }
+          if (exp <= 3514) { 
+            ump5Threshold = 42; 
+            ak74Threshold = 64; 
+            brenThreshold = 76; 
+            carbineThreshold = 92; 
+            scarThreshold = 98; 
+            m16Threshold = 100; }
+          else if (exp <= 10214) { 
+            ump5Threshold = 32; 
+            ak74Threshold = 55; 
+            brenThreshold = 70; 
+            carbineThreshold = 88; 
+            scarThreshold = 96; 
+            m16Threshold = 100; }
+          else { 
+            ump5Threshold = 25; 
+            ak74Threshold = 45; 
+            brenThreshold = 63; 
+            carbineThreshold = 82; 
+            scarThreshold = 94; 
+            m16Threshold = 100; }
         } else {
           ump5Threshold = 46; ak74Threshold = 75; carbineThreshold = 92; scarThreshold = 98;
           if (exp > 3514) { ump5Threshold = 38; ak74Threshold = 68; carbineThreshold = 88; scarThreshold = 96; }
@@ -312,7 +330,11 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
 
         if (Math.random() < stealChance) {
         let m4Threshold, scarThreshold, m16Threshold, m24Threshold;
-        if (exp <= 3514) { m4Threshold = 45; scarThreshold = 75; m16Threshold = 91; m24Threshold = 100; }
+        if (exp <= 3514) { 
+            m4Threshold = 45; 
+            scarThreshold = 75; 
+            m16Threshold = 91; 
+            m24Threshold = 100; }
         else if (exp <= 10214) { m4Threshold = 38; scarThreshold = 68; m16Threshold = 89; m24Threshold = 100; }
         else { m4Threshold = 34; scarThreshold = 65; m16Threshold = 86; m24Threshold = 100; }
 
