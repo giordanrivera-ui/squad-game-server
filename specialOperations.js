@@ -1,5 +1,6 @@
 const admin = require('firebase-admin');
 const { getRankTitle, prepareForClient } = require('./utils.js');
+const { weaponTemplates } = require('./weapons.js');
 
 // ====================== SPECIAL OPERATIONS MODULE ======================
 const specialOperationConfigs = {
@@ -16,6 +17,24 @@ const specialOperationConfigs = {
     maxPlayers: 5
   }
 };
+
+// ==================== SPECIAL OP COOLDOWN ====================
+// After an op is executed (success or failure), every crew member must wait
+// this long before starting, joining or being invited to another special op.
+const SPECIAL_OP_COOLDOWN_MS = 2 * 60 * 1000;
+
+// Milliseconds left on a player's special op cooldown (0 when free).
+function getSpecialOpCooldownRemaining(playerData, now = Date.now()) {
+  return Math.max(0, (Number(playerData?.specialOpCooldownUntil) || 0) - now);
+}
+
+// "1m 32s" / "45s"
+function formatCooldown(ms) {
+  const totalSeconds = Math.ceil(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}
 
 // Helper to create a fresh party object
 function createSpecialOperationParty(operation, email, displayName, experience = 0, photoURL = '', marksmanship = 0, completedCourses = []) {
@@ -144,6 +163,15 @@ async function handleInitiateSpecialOp(db, socket, data, logTransaction) {
     return;
   }
 
+  const cooldownLeft = getSpecialOpCooldownRemaining(p);
+  if (cooldownLeft > 0) {
+    socket.emit('special-op-initiated', {
+      success: false,
+      message: `You can take part in another special operation in ${formatCooldown(cooldownLeft)}.`
+    });
+    return;
+  }
+
   const cost = 100;
   if ((p.balance || 0) < cost) {
     socket.emit('special-op-initiated', { 
@@ -225,6 +253,15 @@ async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) 
     return;
   }
   const joinerData = joinerDoc.data();
+
+  const joinerCooldownLeft = getSpecialOpCooldownRemaining(joinerData);
+  if (joinerCooldownLeft > 0) {
+    socket.emit('special-op-join-result', {
+      success: false,
+      message: `You can take part in another special operation in ${formatCooldown(joinerCooldownLeft)}.`
+    });
+    return;
+  }
 
   const joinerExp = joinerData.experience || 0;
   const joinerMarksmanship = joinerData.marksmanship || 0;
@@ -712,15 +749,15 @@ async function handleLeaveSpecialOp(db, socket, deps = {}) {
 const SPECIAL_OP_SUCCESS_TIERS = {
   "Raid cartel supply line": {
     minPower: [600, 900, 1200, 1500, 1800, 2100],
-    chances:  [20,  30,  45,   60,   75,   90,   96]
+    chances:  [40,  55,  70,   82,   92,   95,   100]
   },
   "Bank Heist": {
     minPower: [1000, 1400, 1800, 2200, 2600, 3000, 3400],
-    chances:  [20,   27,   40,   53,   65,   77,   87,   91]
+    chances:  [30,   55,   65,   75,   85,   90,   94,   95]
   },
   "Siege military base": {
     minPower: [1600, 2100, 2600, 3100, 3600, 4100, 4600],
-    chances:  [18,   23,   33,   45,   57,   69,   79,   81]
+    chances:  [25,   55,   70,   80,   85,   90,   92,   94]
   }
 };
 
@@ -734,10 +771,63 @@ function getSpecialOpSuccessChance(operation, overallPower) {
   return tiers.chances[tier];
 }
 
+// ==================== SPECIAL OP WEAPON LOOT ====================
+// On a successful op, a 1-100 dice decides how many crew members steal a gun.
+// The tier is the highest one whose minPower the crew reaches (crews above the
+// last tier use the last tier; crews below the first get no guns).
+// Dice below oneAt: no guns. oneAt or more: 1 gun. twoAt or more: 2 guns.
+// threeAt or more: 3 guns (capped at the crew size).
+const SPECIAL_OP_WEAPON_LOOT = {
+  "Raid cartel supply line": {
+    weapon: 'M16A4',
+    tiers: [
+      { minPower: 1550, oneAt: 60, twoAt: 80, threeAt: 90 }, // 1550-1749
+      { minPower: 1750, oneAt: 50, twoAt: 70, threeAt: 85 }, // 1750-1799
+      { minPower: 1800, oneAt: 40, twoAt: 55, threeAt: 80 }, // 1800-1849
+      { minPower: 1850, oneAt: 30, twoAt: 50, threeAt: 75 }, // 1850-1899
+      { minPower: 1900, oneAt: 20, twoAt: 40, threeAt: 65 }  // 1900-1949 (and above)
+    ]
+  }
+};
+
+// Rolls the loot dice. Returns { weapon, roll, count } or null when the op has
+// no weapon loot or the crew is below the first tier.
+function rollSpecialOpWeaponLoot(operation, overallPower, crewSize) {
+  const loot = SPECIAL_OP_WEAPON_LOOT[operation];
+  if (!loot) return null;
+
+  const power = Number(overallPower) || 0;
+  let tier = null;
+  for (const t of loot.tiers) if (power >= t.minPower) tier = t;
+  if (!tier) return null;
+
+  const template = weaponTemplates.find(w => w.name === loot.weapon);
+  if (!template) return null;
+
+  const roll = Math.floor(Math.random() * 100) + 1; // 1-100
+  let count = 0;
+  if (roll >= tier.threeAt) count = 3;
+  else if (roll >= tier.twoAt) count = 2;
+  else if (roll >= tier.oneAt) count = 1;
+
+  return { weapon: template, roll, count: Math.min(count, crewSize) };
+}
+
+// Picks `count` different crew members at random (Fisher-Yates shuffle).
+function pickRandomMembers(members, count) {
+  const shuffled = [...members];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled.slice(0, count);
+}
+
 // ==================== EXECUTE SPECIAL OPERATION ====================
-// TESTING VERSION: rolls success from crew power and shows the result.
-// No loot, money or damage is applied yet. Assigned weapons go back to
-// whoever supplied them, and the party is cleared for every member.
+// Rolls success from crew power. On success, rolls weapon loot and gives the
+// stolen guns to random crew members. No money or damage is applied yet.
+// Assigned weapons go back to whoever supplied them, and the party is cleared
+// for every member.
 async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
   const email = socket.data.email;
   if (!email) return;
@@ -769,50 +859,87 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
       const successChance = getSpecialOpSuccessChance(party.operation, overallPower);
       const success = Math.random() * 100 < successChance;
 
-      // Group assigned weapons by who supplied them (older parties fall back to the leader).
-      const returnsBySupplier = new Map();
+      // Everything each player gets added to their inventory: assigned weapons
+      // go back to whoever supplied them (older parties fall back to the leader),
+      // plus any guns stolen on a successful op.
+      const inventoryAdds = new Map();
+      const addToInventory = (playerEmail, item) => {
+        if (!inventoryAdds.has(playerEmail)) inventoryAdds.set(playerEmail, []);
+        inventoryAdds.get(playerEmail).push(item);
+      };
+
       for (const occupant of Object.values(party.positions)) {
         if (!occupant?.weapon) continue;
         const { suppliedBy, ...weapon } = occupant.weapon;
-        const supplier = suppliedBy || email;
-        if (!returnsBySupplier.has(supplier)) returnsBySupplier.set(supplier, []);
-        returnsBySupplier.get(supplier).push(weapon);
+        addToInventory(suppliedBy || email, weapon);
       }
 
-      const memberEmails = [...new Set(
-        Object.values(party.positions).filter(m => m?.email).map(m => m.email)
-      )];
+      // Unique crew members (email + name), in position order.
+      const crew = [];
+      for (const occupant of Object.values(party.positions)) {
+        if (occupant?.email && !crew.some(c => c.email === occupant.email)) {
+          crew.push({ email: occupant.email, displayName: occupant.displayName || 'Unknown' });
+        }
+      }
 
-      // Read every supplier other than the leader before any writes.
-      const supplierDocs = new Map();
-      for (const supplier of returnsBySupplier.keys()) {
-        if (supplier === email) continue;
-        const ref = db.collection('players').doc(supplier);
-        supplierDocs.set(supplier, { ref, doc: await transaction.get(ref) });
+      // ---------- Weapon loot (successful ops only) ----------
+      let loot = null;
+      if (success) {
+        const rolled = rollSpecialOpWeaponLoot(party.operation, overallPower, crew.length);
+        if (rolled) {
+          const winners = pickRandomMembers(crew, rolled.count);
+          for (const winner of winners) {
+            addToInventory(winner.email, { ...rolled.weapon, value: rolled.weapon.cost || 0 });
+          }
+          loot = {
+            weapon: { name: rolled.weapon.name, power: rolled.weapon.power },
+            roll: rolled.roll,
+            recipients: winners.map(w => w.displayName)
+          };
+        }
+      }
+
+      // Read every other player whose inventory changes, before any writes.
+      const otherDocs = new Map();
+      for (const playerEmail of inventoryAdds.keys()) {
+        if (playerEmail === email) continue;
+        const ref = db.collection('players').doc(playerEmail);
+        otherDocs.set(playerEmail, { ref, doc: await transaction.get(ref) });
       }
 
       // ---------- Writes ----------
+      // Every crew member goes on cooldown, whether the op succeeded or failed.
+      const cooldownUntil = Date.now() + SPECIAL_OP_COOLDOWN_MS;
+
       const leaderInventory = Array.isArray(leaderData.inventory) ? leaderData.inventory : [];
-      leaderData.inventory = leaderInventory.concat(returnsBySupplier.get(email) || []);
+      leaderData.inventory = leaderInventory.concat(inventoryAdds.get(email) || []);
       leaderData.activeSpecialOperation = null;
+      leaderData.specialOpCooldownUntil = cooldownUntil;
       delete leaderData.activeSpecialOperationParty;
       transaction.set(leaderRef, leaderData);
 
-      for (const [supplier, { ref, doc }] of supplierDocs) {
-        if (!doc.exists) continue;
-        const inv = Array.isArray(doc.data().inventory) ? doc.data().inventory : [];
-        transaction.update(ref, { inventory: inv.concat(returnsBySupplier.get(supplier)) });
+      // One update per other player: clear the op for crew members, add items.
+      const crewEmails = new Set(crew.map(c => c.email));
+      const otherEmails = new Set([...crewEmails, ...otherDocs.keys()]);
+      otherEmails.delete(email);
+
+      for (const playerEmail of otherEmails) {
+        const update = {};
+        if (crewEmails.has(playerEmail)) {
+          update.activeSpecialOperation = null;
+          update.activeSpecialOperationParty = admin.firestore.FieldValue.delete();
+          update.specialOpCooldownUntil = cooldownUntil;
+        }
+        const entry = otherDocs.get(playerEmail);
+        if (entry) {
+          if (!entry.doc.exists) continue;
+          const inv = Array.isArray(entry.doc.data().inventory) ? entry.doc.data().inventory : [];
+          update.inventory = inv.concat(inventoryAdds.get(playerEmail));
+        }
+        transaction.update(db.collection('players').doc(playerEmail), update);
       }
 
-      for (const memberEmail of memberEmails) {
-        if (memberEmail === email) continue;
-        transaction.update(db.collection('players').doc(memberEmail), {
-          activeSpecialOperation: null,
-          activeSpecialOperationParty: admin.firestore.FieldValue.delete()
-        });
-      }
-
-      return { party, overallPower, successChance, success, leaderData, suppliers: [...supplierDocs.keys()] };
+      return { party, overallPower, successChance, success, loot, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
     });
   } catch (err) {
     const messages = {
@@ -830,13 +957,17 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     return;
   }
 
-  const { party, overallPower, successChance, success, leaderData, suppliers } = result;
+  const { party, overallPower, successChance, success, loot, leaderData, cooldownUntil, refreshEmails } = result;
 
   const payload = {
     success,
     operation: party.operation,
     overallPower,
     successChance,
+    // Same for every crew member: which gun was stolen and who got one.
+    lootWeapon: loot?.weapon || null,
+    lootRecipients: loot?.recipients || [],
+    lootRoll: loot?.roll ?? null,
     message: success
       ? `${party.operation} was a success!`
       : `${party.operation} failed. Your crew was forced to retreat.`
@@ -849,25 +980,33 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     if (!memberSocket) continue;
 
     memberSocket.emit('special-op-party-update', { party: null });
-    memberSocket.emit('update-stats', member.email === party.leaderEmail
-      ? prepareForClient(leaderData)
-      : { activeSpecialOperation: null, activeSpecialOperationParty: null });
+    if (member.email === party.leaderEmail) {
+      memberSocket.emit('update-stats', prepareForClient(leaderData));
+    } else if (!refreshEmails.includes(member.email)) {
+      memberSocket.emit('update-stats', { activeSpecialOperation: null, activeSpecialOperationParty: null, specialOpCooldownUntil: cooldownUntil });
+    }
     memberSocket.emit('special-op-result', payload);
   }
 
-  // Non-leader suppliers got weapons back: refresh their inventory too.
-  for (const supplier of suppliers) {
-    const supplierDoc = await db.collection('players').doc(supplier).get();
-    const supplierSocket = supplierDoc.exists && onlineSockets.get(supplierDoc.data().displayName);
-    if (supplierSocket) supplierSocket.emit('update-stats', prepareForClient(supplierDoc.data()));
+  // Other players whose inventory changed (stolen guns or returned weapons):
+  // send their full, fresh stats.
+  for (const playerEmail of refreshEmails) {
+    const playerDoc = await db.collection('players').doc(playerEmail).get();
+    const playerSocket = playerDoc.exists && onlineSockets.get(playerDoc.data().displayName);
+    if (playerSocket) playerSocket.emit('update-stats', prepareForClient(playerDoc.data()));
   }
 
-  console.log(`[SPECIAL-OP] ${leaderData.displayName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}`);
+  const lootText = loot ? ` — loot roll ${loot.roll}: ${loot.recipients.length}x ${loot.weapon.name}${loot.recipients.length ? ' to ' + loot.recipients.join(', ') : ''}` : '';
+  console.log(`[SPECIAL-OP] ${leaderData.displayName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}${lootText}`);
 }
 
 module.exports = {
   specialOperationConfigs,
+  SPECIAL_OP_COOLDOWN_MS,
+  getSpecialOpCooldownRemaining,
+  formatCooldown,
   getSpecialOpSuccessChance,
+  rollSpecialOpWeaponLoot,
   handleExecuteSpecialOp,
   handleInitiateSpecialOp,
   handleCancelSpecialOp,

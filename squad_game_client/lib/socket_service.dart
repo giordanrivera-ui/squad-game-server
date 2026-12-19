@@ -45,6 +45,9 @@ class SocketService {
   // Result of an executed special op, sent to every crew member.
   final ValueNotifier<Map<String, dynamic>?> specialOpResultNotifier = ValueNotifier(null);
 
+  // Outcome of accepting a special op invite: {success, message}. Shown as a snackbar.
+  final ValueNotifier<Map<String, dynamic>?> specialOpJoinNoticeNotifier = ValueNotifier(null);
+
   final ValueNotifier<List<Map<String, dynamic>>> coursesNotifier = ValueNotifier([]);
 
   final ValueNotifier<String?> courseResultNotifier = ValueNotifier(null);
@@ -534,6 +537,12 @@ socket?.on(SocketEvents.updateStats, (data) {
         statsNotifier.value = currentStats;
 
         print('✅ Special op join confirmed — party UI updated live');
+        specialOpJoinNoticeNotifier.value = {'success': true, 'message': '✅ Joined the Special Operation!'};
+      } else if (data is Map && data['success'] == false) {
+        specialOpJoinNoticeNotifier.value = {
+          'success': false,
+          'message': data['message']?.toString() ?? 'Could not join the special operation.',
+        };
       }
     });
 

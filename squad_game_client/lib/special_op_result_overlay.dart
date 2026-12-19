@@ -2,14 +2,15 @@ import 'package:flutter/material.dart';
 
 /// Shown to every crew member when a special operation succeeds.
 ///
-/// TESTING VERSION: no loot or money is awarded yet, so the loot section
-/// shows a placeholder. Pass [loot] and [moneyStolen] once rewards exist.
+/// Every crew member sees the same overlay: the stolen weapon (name and image)
+/// and which crew members got one. [moneyStolen] is for future money loot.
 class SpecialOpResultOverlay extends StatefulWidget {
   final String operation;
   final int overallPower;
   final int successChance;
   final int moneyStolen;
-  final List<Map<String, dynamic>> loot;
+  final String? lootWeaponName;        // null when the op has no weapon loot
+  final List<String> lootRecipients;   // crew members who stole the weapon
   final VoidCallback onDismiss;
 
   const SpecialOpResultOverlay({
@@ -19,7 +20,8 @@ class SpecialOpResultOverlay extends StatefulWidget {
     required this.successChance,
     required this.onDismiss,
     this.moneyStolen = 0,
-    this.loot = const [],
+    this.lootWeaponName,
+    this.lootRecipients = const [],
   });
 
   @override
@@ -68,7 +70,9 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
   }
 
   Widget _buildLootSection() {
-    final hasRewards = widget.moneyStolen > 0 || widget.loot.isNotEmpty;
+    final weaponName = widget.lootWeaponName;
+    final recipients = widget.lootRecipients;
+    final stoleWeapons = weaponName != null && recipients.isNotEmpty;
 
     return Container(
       width: double.infinity,
@@ -84,31 +88,47 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
             'LOOT',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 2),
           ),
-          const SizedBox(height: 10),
-          if (!hasRewards)
-            const Text(
-              'No loot yet (testing mode)',
-              style: TextStyle(fontSize: 16, color: Colors.white54, fontStyle: FontStyle.italic),
+          const SizedBox(height: 12),
+          if (stoleWeapons) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/$weaponName.jpg',
+                width: 160,
+                height: 80,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Image.asset('assets/weapon-empty.jpg', width: 160, height: 80, fit: BoxFit.cover),
+              ),
             ),
-          if (widget.moneyStolen > 0)
+            const SizedBox(height: 8),
+            Text(
+              recipients.length > 1 ? '${recipients.length}x $weaponName' : weaponName,
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.orangeAccent),
+            ),
+            const SizedBox(height: 12),
+            const Text('Stolen by', style: TextStyle(fontSize: 14, color: Colors.white54)),
+            const SizedBox(height: 4),
+            ...recipients.map((name) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.person, size: 18, color: Colors.white70),
+                      const SizedBox(width: 6),
+                      Text(name, style: const TextStyle(fontSize: 18, color: Colors.white)),
+                    ],
+                  ),
+                )),
+          ] else
+            const Text(
+              "Your crew didn't manage to steal any weapons.",
+              style: TextStyle(fontSize: 16, color: Colors.white54, fontStyle: FontStyle.italic),
+              textAlign: TextAlign.center,
+            ),
+          if (widget.moneyStolen > 0) ...[
+            const SizedBox(height: 12),
             _statRow(Icons.attach_money, 'Money stolen:', '\$${widget.moneyStolen}', Colors.greenAccent),
-          ...widget.loot.map((item) => Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Image.asset(
-                      'assets/${item['name']}.jpg',
-                      width: 60,
-                      height: 32,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const Icon(Icons.whatshot, color: Colors.orange),
-                    ),
-                    const SizedBox(width: 10),
-                    Text('${item['name']}', style: const TextStyle(fontSize: 18, color: Colors.white)),
-                  ],
-                ),
-              )),
+          ],
         ],
       ),
     );

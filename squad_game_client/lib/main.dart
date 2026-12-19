@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -20,6 +21,12 @@ import 'audio_service.dart';
 import 'peter_sighting_overlay.dart';
 import 'special_op_result_overlay.dart';
 import 'ad_service.dart';
+import 'firebase_options.dart';
+
+// True on Android/iOS. Ads, App Check, local notifications, push and
+// immersive mode only work there, so web and desktop (used for testing) skip them.
+bool get isMobilePlatform =>
+    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 
 // Global plugin instance
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin = FlutterLocalNotificationsPlugin();
@@ -35,13 +42,27 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize Firebase only if not already done (no options for mobile)
+  // Initialize Firebase only if not already done.
+  // Mobile reads google-services.json; web and desktop need explicit options.
   if (Firebase.apps.isEmpty) {
-    await Firebase.initializeApp();  // No options - uses google-services.json on Android
+    if (isMobilePlatform) {
+      await Firebase.initializeApp();
+    } else {
+      await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+    }
   }
 
   AudioService().playBackgroundMusic();
 
+  if (isMobilePlatform) {
+    await _initMobileOnlyServices();
+  }
+
+  runApp(MyApp());
+}
+
+// Ads, App Check, notifications and immersive mode (Android/iOS only).
+Future<void> _initMobileOnlyServices() async {
   await MobileAds.instance.initialize();
 
   // Pre-load the rewarded ad so travel and hospital can use it immediately
@@ -72,8 +93,6 @@ void main() async {
 
   // Hide status bar and navigation bar for immersive mode
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-
-  runApp(MyApp());
 }
 
 class MyApp extends StatelessWidget {
@@ -258,13 +277,14 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
 
     _connectToServer();
-    _setupPushNotifications();
+    if (isMobilePlatform) _setupPushNotifications();
     SocketService().startGlobalHealingClaimer();
     _socketService.crimeAlertNotifier.addListener(_showCrimeAlert);
     _socketService.peterSightingNotifier.addListener(_showPeterSighting);
     _socketService.rescueNotifier.addListener(_showRescueAnimation);
     _socketService.rankUpNotifier.addListener(_showRankUpAnimation);
     _socketService.specialOpResultNotifier.addListener(_showSpecialOpResult);
+    _socketService.specialOpJoinNoticeNotifier.addListener(_showSpecialOpJoinNotice);
 
         _socketService.statsNotifier.addListener(() {
       setState(() {});  // Just refresh the UI when stats update
@@ -444,17 +464,20 @@ _socketService.socket?.on('loot-decision-result', (data) {
 
     _socketService.connect(user.email!, user.displayName ?? 'Anonymous');
 
-    // Get special key for push notes and save it
-    FirebaseMessaging.instance.requestPermission();
-    FirebaseMessaging.instance.getToken().then((token) {
-      if (token != null) {
-        FirebaseFirestore.instance.collection('players').doc(user.email).update({
-          'fcmTokens': FieldValue.arrayUnion([token])
-        });
-      }
-    });
-    // Join the big announcement group
-    FirebaseMessaging.instance.subscribeToTopic('announcements');
+    // Push notifications are Android/iOS only (web needs a separate setup).
+    if (isMobilePlatform) {
+      // Get special key for push notes and save it
+      FirebaseMessaging.instance.requestPermission();
+      FirebaseMessaging.instance.getToken().then((token) {
+        if (token != null) {
+          FirebaseFirestore.instance.collection('players').doc(user.email).update({
+            'fcmTokens': FieldValue.arrayUnion([token])
+          });
+        }
+      });
+      // Join the big announcement group
+      FirebaseMessaging.instance.subscribeToTopic('announcements');
+    }
 
     // Listen to socket events
     _socketService.socket?.on(SocketEvents.time, (data) {
@@ -1016,6 +1039,21 @@ Builder(
     });
   }
 
+  // ==================== SPECIAL OP JOIN NOTICE ====================
+  // Joined, or refused by the server (e.g. still on special op cooldown).
+  void _showSpecialOpJoinNotice() {
+    final data = _socketService.specialOpJoinNoticeNotifier.value;
+    if (data == null || !mounted) return;
+    _socketService.specialOpJoinNoticeNotifier.value = null;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(data['message']?.toString() ?? ''),
+        backgroundColor: data['success'] == true ? Colors.green : Colors.red[700],
+      ),
+    );
+  }
+
   // ==================== SPECIAL OP RESULT ====================
   // Success shows the result overlay; failure shows a snackbar.
   void _showSpecialOpResult() {
@@ -1041,11 +1079,8 @@ Builder(
         overallPower: (data['overallPower'] as num?)?.toInt() ?? 0,
         successChance: (data['successChance'] as num?)?.toInt() ?? 0,
         moneyStolen: (data['moneyStolen'] as num?)?.toInt() ?? 0,
-        loot: (data['loot'] as List?)
-                ?.whereType<Map>()
-                .map((m) => Map<String, dynamic>.from(m))
-                .toList() ??
-            const [],
+        lootWeaponName: (data['lootWeapon'] as Map?)?['name']?.toString(),
+        lootRecipients: (data['lootRecipients'] as List?)?.map((n) => n.toString()).toList() ?? const [],
         onDismiss: () {
           _specialOpResultOverlay?.remove();
           _specialOpResultOverlay = null;
@@ -1369,6 +1404,7 @@ void _showPeterSighting() {
     _socketService.rescueNotifier.removeListener(_showRescueAnimation);
     _socketService.rankUpNotifier.removeListener(_showRankUpAnimation);
     _socketService.specialOpResultNotifier.removeListener(_showSpecialOpResult);
+    _socketService.specialOpJoinNoticeNotifier.removeListener(_showSpecialOpJoinNotice);
     _socketService.crimeAlertNotifier.removeListener(_showCrimeAlert);
     _socketService.peterSightingNotifier.removeListener(_showPeterSighting);
     _rescueOverlay?.remove();

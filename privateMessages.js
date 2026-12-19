@@ -5,6 +5,8 @@
  * (e.g. special_invite), real-time delivery, and FCM push notifications.
  */
 
+const { getSpecialOpCooldownRemaining, formatCooldown } = require('./specialOperations.js');
+
 module.exports = function registerPrivateMessaging(io, socket, deps) {
   const { db, admin, onlineSockets } = deps;
 
@@ -37,11 +39,29 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
         .limit(1)
         .get();
 
-      if (querySnapshot.empty) return;
+      if (querySnapshot.empty) {
+        if (data.type === 'special_invite') {
+          socket.emit('special-invite-result', { success: false, target: data.to, message: `Player ${data.to} was not found.` });
+        }
+        return;
+      }
 
       const recipientDoc = querySnapshot.docs[0];
       const recipientData = recipientDoc.data();
       const toEmail = recipientDoc.id;
+
+      // Special op invites: refuse if the invited player is on special op cooldown.
+      if (data.type === 'special_invite') {
+        const cooldownLeft = getSpecialOpCooldownRemaining(recipientData);
+        if (cooldownLeft > 0) {
+          socket.emit('special-invite-result', {
+            success: false,
+            target: data.to,
+            message: `${data.to} can't join a special operation for another ${formatCooldown(cooldownLeft)}.`
+          });
+          return;
+        }
+      }
 
       // Save to recipient's messages (unread)
       const msgForRecipient = {
@@ -106,8 +126,15 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
         isFromMe: true
       });
 
+      if (data.type === 'special_invite') {
+        socket.emit('special-invite-result', { success: true, target: data.to });
+      }
+
     } catch (err) {
       console.error('private-message error:', err);
+      if (data.type === 'special_invite') {
+        socket.emit('special-invite-result', { success: false, target: data.to, message: 'Could not send the invitation. Please try again.' });
+      }
       // Optional: emit an error back to the sender
       // socket.emit('error', { type: 'private-message', message: 'Failed to send message' });
     }

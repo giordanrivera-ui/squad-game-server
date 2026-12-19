@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'socket_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'dart:async';
 
 class InviteToSpecialOpScreen extends StatefulWidget {
   final String targetName;
@@ -13,6 +14,46 @@ class InviteToSpecialOpScreen extends StatefulWidget {
 
 class _InviteToSpecialOpScreenState extends State<InviteToSpecialOpScreen> {
   String? _selectedPosition;
+  bool _isSending = false;
+  Timer? _sendTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    SocketService().socket?.on('special-invite-result', _onInviteResult);
+  }
+
+  @override
+  void dispose() {
+    _sendTimer?.cancel();
+    SocketService().socket?.off('special-invite-result', _onInviteResult);
+    super.dispose();
+  }
+
+  // The server checks the invite (e.g. the player is on special op cooldown).
+  void _onInviteResult(dynamic data) {
+    if (data is! Map || !mounted || !_isSending) return;
+    if (data['target'] != widget.targetName) return;
+
+    _sendTimer?.cancel();
+    setState(() => _isSending = false);
+
+    if (data['success'] == true) {
+      final position = _selectedPosition;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.pop(context);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Invitation sent to ${widget.targetName} as $position!'), backgroundColor: Colors.orange),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(data['message']?.toString() ?? 'Could not send the invitation.'),
+          backgroundColor: Colors.red[700],
+        ),
+      );
+    }
+  }
 
   List<String> _getPositions() {
     final op = SocketService().statsNotifier.value['activeSpecialOperation']?.toString() ?? '';
@@ -39,7 +80,7 @@ class _InviteToSpecialOpScreenState extends State<InviteToSpecialOpScreen> {
   }
 
   void _sendInvitation() {
-    if (_selectedPosition == null) return;
+    if (_selectedPosition == null || _isSending) return;
 
     final stats = SocketService().statsNotifier.value;
     final String leaderName = stats['displayName']?.toString() ?? 'A player';
@@ -55,12 +96,17 @@ class _InviteToSpecialOpScreenState extends State<InviteToSpecialOpScreen> {
       'target': widget.targetName,
     };
 
+    setState(() => _isSending = true);
     SocketService().sendPrivateMessage(widget.targetName, inviteData);
 
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Invitation sent to ${widget.targetName} as $_selectedPosition!'), backgroundColor: Colors.orange),
-    );
+    _sendTimer?.cancel();
+    _sendTimer = Timer(const Duration(seconds: 10), () {
+      if (!mounted || !_isSending) return;
+      setState(() => _isSending = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: const Text('No response from server. Please try again.'), backgroundColor: Colors.red[700]),
+      );
+    });
   }
 
   @override
@@ -156,7 +202,7 @@ class _InviteToSpecialOpScreenState extends State<InviteToSpecialOpScreen> {
             child: SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: _selectedPosition == null ? null : _sendInvitation,
+                onPressed: (_selectedPosition == null || _isSending) ? null : _sendInvitation,
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, padding: const EdgeInsets.symmetric(vertical: 18), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
                 child: Text(_selectedPosition == null ? 'Select a position' : 'Confirm Invitation — $_selectedPosition', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
               ),

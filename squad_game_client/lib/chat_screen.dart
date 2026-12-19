@@ -119,12 +119,8 @@ if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
                       'operation': invite['operation'],
                     });
 
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('✅ Joined the Special Operation!'), 
-                        backgroundColor: Colors.green,
-                      ),
-                    );
+                    // The server's answer (joined, or refused e.g. on cooldown)
+                    // is shown as a snackbar by the main screen.
                     Navigator.pop(context); // close chat
                   },
                   style: ElevatedButton.styleFrom(
