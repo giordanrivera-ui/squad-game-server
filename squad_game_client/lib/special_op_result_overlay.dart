@@ -1,6 +1,21 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+/// Damage one crew member took during a special op.
+class SpecialOpDamage {
+  final String name;
+  final int damage;
+  final bool died;
+
+  const SpecialOpDamage({required this.name, required this.damage, this.died = false});
+
+  factory SpecialOpDamage.fromMap(Map data) => SpecialOpDamage(
+        name: data['name']?.toString() ?? 'Unknown',
+        damage: (data['damage'] as num?)?.toInt() ?? 0,
+        died: data['died'] == true,
+      );
+}
+
 /// Shown to every crew member when a special operation succeeds.
 ///
 /// Every crew member sees the same overlay: which crew member stole which
@@ -14,6 +29,8 @@ class SpecialOpResultOverlay extends StatefulWidget {
   final int xpReward;
   // Names of crew members who broke a bone.
   final List<String> brokenBones;
+  // Damage each crew member took.
+  final List<SpecialOpDamage> damageTaken;
   // One entry per stolen gun: {'recipient': name, 'weapon': weapon name}.
   final List<Map<String, String>> lootItems;
   final VoidCallback onDismiss;
@@ -27,6 +44,7 @@ class SpecialOpResultOverlay extends StatefulWidget {
     this.moneyStolen = 0,
     this.xpReward = 0,
     this.brokenBones = const [],
+    this.damageTaken = const [],
     this.lootItems = const [],
   });
 
@@ -339,6 +357,19 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
                                 'Experience:',
                                 '+${widget.xpReward} XP each',
                                 Colors.purpleAccent,
+                              ),
+                            if (widget.damageTaken.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(
+                                  '💥 Damage: ${widget.damageTaken.map((d) => d.died ? '☠️ ${d.name} killed' : '${d.name} -${d.damage} HP').join(', ')}',
+                                  style: const TextStyle(
+                                    fontSize: 17,
+                                    color: Colors.orangeAccent,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
                               ),
                             if (widget.brokenBones.isNotEmpty)
                               Padding(

@@ -984,7 +984,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('execute-special-op', async () => {
-    await handleExecuteSpecialOp(db, socket, { onlineSockets });
+    await handleExecuteSpecialOp(db, socket, { onlineSockets, io, removeFromOnlineList });
   });
 
   socket.on('accept-special-op-invite', async (data) => {

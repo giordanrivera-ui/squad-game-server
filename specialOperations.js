@@ -1,6 +1,7 @@
 const admin = require('firebase-admin');
 const { getRankTitle, prepareForClient, addExperienceAndGrantPoints } = require('./utils.js');
 const { weaponTemplates } = require('./weapons.js');
+const { markPlayerAsDead } = require('./combat.js');
 
 // ====================== SPECIAL OPERATIONS MODULE ======================
 const specialOperationConfigs = {
@@ -798,6 +799,15 @@ const SPECIAL_OP_BROKEN_BONE_CHANCE = {
   "Raid cartel supply line": { normal: 0.18, highStrength: 0.15 }
 };
 
+// ==================== SPECIAL OP DAMAGE ====================
+// Damage (min-max, inclusive) each crew member takes when the op is executed,
+// whether it succeeds or fails. Each player rolls separately. Armor does not
+// reduce it. A player whose health reaches 0 dies, the same as in regular ops.
+// Ops not listed here deal no damage.
+const SPECIAL_OP_DAMAGE = {
+  "Raid cartel supply line": { min: 65, max: 99 }
+};
+
 const SPECIAL_OP_WEAPON_LOOT = {
   "Raid cartel supply line": {
     defaultWeapon: 'M16A4', // 1550-1599
@@ -871,10 +881,11 @@ function pickRandomMembers(members, count) {
 
 // ==================== EXECUTE SPECIAL OPERATION ====================
 // Rolls success from crew power. On success, rolls weapon loot and gives the
-// stolen guns to random crew members. No money or damage is applied yet.
+// stolen guns to random crew members. Experience, broken bones and damage
+// (which can kill) come from the SPECIAL_OP_* tables above. No money yet.
 // Assigned weapons go back to whoever supplied them, and the party is cleared
 // for every member.
-async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
+async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, removeFromOnlineList = null }) {
   const email = socket.data.email;
   if (!email) return;
 
@@ -962,11 +973,34 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
         return true;
       };
 
-      // Read every other player whose doc changes (inventory, experience or
-      // broken bone), before any writes.
+      // Damage for every crew member (success or failure). Returns true if the
+      // player died; their doc is then marked dead like in regular ops.
+      const damageRange = SPECIAL_OP_DAMAGE[party.operation] || null;
+      const damageTaken = []; // { name, damage, died } per crew member
+      const deaths = [];      // { email, displayName } of crew who died
+      const applyDamage = (playerData, playerEmail, displayName) => {
+        if (!damageRange || playerData.dead) return false;
+        const damage = damageRange.min + Math.floor(Math.random() * (damageRange.max - damageRange.min + 1));
+        const healthBefore = Number.isFinite(Number(playerData.health)) ? Math.max(0, Number(playerData.health)) : 100;
+        const died = healthBefore - damage <= 0;
+        if (died) {
+          playerData.health = 0;
+          playerData.dead = true;
+          playerData.displayName = null;
+          playerData.displayNameLower = null;
+          deaths.push({ email: playerEmail, displayName });
+        } else {
+          playerData.health = Math.min(healthBefore - damage, playerData.maxHealth || 100);
+        }
+        damageTaken.push({ name: displayName, damage, died });
+        return died;
+      };
+
+      // Read every other player whose doc changes (inventory, experience,
+      // broken bone or damage), before any writes.
       const otherDocs = new Map();
       const docsToRead = new Set(inventoryAdds.keys());
-      if (xpReward > 0 || boneChance > 0) crew.forEach(c => docsToRead.add(c.email));
+      if (xpReward > 0 || boneChance > 0 || damageRange) crew.forEach(c => docsToRead.add(c.email));
       for (const playerEmail of docsToRead) {
         if (playerEmail === email) continue;
         const ref = db.collection('players').doc(playerEmail);
@@ -985,7 +1019,9 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
       if (xpReward > 0) await addExperienceAndGrantPoints(leaderRef, leaderData, xpReward);
       if (crew.some(c => c.email === email)) {
         const leaderName = crew.find(c => c.email === email).displayName;
-        if (rollBrokenBone(leaderData, leaderName)) leaderData.hasBrokenBone = true;
+        // A player who dies doesn't also roll for a broken bone.
+        const leaderDied = applyDamage(leaderData, email, leaderName);
+        if (!leaderDied && rollBrokenBone(leaderData, leaderName)) leaderData.hasBrokenBone = true;
       }
       transaction.set(leaderRef, leaderData);
 
@@ -1020,13 +1056,21 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
           }
           if (crewEmails.has(playerEmail)) {
             const name = crew.find(c => c.email === playerEmail).displayName;
-            if (rollBrokenBone(data, name)) update.hasBrokenBone = true;
+            const died = applyDamage(data, playerEmail, name);
+            if (damageRange && data.health !== undefined) update.health = data.health;
+            if (died) {
+              update.dead = true;
+              update.displayName = null;
+              update.displayNameLower = null;
+            } else if (rollBrokenBone(data, name)) {
+              update.hasBrokenBone = true;
+            }
           }
         }
         transaction.update(db.collection('players').doc(playerEmail), update);
       }
 
-      return { party, overallPower, successChance, success, loot, xpReward, brokenBones, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
+      return { party, overallPower, successChance, success, loot, xpReward, brokenBones, damageTaken, deaths, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
     });
   } catch (err) {
     const messages = {
@@ -1044,7 +1088,20 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     return;
   }
 
-  const { party, overallPower, successChance, success, loot, xpReward, brokenBones, leaderData, cooldownUntil, refreshEmails } = result;
+  const { party, overallPower, successChance, success, loot, xpReward, brokenBones, damageTaken, deaths, leaderData, cooldownUntil, refreshEmails } = result;
+
+  // Sockets of crew members, looked up by email before anyone who died is
+  // removed from the online list (their displayName is cleared on death).
+  const socketsByEmail = new Map();
+  for (const member of Object.values(party.positions)) {
+    if (!member?.email || !member.displayName) continue;
+    const memberSocket = onlineSockets.get(member.displayName);
+    if (memberSocket) socketsByEmail.set(member.email, memberSocket);
+  }
+
+  const damageText = damageTaken.length
+    ? ' 💥 ' + damageTaken.map(d => d.died ? `☠️ ${d.name} was killed` : `${d.name} -${d.damage} HP`).join(', ') + '.'
+    : '';
 
   const payload = {
     success,
@@ -1055,19 +1112,22 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     xpReward,
     // Crew members who broke a bone during this op.
     brokenBones,
+    // Damage each crew member took: [{ name, damage, died }].
+    damageTaken,
     // Same for every crew member: who stole which gun.
     lootItems: loot?.items || [],
     lootRoll: loot?.roll ?? null,
     message: (success
       ? `${party.operation} was a success!`
       : `${party.operation} failed. Your crew was forced to retreat.`)
+      + damageText
       + (brokenBones.length ? ` 🦴 ${brokenBones.join(', ')} broke a bone.` : '')
   };
 
   // Notify every online crew member and clear their party UI.
   for (const member of Object.values(party.positions)) {
-    if (!member?.displayName) continue;
-    const memberSocket = onlineSockets.get(member.displayName);
+    if (!member?.email) continue;
+    const memberSocket = socketsByEmail.get(member.email);
     if (!memberSocket) continue;
 
     memberSocket.emit('special-op-party-update', { party: null });
@@ -1079,18 +1139,38 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     memberSocket.emit('special-op-result', payload);
   }
 
-  // Other players whose inventory changed (stolen guns or returned weapons):
+  // Other players whose doc changed (items, experience, health, bones):
   // send their full, fresh stats.
+  const freshData = new Map([[email, leaderData]]);
   for (const playerEmail of refreshEmails) {
     const playerDoc = await db.collection('players').doc(playerEmail).get();
-    const playerSocket = playerDoc.exists && onlineSockets.get(playerDoc.data().displayName);
+    if (!playerDoc.exists) continue;
+    freshData.set(playerEmail, playerDoc.data());
+    const playerSocket = socketsByEmail.get(playerEmail) || onlineSockets.get(playerDoc.data().displayName);
     if (playerSocket) playerSocket.emit('update-stats', prepareForClient(playerDoc.data()));
+  }
+
+  // Crew members who died: same death handling as regular operations.
+  for (const { email: deadEmail, displayName: deadName } of deaths) {
+    try {
+      if (removeFromOnlineList) removeFromOnlineList(deadName);
+      else onlineSockets.delete(deadName);
+      const deadData = freshData.get(deadEmail)
+        || (await db.collection('players').doc(deadEmail).get()).data();
+      await markPlayerAsDead(db, deadData, deadEmail, deadName, io);
+      const deadSocket = socketsByEmail.get(deadEmail);
+      if (deadSocket) deadSocket.emit('player-died');
+      console.log(`[SPECIAL-OP] ${deadName} was killed during "${party.operation}"`);
+    } catch (err) {
+      console.error(`[SPECIAL-OP] Death handling failed for ${deadName}:`, err);
+    }
   }
 
   const lootText = loot ? ` — loot roll ${loot.roll}: ${loot.items.length ? loot.items.map(i => `${i.weapon.name} to ${i.recipient}`).join(', ') : 'no guns'}` : '';
   const xpText = (xpReward > 0 ? ` — +${xpReward} XP each` : '')
-    + (brokenBones.length ? ` — broken bones: ${brokenBones.join(', ')}` : '');
-  console.log(`[SPECIAL-OP] ${leaderData.displayName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}${xpText}${lootText}`);
+    + (brokenBones.length ? ` — broken bones: ${brokenBones.join(', ')}` : '')
+    + (damageTaken.length ? ` — damage: ${damageTaken.map(d => `${d.name} ${d.damage}${d.died ? ' (killed)' : ''}`).join(', ')}` : '');
+  console.log(`[SPECIAL-OP] ${party.leaderName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}${xpText}${lootText}`);
 }
 
 module.exports = {
