@@ -86,13 +86,13 @@ function resolveOperation(p, operation, level, exp) {
 
     if (hasExceptional) {
       money = Math.floor(Math.random() * 73) + 48;
-      expGain = 22;
+      expGain = 20;
     } else if (hasAdvanced) {
       money = Math.floor(Math.random() * 71) + 40;
-      expGain = 19;
+      expGain = 16;
     } else {
       money = Math.floor(Math.random() * 71) + 30;
-      expGain = 15;
+      expGain = 12;
     }
 
     rawDamage = Math.floor(Math.random() * 21) + 15;
@@ -106,7 +106,7 @@ function resolveOperation(p, operation, level, exp) {
     );
 
     if (hasExceptional) {
-      expGain = 29;
+      expGain = 25;
 
       if (exp <= 49)          money = Math.floor(Math.random() * 61) + 30;
       else if (exp <= 514)    money = Math.floor(Math.random() * 71) + 30;
@@ -128,7 +128,7 @@ function resolveOperation(p, operation, level, exp) {
 
       money += 8;
     } else {
-      expGain = 25;
+      expGain = 20;
 
       if (exp <= 49)          money = Math.floor(Math.random() * 61) + 30;
       else if (exp <= 514)    money = Math.floor(Math.random() * 71) + 30;
@@ -170,37 +170,37 @@ function resolveOperation(p, operation, level, exp) {
   } else if (operation === "Attack military barracks") {
     money = Math.floor(Math.random() * 131) + 50;
     rawDamage = Math.floor(Math.random() * 38) + 25;
-    expGain = 35;
+    expGain = 22;
     message = `You attacked the military barracks and got $${money}!`;
 
   } else if (operation === "Storm a laboratory") {
     money = Math.floor(Math.random() * (160 - 60 + 1)) + 60;
     rawDamage = Math.floor(Math.random() * (52 - 20 + 1)) + 20;
-    expGain = 27;
+    expGain = 25;
     message = `You stormed a laboratory and got $${money}!`;
 
   } else if (operation === "Strike an armory") {
     money = Math.floor(Math.random() * 301) + 350;
     rawDamage = Math.floor(Math.random() * 36) + 33;
-    expGain = 45;
+    expGain = 40;
     message = `You struck an armory and got $${money}!`;
 
   } else if (operation === "Attack central issue facility") {
     money = Math.floor(Math.random() * 121) + 80;
     rawDamage = Math.floor(Math.random() * 45) + 24;
-    expGain = 32;
+    expGain = 30;
     message = `You attacked the central issue facility and got $${money}!`;
 
   } else if (operation === "Raid a vehicle depot") {
     money = Math.floor(Math.random() * 351) + 500;
     rawDamage = Math.floor(Math.random() * 26) + 40;
-    expGain = 52;
+    expGain = 44;
     message = `You raided a vehicle depot and got $${money}!`;
 
   } else if (operation === "Assault an aircraft hangar") {
     money = Math.floor(Math.random() * 401) + 700;
     rawDamage = Math.floor(Math.random() * 31) + 45;
-    expGain = 58;
+    expGain = 50;
     message = `You assaulted an aircraft hangar and got $${money}!`;
 
   } else if (operation === "Invade country") {

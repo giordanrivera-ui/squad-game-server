@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const { getRankTitle, prepareForClient } = require('./utils.js');
+const { getRankTitle, prepareForClient, addExperienceAndGrantPoints } = require('./utils.js');
 const { weaponTemplates } = require('./weapons.js');
 
 // ====================== SPECIAL OPERATIONS MODULE ======================
@@ -781,6 +781,13 @@ function getSpecialOpSuccessChance(operation, overallPower) {
 // Each stolen gun then rolls its own type from weaponOdds (highest tier whose
 // minPower the crew reaches; percentages must add up to 100). A crew below the
 // first weaponOdds tier always gets defaultWeapon.
+// ==================== SPECIAL OP EXPERIENCE ====================
+// Experience every crew member gets when the op succeeds (nothing on failure).
+// Ops not listed here give no experience.
+const SPECIAL_OP_XP_REWARD = {
+  "Raid cartel supply line": 400
+};
+
 const SPECIAL_OP_WEAPON_LOOT = {
   "Raid cartel supply line": {
     defaultWeapon: 'M16A4', // 1550-1599
@@ -929,9 +936,15 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
         }
       }
 
-      // Read every other player whose inventory changes, before any writes.
+      // Experience for every crew member on a successful op.
+      const xpReward = success ? (SPECIAL_OP_XP_REWARD[party.operation] || 0) : 0;
+
+      // Read every other player whose doc changes (inventory or experience),
+      // before any writes.
       const otherDocs = new Map();
-      for (const playerEmail of inventoryAdds.keys()) {
+      const docsToRead = new Set(inventoryAdds.keys());
+      if (xpReward > 0) crew.forEach(c => docsToRead.add(c.email));
+      for (const playerEmail of docsToRead) {
         if (playerEmail === email) continue;
         const ref = db.collection('players').doc(playerEmail);
         otherDocs.set(playerEmail, { ref, doc: await transaction.get(ref) });
@@ -946,6 +959,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
       leaderData.activeSpecialOperation = null;
       leaderData.specialOpCooldownUntil = cooldownUntil;
       delete leaderData.activeSpecialOperationParty;
+      if (xpReward > 0) await addExperienceAndGrantPoints(leaderRef, leaderData, xpReward);
       transaction.set(leaderRef, leaderData);
 
       // One update per other player: clear the op for crew members, add items.
@@ -963,13 +977,25 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
         const entry = otherDocs.get(playerEmail);
         if (entry) {
           if (!entry.doc.exists) continue;
-          const inv = Array.isArray(entry.doc.data().inventory) ? entry.doc.data().inventory : [];
-          update.inventory = inv.concat(inventoryAdds.get(playerEmail));
+          const data = entry.doc.data();
+          if (inventoryAdds.has(playerEmail)) {
+            const inv = Array.isArray(data.inventory) ? data.inventory : [];
+            update.inventory = inv.concat(inventoryAdds.get(playerEmail));
+          }
+          if (xpReward > 0 && crewEmails.has(playerEmail)) {
+            const pointsBefore = data.unallocatedAttributePoints;
+            await addExperienceAndGrantPoints(entry.ref, data, xpReward);
+            update.experience = data.experience;
+            update.rank = data.rank;
+            if (data.unallocatedAttributePoints !== pointsBefore) {
+              update.unallocatedAttributePoints = data.unallocatedAttributePoints;
+            }
+          }
         }
         transaction.update(db.collection('players').doc(playerEmail), update);
       }
 
-      return { party, overallPower, successChance, success, loot, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
+      return { party, overallPower, successChance, success, loot, xpReward, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
     });
   } catch (err) {
     const messages = {
@@ -987,13 +1013,15 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     return;
   }
 
-  const { party, overallPower, successChance, success, loot, leaderData, cooldownUntil, refreshEmails } = result;
+  const { party, overallPower, successChance, success, loot, xpReward, leaderData, cooldownUntil, refreshEmails } = result;
 
   const payload = {
     success,
     operation: party.operation,
     overallPower,
     successChance,
+    // Experience each crew member received (0 on failure).
+    xpReward,
     // Same for every crew member: who stole which gun.
     lootItems: loot?.items || [],
     lootRoll: loot?.roll ?? null,
@@ -1026,7 +1054,8 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
   }
 
   const lootText = loot ? ` — loot roll ${loot.roll}: ${loot.items.length ? loot.items.map(i => `${i.weapon.name} to ${i.recipient}`).join(', ') : 'no guns'}` : '';
-  console.log(`[SPECIAL-OP] ${leaderData.displayName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}${lootText}`);
+  const xpText = xpReward > 0 ? ` — +${xpReward} XP each` : '';
+  console.log(`[SPECIAL-OP] ${leaderData.displayName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}${xpText}${lootText}`);
 }
 
 module.exports = {

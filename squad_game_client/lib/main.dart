@@ -1079,6 +1079,7 @@ Builder(
         overallPower: (data['overallPower'] as num?)?.toInt() ?? 0,
         successChance: (data['successChance'] as num?)?.toInt() ?? 0,
         moneyStolen: (data['moneyStolen'] as num?)?.toInt() ?? 0,
+        xpReward: (data['xpReward'] as num?)?.toInt() ?? 0,
         lootItems: (data['lootItems'] as List?)
                 ?.whereType<Map>()
                 .map((item) => {

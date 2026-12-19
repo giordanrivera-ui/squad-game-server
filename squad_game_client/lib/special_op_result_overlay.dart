@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 /// Shown to every crew member when a special operation succeeds.
@@ -9,6 +10,8 @@ class SpecialOpResultOverlay extends StatefulWidget {
   final int overallPower;
   final int successChance;
   final int moneyStolen;
+  // Experience every crew member received.
+  final int xpReward;
   // One entry per stolen gun: {'recipient': name, 'weapon': weapon name}.
   final List<Map<String, String>> lootItems;
   final VoidCallback onDismiss;
@@ -20,6 +23,7 @@ class SpecialOpResultOverlay extends StatefulWidget {
     required this.successChance,
     required this.onDismiss,
     this.moneyStolen = 0,
+    this.xpReward = 0,
     this.lootItems = const [],
   });
 
@@ -33,13 +37,24 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
   late final Animation<double> _scaleAnimation;
   late final Animation<double> _fadeAnimation;
   bool _showTapHint = false;
+  final PageController _lootPageController = PageController();
+  int _currentLootPage = 0;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(duration: const Duration(milliseconds: 800), vsync: this);
-    _scaleAnimation = CurvedAnimation(parent: _controller, curve: Curves.elasticOut);
-    _fadeAnimation = CurvedAnimation(parent: _controller, curve: Curves.easeOut);
+    _controller = AnimationController(
+      duration: const Duration(milliseconds: 800),
+      vsync: this,
+    );
+    _scaleAnimation = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.elasticOut,
+    );
+    _fadeAnimation = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOut,
+    );
     _controller.forward();
 
     Future.delayed(const Duration(milliseconds: 1200), () {
@@ -50,6 +65,7 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
   @override
   void dispose() {
     _controller.dispose();
+    _lootPageController.dispose();
     super.dispose();
   }
 
@@ -61,57 +77,95 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
         children: [
           Icon(icon, color: color, size: 26),
           const SizedBox(width: 8),
-          Text('$label ', style: const TextStyle(fontSize: 18, color: Colors.white70)),
-          Text(value, style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: color)),
+          Text(
+            '$label ',
+            style: const TextStyle(fontSize: 18, color: Colors.white70),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+              color: color,
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildLootItem(Map<String, String> item) {
+  // One swipeable page per crew member who stole a gun.
+  Widget _buildLootPage(Map<String, String> item) {
     final weaponName = item['weapon'] ?? '';
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.asset(
-              'assets/$weaponName.jpg',
-              width: 96,
-              height: 48,
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.asset(
+            'assets/$weaponName.jpg',
+            width: 160,
+            height: 80,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => Image.asset(
+              'assets/weapon-empty.jpg',
+              width: 160,
+              height: 80,
               fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => Image.asset('assets/weapon-empty.jpg', width: 96, height: 48, fit: BoxFit.cover),
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  weaponName,
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.orangeAccent),
-                ),
-                const SizedBox(height: 2),
-                Row(
-                  children: [
-                    const Icon(Icons.person, size: 16, color: Colors.white70),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        'Stolen by ${item['recipient'] ?? 'Unknown'}',
-                        style: const TextStyle(fontSize: 15, color: Colors.white),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          weaponName,
+          style: const TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.bold,
+            color: Colors.orangeAccent,
           ),
-        ],
-      ),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'Stolen by',
+          style: TextStyle(fontSize: 14, color: Colors.white54),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.person, size: 18, color: Colors.white70),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                item['recipient'] ?? 'Unknown',
+                style: const TextStyle(fontSize: 18, color: Colors.white),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // Dots under the loot pages, the current page highlighted.
+  Widget _buildPageDots(int count) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: List.generate(count, (i) {
+        final active = i == _currentLootPage;
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          width: active ? 18 : 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: active ? Colors.orangeAccent : Colors.white30,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        );
+      }),
     );
   }
 
@@ -130,20 +184,62 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
         children: [
           const Text(
             'LOOT',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 2),
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: Colors.white70,
+              letterSpacing: 2,
+            ),
           ),
-          const SizedBox(height: 8),
-          if (items.isNotEmpty)
-            ...items.map(_buildLootItem)
-          else
+          const SizedBox(height: 12),
+          if (items.isNotEmpty) ...[
+            SizedBox(
+              height: 190,
+              // Let mouse and trackpad drags swipe too (desktop / web).
+              child: ScrollConfiguration(
+                behavior: ScrollConfiguration.of(
+                  context,
+                ).copyWith(dragDevices: PointerDeviceKind.values.toSet()),
+                child: PageView.builder(
+                  controller: _lootPageController,
+                  itemCount: items.length,
+                  onPageChanged: (page) =>
+                      setState(() => _currentLootPage = page),
+                  itemBuilder: (_, i) => _buildLootPage(items[i]),
+                ),
+              ),
+            ),
+            if (items.length > 1) ...[
+              const SizedBox(height: 8),
+              _buildPageDots(items.length),
+              const SizedBox(height: 6),
+              Text(
+                '${_currentLootPage + 1} of ${items.length} · swipe to see more',
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: Colors.white38,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+          ] else
             const Text(
               "Your crew didn't manage to steal any weapons.",
-              style: TextStyle(fontSize: 16, color: Colors.white54, fontStyle: FontStyle.italic),
+              style: TextStyle(
+                fontSize: 16,
+                color: Colors.white54,
+                fontStyle: FontStyle.italic,
+              ),
               textAlign: TextAlign.center,
             ),
           if (widget.moneyStolen > 0) ...[
             const SizedBox(height: 12),
-            _statRow(Icons.attach_money, 'Money stolen:', '\$${widget.moneyStolen}', Colors.greenAccent),
+            _statRow(
+              Icons.attach_money,
+              'Money stolen:',
+              '\$${widget.moneyStolen}',
+              Colors.greenAccent,
+            ),
           ],
         ],
       ),
@@ -164,45 +260,88 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
                 scale: _scaleAnimation,
                 child: FadeTransition(
                   opacity: _fadeAnimation,
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 24),
-                    padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
-                    constraints: const BoxConstraints(maxWidth: 460),
-                    decoration: BoxDecoration(
-                      color: Colors.black87,
-                      borderRadius: BorderRadius.circular(30),
-                      border: Border.all(color: Colors.orange.shade400, width: 5),
-                      boxShadow: [
-                        BoxShadow(color: Colors.orange.withOpacity(0.6), blurRadius: 60, spreadRadius: 16),
-                      ],
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.military_tech, size: 90, color: Colors.orange),
-                        const SizedBox(height: 12),
-                        const Text(
-                          'SPECIAL OP SUCCESSFUL!',
-                          style: TextStyle(
-                            fontSize: 30,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                            letterSpacing: 1.2,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    // Taps on the card itself are swallowed, so only a tap
+                    // outside the card closes the overlay. Swipes still reach
+                    // the loot pages.
+                    child: GestureDetector(
+                      onTap: () {},
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 28,
+                          vertical: 36,
+                        ),
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(30),
+                          border: Border.all(
+                            color: Colors.orange.shade400,
+                            width: 5,
                           ),
-                          textAlign: TextAlign.center,
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.orange.withOpacity(0.6),
+                              blurRadius: 60,
+                              spreadRadius: 16,
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          widget.operation,
-                          style: const TextStyle(fontSize: 22, color: Colors.orangeAccent, fontWeight: FontWeight.w600),
-                          textAlign: TextAlign.center,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.military_tech,
+                              size: 90,
+                              color: Colors.orange,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              'SPECIAL OP SUCCESSFUL!',
+                              style: TextStyle(
+                                fontSize: 30,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                                letterSpacing: 1.2,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              widget.operation,
+                              style: const TextStyle(
+                                fontSize: 22,
+                                color: Colors.orangeAccent,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 20),
+                            _statRow(
+                              Icons.bolt,
+                              'Crew power:',
+                              '${widget.overallPower}',
+                              Colors.amber,
+                            ),
+                            _statRow(
+                              Icons.percent,
+                              'Success chance:',
+                              '${widget.successChance}%',
+                              Colors.lightBlueAccent,
+                            ),
+                            if (widget.xpReward > 0)
+                              _statRow(
+                                Icons.star,
+                                'Experience:',
+                                '+${widget.xpReward} XP each',
+                                Colors.purpleAccent,
+                              ),
+                            const SizedBox(height: 20),
+                            _buildLootSection(),
+                          ],
                         ),
-                        const SizedBox(height: 20),
-                        _statRow(Icons.bolt, 'Crew power:', '${widget.overallPower}', Colors.amber),
-                        _statRow(Icons.percent, 'Success chance:', '${widget.successChance}%', Colors.lightBlueAccent),
-                        const SizedBox(height: 20),
-                        _buildLootSection(),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -215,8 +354,12 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
                 right: 0,
                 child: Center(
                   child: Text(
-                    'Tap anywhere to continue',
-                    style: TextStyle(fontSize: 16, color: Colors.white.withOpacity(0.7), fontStyle: FontStyle.italic),
+                    'Tap outside to continue',
+                    style: TextStyle(
+                      fontSize: 16,
+                      color: Colors.white.withOpacity(0.7),
+                      fontStyle: FontStyle.italic,
+                    ),
                   ),
                 ),
               ),
