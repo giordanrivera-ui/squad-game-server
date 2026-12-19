@@ -12,6 +12,8 @@ class SpecialOpResultOverlay extends StatefulWidget {
   final int moneyStolen;
   // Experience every crew member received.
   final int xpReward;
+  // Names of crew members who broke a bone.
+  final List<String> brokenBones;
   // One entry per stolen gun: {'recipient': name, 'weapon': weapon name}.
   final List<Map<String, String>> lootItems;
   final VoidCallback onDismiss;
@@ -24,6 +26,7 @@ class SpecialOpResultOverlay extends StatefulWidget {
     required this.onDismiss,
     this.moneyStolen = 0,
     this.xpReward = 0,
+    this.brokenBones = const [],
     this.lootItems = const [],
   });
 
@@ -336,6 +339,19 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
                                 'Experience:',
                                 '+${widget.xpReward} XP each',
                                 Colors.purpleAccent,
+                              ),
+                            if (widget.brokenBones.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(
+                                  '🦴 Broke a bone: ${widget.brokenBones.join(', ')}',
+                                  style: const TextStyle(
+                                    fontSize: 17,
+                                    color: Colors.redAccent,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
                               ),
                             const SizedBox(height: 20),
                             _buildLootSection(),

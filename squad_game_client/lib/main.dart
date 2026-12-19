@@ -1080,6 +1080,7 @@ Builder(
         successChance: (data['successChance'] as num?)?.toInt() ?? 0,
         moneyStolen: (data['moneyStolen'] as num?)?.toInt() ?? 0,
         xpReward: (data['xpReward'] as num?)?.toInt() ?? 0,
+        brokenBones: (data['brokenBones'] as List?)?.map((name) => name.toString()).toList() ?? const [],
         lootItems: (data['lootItems'] as List?)
                 ?.whereType<Map>()
                 .map((item) => {

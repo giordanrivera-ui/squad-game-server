@@ -788,6 +788,16 @@ const SPECIAL_OP_XP_REWARD = {
   "Raid cartel supply line": 400
 };
 
+// ==================== SPECIAL OP BROKEN BONES ====================
+// Chance (0-1) that each crew member breaks a bone when the op is executed,
+// whether it succeeds or fails. Players with HIGH_STRENGTH or more strength
+// use the highStrength chance. Players who already have a broken bone are
+// not rolled again. Ops not listed here never break bones.
+const SPECIAL_OP_HIGH_STRENGTH = 20;
+const SPECIAL_OP_BROKEN_BONE_CHANCE = {
+  "Raid cartel supply line": { normal: 0.18, highStrength: 0.15 }
+};
+
 const SPECIAL_OP_WEAPON_LOOT = {
   "Raid cartel supply line": {
     defaultWeapon: 'M16A4', // 1550-1599
@@ -939,11 +949,24 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
       // Experience for every crew member on a successful op.
       const xpReward = success ? (SPECIAL_OP_XP_REWARD[party.operation] || 0) : 0;
 
-      // Read every other player whose doc changes (inventory or experience),
-      // before any writes.
+      // Broken bone chance for every crew member (success or failure).
+      const boneOdds = SPECIAL_OP_BROKEN_BONE_CHANCE[party.operation] || null;
+      const boneChance = boneOdds ? Math.max(boneOdds.normal || 0, boneOdds.highStrength || 0) : 0;
+      const brokenBones = []; // display names of crew who broke a bone
+      const rollBrokenBone = (playerData, displayName) => {
+        if (!boneOdds || playerData.hasBrokenBone) return false;
+        const highStrength = (Number(playerData.strength) || 0) >= SPECIAL_OP_HIGH_STRENGTH;
+        const chance = highStrength ? boneOdds.highStrength : boneOdds.normal;
+        if (!(chance > 0) || Math.random() >= chance) return false;
+        brokenBones.push(displayName);
+        return true;
+      };
+
+      // Read every other player whose doc changes (inventory, experience or
+      // broken bone), before any writes.
       const otherDocs = new Map();
       const docsToRead = new Set(inventoryAdds.keys());
-      if (xpReward > 0) crew.forEach(c => docsToRead.add(c.email));
+      if (xpReward > 0 || boneChance > 0) crew.forEach(c => docsToRead.add(c.email));
       for (const playerEmail of docsToRead) {
         if (playerEmail === email) continue;
         const ref = db.collection('players').doc(playerEmail);
@@ -960,6 +983,10 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
       leaderData.specialOpCooldownUntil = cooldownUntil;
       delete leaderData.activeSpecialOperationParty;
       if (xpReward > 0) await addExperienceAndGrantPoints(leaderRef, leaderData, xpReward);
+      if (crew.some(c => c.email === email)) {
+        const leaderName = crew.find(c => c.email === email).displayName;
+        if (rollBrokenBone(leaderData, leaderName)) leaderData.hasBrokenBone = true;
+      }
       transaction.set(leaderRef, leaderData);
 
       // One update per other player: clear the op for crew members, add items.
@@ -991,11 +1018,15 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
               update.unallocatedAttributePoints = data.unallocatedAttributePoints;
             }
           }
+          if (crewEmails.has(playerEmail)) {
+            const name = crew.find(c => c.email === playerEmail).displayName;
+            if (rollBrokenBone(data, name)) update.hasBrokenBone = true;
+          }
         }
         transaction.update(db.collection('players').doc(playerEmail), update);
       }
 
-      return { party, overallPower, successChance, success, loot, xpReward, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
+      return { party, overallPower, successChance, success, loot, xpReward, brokenBones, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
     });
   } catch (err) {
     const messages = {
@@ -1013,7 +1044,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     return;
   }
 
-  const { party, overallPower, successChance, success, loot, xpReward, leaderData, cooldownUntil, refreshEmails } = result;
+  const { party, overallPower, successChance, success, loot, xpReward, brokenBones, leaderData, cooldownUntil, refreshEmails } = result;
 
   const payload = {
     success,
@@ -1022,12 +1053,15 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     successChance,
     // Experience each crew member received (0 on failure).
     xpReward,
+    // Crew members who broke a bone during this op.
+    brokenBones,
     // Same for every crew member: who stole which gun.
     lootItems: loot?.items || [],
     lootRoll: loot?.roll ?? null,
-    message: success
+    message: (success
       ? `${party.operation} was a success!`
-      : `${party.operation} failed. Your crew was forced to retreat.`
+      : `${party.operation} failed. Your crew was forced to retreat.`)
+      + (brokenBones.length ? ` 🦴 ${brokenBones.join(', ')} broke a bone.` : '')
   };
 
   // Notify every online crew member and clear their party UI.
@@ -1054,7 +1088,8 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
   }
 
   const lootText = loot ? ` — loot roll ${loot.roll}: ${loot.items.length ? loot.items.map(i => `${i.weapon.name} to ${i.recipient}`).join(', ') : 'no guns'}` : '';
-  const xpText = xpReward > 0 ? ` — +${xpReward} XP each` : '';
+  const xpText = (xpReward > 0 ? ` — +${xpReward} XP each` : '')
+    + (brokenBones.length ? ` — broken bones: ${brokenBones.join(', ')}` : '');
   console.log(`[SPECIAL-OP] ${leaderData.displayName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}${xpText}${lootText}`);
 }
 
