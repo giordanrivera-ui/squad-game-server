@@ -42,6 +42,9 @@ class SocketService {
 
   final ValueNotifier<Map<String, dynamic>?> specialOpPartyNotifier = ValueNotifier(null);
 
+  // Result of an executed special op, sent to every crew member.
+  final ValueNotifier<Map<String, dynamic>?> specialOpResultNotifier = ValueNotifier(null);
+
   final ValueNotifier<List<Map<String, dynamic>>> coursesNotifier = ValueNotifier([]);
 
   final ValueNotifier<String?> courseResultNotifier = ValueNotifier(null);
@@ -498,6 +501,18 @@ socket?.on(SocketEvents.updateStats, (data) {
           currentStats['activeSpecialOperationParty'] = null;
           statsNotifier.value = currentStats;
         }
+      }
+    });
+
+    socket?.on('special-op-result', (data) {
+      if (data is Map) {
+        specialOpPartyNotifier.value = null;
+        final currentStats = Map<String, dynamic>.from(statsNotifier.value);
+        currentStats['activeSpecialOperation'] = null;
+        currentStats['activeSpecialOperationParty'] = null;
+        statsNotifier.value = currentStats;
+
+        specialOpResultNotifier.value = Map<String, dynamic>.from(data);
       }
     });
 

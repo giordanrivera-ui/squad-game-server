@@ -523,13 +523,15 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
   // ==================== NEW: RETURN OLD WEAPON TO INVENTORY ====================
   const existingWeapon = party.positions[position].weapon;
   if (existingWeapon) {
-    p.inventory.push(existingWeapon);
+    const { suppliedBy, ...returnedWeapon } = existingWeapon;
+    p.inventory.push(returnedWeapon);
     console.log(`[SPECIAL-OP] Returned old weapon "${existingWeapon.name}" to ${p.displayName}'s inventory`);
   }
   // =====================================================================
 
-  // Store full weapon object inside the position
-  party.positions[position].weapon = removedWeapon;
+  // Store full weapon object inside the position, remembering who supplied it
+  // so it can be handed back after the operation is executed.
+  party.positions[position].weapon = { ...removedWeapon, suppliedBy: email };
 
   party.overallPower = calculatePartyOverallPower(party);
 
@@ -704,8 +706,169 @@ async function handleLeaveSpecialOp(db, socket, deps = {}) {
   console.log(`[SPECIAL-OP] ${displayName} left the operation (removed from ${positionToRemove})`);
 }
 
+// ==================== SPECIAL OP SUCCESS CHANCES ====================
+// Step tables: a crew whose power is below minPower[i] gets chances[i];
+// a crew at or above the last minPower gets the final (top-tier) chance.
+const SPECIAL_OP_SUCCESS_TIERS = {
+  "Raid cartel supply line": {
+    minPower: [600, 900, 1200, 1500, 1800, 2100],
+    chances:  [20,  30,  45,   60,   75,   90,   96]
+  },
+  "Bank Heist": {
+    minPower: [1000, 1400, 1800, 2200, 2600, 3000, 3400],
+    chances:  [20,   27,   40,   53,   65,   77,   87,   91]
+  },
+  "Siege military base": {
+    minPower: [1600, 2100, 2600, 3100, 3600, 4100, 4600],
+    chances:  [18,   23,   33,   45,   57,   69,   79,   81]
+  }
+};
+
+// Returns the success chance (0-100) for a crew of the given power.
+function getSpecialOpSuccessChance(operation, overallPower) {
+  const tiers = SPECIAL_OP_SUCCESS_TIERS[operation];
+  if (!tiers) return 0;
+  const power = Number(overallPower) || 0;
+  let tier = 0;
+  while (tier < tiers.minPower.length && power >= tiers.minPower[tier]) tier++;
+  return tiers.chances[tier];
+}
+
+// ==================== EXECUTE SPECIAL OPERATION ====================
+// TESTING VERSION: rolls success from crew power and shows the result.
+// No loot, money or damage is applied yet. Assigned weapons go back to
+// whoever supplied them, and the party is cleared for every member.
+async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
+  const email = socket.data.email;
+  if (!email) return;
+
+  const leaderRef = db.collection('players').doc(email);
+  let result;
+
+  try {
+    result = await db.runTransaction(async (transaction) => {
+      // ---------- Reads ----------
+      const leaderDoc = await transaction.get(leaderRef);
+      if (!leaderDoc.exists) throw new Error('PLAYER_NOT_FOUND');
+      const leaderData = leaderDoc.data();
+
+      const party = leaderData.activeSpecialOperationParty;
+      if (!party) throw new Error('NO_ACTIVE_OP');
+      if (party.leaderEmail !== email) throw new Error('NOT_LEADER');
+
+      const config = specialOperationConfigs[party.operation];
+      if (!config) throw new Error('UNKNOWN_OP');
+
+      // Server-authoritative rule: every position must be filled.
+      const allFilled = config.positions.every(pos => party.positions?.[pos]?.email);
+      if (!allFilled) throw new Error('CREW_INCOMPLETE');
+
+      // Recalculate power at the moment of execution using fresh synergy data.
+      party.leaderCompletedCourses = leaderData.completedCourses || [];
+      const overallPower = calculatePartyOverallPower(party);
+      const successChance = getSpecialOpSuccessChance(party.operation, overallPower);
+      const success = Math.random() * 100 < successChance;
+
+      // Group assigned weapons by who supplied them (older parties fall back to the leader).
+      const returnsBySupplier = new Map();
+      for (const occupant of Object.values(party.positions)) {
+        if (!occupant?.weapon) continue;
+        const { suppliedBy, ...weapon } = occupant.weapon;
+        const supplier = suppliedBy || email;
+        if (!returnsBySupplier.has(supplier)) returnsBySupplier.set(supplier, []);
+        returnsBySupplier.get(supplier).push(weapon);
+      }
+
+      const memberEmails = [...new Set(
+        Object.values(party.positions).filter(m => m?.email).map(m => m.email)
+      )];
+
+      // Read every supplier other than the leader before any writes.
+      const supplierDocs = new Map();
+      for (const supplier of returnsBySupplier.keys()) {
+        if (supplier === email) continue;
+        const ref = db.collection('players').doc(supplier);
+        supplierDocs.set(supplier, { ref, doc: await transaction.get(ref) });
+      }
+
+      // ---------- Writes ----------
+      const leaderInventory = Array.isArray(leaderData.inventory) ? leaderData.inventory : [];
+      leaderData.inventory = leaderInventory.concat(returnsBySupplier.get(email) || []);
+      leaderData.activeSpecialOperation = null;
+      delete leaderData.activeSpecialOperationParty;
+      transaction.set(leaderRef, leaderData);
+
+      for (const [supplier, { ref, doc }] of supplierDocs) {
+        if (!doc.exists) continue;
+        const inv = Array.isArray(doc.data().inventory) ? doc.data().inventory : [];
+        transaction.update(ref, { inventory: inv.concat(returnsBySupplier.get(supplier)) });
+      }
+
+      for (const memberEmail of memberEmails) {
+        if (memberEmail === email) continue;
+        transaction.update(db.collection('players').doc(memberEmail), {
+          activeSpecialOperation: null,
+          activeSpecialOperationParty: admin.firestore.FieldValue.delete()
+        });
+      }
+
+      return { party, overallPower, successChance, success, leaderData, suppliers: [...supplierDocs.keys()] };
+    });
+  } catch (err) {
+    const messages = {
+      NO_ACTIVE_OP: 'You are not in a special operation.',
+      NOT_LEADER: 'Only the Operation Leader can execute the operation.',
+      UNKNOWN_OP: 'Unknown special operation.',
+      CREW_INCOMPLETE: 'Every position must be filled before the operation can be executed.'
+    };
+    if (err.message === 'PLAYER_NOT_FOUND') return;
+    if (!messages[err.message]) console.error('[SPECIAL-OP] Execute failed:', err);
+    socket.emit('special-op-execute-result', {
+      success: false,
+      message: messages[err.message] || 'Could not execute the operation. Please try again.'
+    });
+    return;
+  }
+
+  const { party, overallPower, successChance, success, leaderData, suppliers } = result;
+
+  const payload = {
+    success,
+    operation: party.operation,
+    overallPower,
+    successChance,
+    message: success
+      ? `${party.operation} was a success!`
+      : `${party.operation} failed. Your crew was forced to retreat.`
+  };
+
+  // Notify every online crew member and clear their party UI.
+  for (const member of Object.values(party.positions)) {
+    if (!member?.displayName) continue;
+    const memberSocket = onlineSockets.get(member.displayName);
+    if (!memberSocket) continue;
+
+    memberSocket.emit('special-op-party-update', { party: null });
+    memberSocket.emit('update-stats', member.email === party.leaderEmail
+      ? prepareForClient(leaderData)
+      : { activeSpecialOperation: null, activeSpecialOperationParty: null });
+    memberSocket.emit('special-op-result', payload);
+  }
+
+  // Non-leader suppliers got weapons back: refresh their inventory too.
+  for (const supplier of suppliers) {
+    const supplierDoc = await db.collection('players').doc(supplier).get();
+    const supplierSocket = supplierDoc.exists && onlineSockets.get(supplierDoc.data().displayName);
+    if (supplierSocket) supplierSocket.emit('update-stats', prepareForClient(supplierDoc.data()));
+  }
+
+  console.log(`[SPECIAL-OP] ${leaderData.displayName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}`);
+}
+
 module.exports = {
   specialOperationConfigs,
+  getSpecialOpSuccessChance,
+  handleExecuteSpecialOp,
   handleInitiateSpecialOp,
   handleCancelSpecialOp,
   handleAssignSpecialWeapon,

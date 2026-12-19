@@ -14,8 +14,10 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
   // ==================== ALL SPECIAL OPS STATE AND LOGIC GOES HERE ====================
 
   bool _isInitiating = false;
+  bool _isExecuting = false;
   String? _selectedSpecialOperation;
   Timer? _initiateTimer;
+  Timer? _executeTimer;
 
   bool get _isOperationInitiated =>
       (SocketService().statsNotifier.value['activeSpecialOperation'] ?? '').toString().isNotEmpty;
@@ -26,6 +28,7 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
     _syncSelectedSpecialOpFromServer();
     SocketService().statsNotifier.addListener(_syncSelectedSpecialOpFromServer);
     SocketService().socket?.on('special-op-initiated', _onSpecialOpInitiated);
+    SocketService().socket?.on('special-op-execute-result', _onExecuteRejected);
   }
 
   void _syncSelectedSpecialOpFromServer() {
@@ -35,7 +38,25 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
 
     setState(() {
       _selectedSpecialOperation = (activeOp != null && activeOp.isNotEmpty) ? activeOp : null;
+      // The operation finished (result arrived), so stop the execute spinner.
+      if (_selectedSpecialOperation == null) {
+        _isExecuting = false;
+        _executeTimer?.cancel();
+      }
     });
+  }
+
+  // The server only sends this when it refuses to execute (e.g. crew not full).
+  void _onExecuteRejected(dynamic data) {
+    if (data is! Map || !mounted) return;
+    _executeTimer?.cancel();
+    setState(() => _isExecuting = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(data['message']?.toString() ?? 'Could not execute the operation.'),
+        backgroundColor: Colors.red[700],
+      ),
+    );
   }
 
   void _onSpecialOpInitiated(dynamic data) {
@@ -55,8 +76,10 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
   @override
   void dispose() {
     _initiateTimer?.cancel();
+    _executeTimer?.cancel();
     SocketService().statsNotifier.removeListener(_syncSelectedSpecialOpFromServer);
     SocketService().socket?.off('special-op-initiated', _onSpecialOpInitiated);
+    SocketService().socket?.off('special-op-execute-result', _onExecuteRejected);
     super.dispose();
   }
 
@@ -87,6 +110,31 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
 
       setState(() => _isInitiating = false);
 
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('No response from server. Please try again.'),
+          backgroundColor: Colors.red[700],
+        ),
+      );
+    });
+  }
+
+  // Every position has a player in it. The server checks this again.
+  bool _isCrewFull(Map<String, dynamic>? party) {
+    final positions = party?['positions'] as Map<String, dynamic>? ?? {};
+    return positions.isNotEmpty && positions.values.every((occupant) => occupant != null);
+  }
+
+  void _executeSpecialOperation() {
+    if (_isExecuting) return;
+    setState(() => _isExecuting = true);
+
+    SocketService().socket?.emit('execute-special-op');
+
+    _executeTimer?.cancel();
+    _executeTimer = Timer(const Duration(seconds: 10), () {
+      if (!mounted || !_isExecuting) return;
+      setState(() => _isExecuting = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text('No response from server. Please try again.'),
@@ -393,8 +441,41 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
                       else
                         const Text('Party data not available', style: TextStyle(color: Colors.grey)),
 
-                      if (_isOperationInitiated) ...[
+                      if (_isOperationInitiated && isLeader) ...[
                         const SizedBox(height: 32),
+                        SizedBox(
+                          width: double.infinity,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 24),
+                            child: ElevatedButton(
+                              onPressed: (_isCrewFull(party) && !_isExecuting) ? _executeSpecialOperation : null,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green[700],
+                                disabledBackgroundColor: Colors.grey[700],
+                                padding: const EdgeInsets.symmetric(vertical: 18),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              child: _isExecuting
+                                  ? const SizedBox(
+                                      height: 22,
+                                      width: 22,
+                                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                                    )
+                                  : Text(
+                                      _isCrewFull(party) ? 'Execute Operation' : 'Fill every position to execute',
+                                      style: const TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ],
+
+                      if (_isOperationInitiated) ...[
+                        SizedBox(height: isLeader ? 16 : 32),
                         SizedBox(
                           width: double.infinity,
                           child: Padding(

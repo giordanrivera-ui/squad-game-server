@@ -25,9 +25,15 @@ const weaponTemplates = [
   { name: 'Barrett M82', description: 'A .50 caliber anti-materiel rifle capable of penetrating light armor at distance.', power: 650, cost: 28000, type: 'weapon' },
 ];
 
+// ==================== STORE INVENTORY ====================
+// The store sells nothing stronger than the AK-74. Stronger weapons can only be
+// stolen in operations (they stay in weaponTemplates for that).
+const STORE_MAX_POWER = weaponTemplates.find(w => w.name === 'SLR104 AK-74').power;
+const storeWeapons = weaponTemplates.filter(w => w.power <= STORE_MAX_POWER);
+
 // ==================== REQUEST WEAPONS LIST ====================
 function handleRequestWeapons(socket) {
-  socket.emit('weapons-list', weaponTemplates);
+  socket.emit('weapons-list', storeWeapons);
 }
 
 // ==================== PURCHASE WEAPONS (TRANSACTIONAL + SERVER VALIDATION) ====================
@@ -51,12 +57,12 @@ async function handlePurchaseWeapons(db, socket, data) {
       const availableBalance = getAvailableBalance(p);
       if (availableBalance < data.totalCost) throw new Error('INSUFFICIENT_FUNDS');
 
-      // Validate every weapon against server master list
+      // Validate every weapon against the store list (blocks buying stronger weapons)
       let calculatedCost = 0;
       const validatedItems = [];
 
       for (const item of data.items) {
-        const template = weaponTemplates.find(w => w.name === item.name);
+        const template = storeWeapons.find(w => w.name === item.name);
         if (!template ||
             template.cost !== item.cost ||
             template.power !== item.power ||

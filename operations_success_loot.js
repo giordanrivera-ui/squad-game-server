@@ -206,9 +206,9 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     let bpcChance = 0;
 
     if (location === "Lónghǎi") {
-      bpcChance = 18; // 18 in actual
+      bpcChance = 16; // 18 in actual
     } else if (location === "Thornbury") {
-      bpcChance = 25;
+      bpcChance = 28;
     } else if (location === "Riverstone") {
       bpcChance = 15;
     } else if (location === "Valleora") {
@@ -256,34 +256,44 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
 
         if (Math.random() < stealChance) {
         const isVostokgrad = p.location === "Vostokgrad";
-        let ump5Threshold, ak74Threshold, brenThreshold, carbineThreshold, scarThreshold, m16Threshold;
+        // Thresholds are cumulative; the SCAR-16 takes whatever is left up to 100.
+        // The M16A4 is no longer stolen here (it still drops from "Strike an armory").
+        let ump5Threshold, ak74Threshold, brenThreshold, carbineThreshold;
 
         if (isVostokgrad) {
-          if (exp <= 3514) { 
-            ump5Threshold = 42; 
-            ak74Threshold = 64; 
-            brenThreshold = 76; 
-            carbineThreshold = 92; 
-            scarThreshold = 98; 
-            m16Threshold = 100; }
-          else if (exp <= 10214) { 
-            ump5Threshold = 32; 
-            ak74Threshold = 55; 
-            brenThreshold = 70; 
-            carbineThreshold = 88; 
-            scarThreshold = 96; 
-            m16Threshold = 100; }
-          else { 
-            ump5Threshold = 25; 
-            ak74Threshold = 45; 
-            brenThreshold = 63; 
-            carbineThreshold = 82; 
-            scarThreshold = 94; 
-            m16Threshold = 100; }
+          if (exp <= 3514) {
+            ump5Threshold = 38;    // UMP5 38%
+            ak74Threshold = 64;    // AK-74 26%
+            brenThreshold = 78;    // Bren 2 14%
+            carbineThreshold = 94; // M4 16%, SCAR 6%
+          }
+          else if (exp <= 10214) {
+            ump5Threshold = 28;    // UMP5 28%
+            ak74Threshold = 52;    // AK-74 24%
+            brenThreshold = 70;    // Bren 2 18%
+            carbineThreshold = 90; // M4 20%, SCAR 10%
+          }
+          else {
+            ump5Threshold = 21;    // UMP5 21%
+            ak74Threshold = 41;    // AK-74 20%
+            brenThreshold = 63;    // Bren 2 22%
+            carbineThreshold = 86; // M4 23%, SCAR 14%
+          }
         } else {
-          ump5Threshold = 46; ak74Threshold = 75; carbineThreshold = 92; scarThreshold = 98;
-          if (exp > 3514) { ump5Threshold = 38; ak74Threshold = 68; carbineThreshold = 88; scarThreshold = 96; }
-          if (exp > 10214) { ump5Threshold = 31; ak74Threshold = 62; carbineThreshold = 82; scarThreshold = 94; }
+          // UMP5 48%, AK-74 33%, M4 14%, SCAR 5%
+          ump5Threshold = 48; 
+          ak74Threshold = 81; 
+          carbineThreshold = 95;
+          // UMP5 38%, AK-74 38%, M4 16%, SCAR 8%
+          if (exp > 3514) { 
+          ump5Threshold = 38; 
+          ak74Threshold = 76; 
+          carbineThreshold = 92; }
+          // UMP5 30%, AK-74 34%, M4 23%, SCAR 13%
+          if (exp > 10214) { 
+          ump5Threshold = 30; 
+          ak74Threshold = 64; 
+          carbineThreshold = 87; }
         }
 
         const rand = Math.random() * 100;
@@ -291,8 +301,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         else if (rand < ak74Threshold) stolenWeapon = weaponTemplates.find(w => w.name === 'SLR104 AK-74');
         else if (rand < brenThreshold && isVostokgrad) stolenWeapon = weaponTemplates.find(w => w.name === 'CZ Bren 2');
         else if (rand < carbineThreshold) stolenWeapon = weaponTemplates.find(w => w.name === 'M4 Carbine');
-        else if (rand < scarThreshold) stolenWeapon = weaponTemplates.find(w => w.name === 'SCAR-16 Mk II');
-        else stolenWeapon = weaponTemplates.find(w => w.name === 'M16A4');
+        else stolenWeapon = weaponTemplates.find(w => w.name === 'SCAR-16 Mk II');
 
         if (stolenWeapon) {
           stolenWeapon = {
@@ -329,20 +338,44 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         }
 
         if (Math.random() < stealChance) {
-        let m4Threshold, scarThreshold, m16Threshold, m24Threshold;
-        if (exp <= 3514) { 
-            m4Threshold = 45; 
-            scarThreshold = 75; 
-            m16Threshold = 91; 
-            m24Threshold = 100; }
-        else if (exp <= 10214) { m4Threshold = 38; scarThreshold = 68; m16Threshold = 89; m24Threshold = 100; }
-        else { m4Threshold = 34; scarThreshold = 65; m16Threshold = 86; m24Threshold = 100; }
+        // Thresholds are cumulative. The XM7 can only be stolen in Riverstone;
+        // everywhere else the M16A4 takes whatever is left up to 100.
+        const isRiverstone = p.location === "Riverstone";
+        let m4Threshold, scarThreshold, m16Threshold;
+
+        if (isRiverstone) {
+          if (exp <= 3514) {
+            m4Threshold = 45;   // M4 45%
+            scarThreshold = 75; // SCAR 30%
+            m16Threshold = 91;  // M16 16%, XM7 9%
+          }
+          else if (exp <= 10214) { 
+            m4Threshold = 38; 
+            scarThreshold = 68; 
+            m16Threshold = 89; } // M4 38%, SCAR 30%, M16 21%, XM7 11%
+          else { 
+            m4Threshold = 34; 
+            scarThreshold = 65; 
+            m16Threshold = 86; }                   // M4 34%, SCAR 31%, M16 21%, XM7 14%
+        } else {
+          if (exp <= 3514) {
+            m4Threshold = 51;    // M4 51%
+            scarThreshold = 84;  // SCAR 33%, M16 16%
+          }
+          else if (exp <= 10214) { 
+            m4Threshold = 46; 
+            scarThreshold = 78; } // M4 46%, SCAR 32%, M16 22%
+          else { 
+            m4Threshold = 42; 
+            scarThreshold = 80; }                   // M4 42%, SCAR 38%, M16 20%
+            m16Threshold = 100;
+        }
 
         const rand = Math.random() * 100;
         if (rand < m4Threshold) stolenWeapon = weaponTemplates.find(w => w.name === 'M4 Carbine');
         else if (rand < scarThreshold) stolenWeapon = weaponTemplates.find(w => w.name === 'SCAR-16 Mk II');
         else if (rand < m16Threshold) stolenWeapon = weaponTemplates.find(w => w.name === 'M16A4');
-        else stolenWeapon = weaponTemplates.find(w => w.name === 'M24 Sniper');
+        else stolenWeapon = weaponTemplates.find(w => w.name === 'XM7');
 
         if (stolenWeapon) {
           stolenWeapon = {

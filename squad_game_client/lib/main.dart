@@ -18,6 +18,7 @@ import 'crime_alert_overlay.dart';
 import 'deliver_justice_overlay.dart';
 import 'audio_service.dart';
 import 'peter_sighting_overlay.dart';
+import 'special_op_result_overlay.dart';
 import 'ad_service.dart';
 
 // Global plugin instance
@@ -248,6 +249,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   OverlayEntry? _crimeAlertOverlay;
   OverlayEntry? _deliverJusticeOverlay;
   OverlayEntry? _peterSightingOverlay;
+  OverlayEntry? _specialOpResultOverlay;
 
   @override
   void initState() {
@@ -262,6 +264,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _socketService.peterSightingNotifier.addListener(_showPeterSighting);
     _socketService.rescueNotifier.addListener(_showRescueAnimation);
     _socketService.rankUpNotifier.addListener(_showRankUpAnimation);
+    _socketService.specialOpResultNotifier.addListener(_showSpecialOpResult);
 
         _socketService.statsNotifier.addListener(() {
       setState(() {});  // Just refresh the UI when stats update
@@ -1013,6 +1016,45 @@ Builder(
     });
   }
 
+  // ==================== SPECIAL OP RESULT ====================
+  // Success shows the result overlay; failure shows a snackbar.
+  void _showSpecialOpResult() {
+    final data = _socketService.specialOpResultNotifier.value;
+    if (data == null || !mounted) return;
+    _socketService.specialOpResultNotifier.value = null;
+
+    if (data['success'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(data['message']?.toString() ?? 'The special operation failed.'),
+          backgroundColor: Colors.red[700],
+          duration: const Duration(seconds: 5),
+        ),
+      );
+      return;
+    }
+
+    _specialOpResultOverlay?.remove();
+    _specialOpResultOverlay = OverlayEntry(
+      builder: (context) => SpecialOpResultOverlay(
+        operation: data['operation']?.toString() ?? 'Special Operation',
+        overallPower: (data['overallPower'] as num?)?.toInt() ?? 0,
+        successChance: (data['successChance'] as num?)?.toInt() ?? 0,
+        moneyStolen: (data['moneyStolen'] as num?)?.toInt() ?? 0,
+        loot: (data['loot'] as List?)
+                ?.whereType<Map>()
+                .map((m) => Map<String, dynamic>.from(m))
+                .toList() ??
+            const [],
+        onDismiss: () {
+          _specialOpResultOverlay?.remove();
+          _specialOpResultOverlay = null;
+        },
+      ),
+    );
+    Overlay.of(context).insert(_specialOpResultOverlay!);
+  }
+
     // ==================== NEW: RANK UP ANIMATION ====================
   void _showRankUpAnimation() {
     final data = _socketService.rankUpNotifier.value;
@@ -1326,6 +1368,7 @@ void _showPeterSighting() {
     SocketService().stopGlobalHealingClaimer();
     _socketService.rescueNotifier.removeListener(_showRescueAnimation);
     _socketService.rankUpNotifier.removeListener(_showRankUpAnimation);
+    _socketService.specialOpResultNotifier.removeListener(_showSpecialOpResult);
     _socketService.crimeAlertNotifier.removeListener(_showCrimeAlert);
     _socketService.peterSightingNotifier.removeListener(_showPeterSighting);
     _rescueOverlay?.remove();
@@ -1333,6 +1376,7 @@ void _showPeterSighting() {
     _crimeAlertOverlay?.remove();
     _peterSightingOverlay?.remove();
     _deliverJusticeOverlay?.remove();
+    _specialOpResultOverlay?.remove();
     WidgetsBinding.instance.removeObserver(this);
     _incomeTimer?.cancel();
     _globalIncomeTimer?.cancel();  // Cancel global timer

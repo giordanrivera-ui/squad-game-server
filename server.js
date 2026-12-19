@@ -31,7 +31,7 @@ const { startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CON
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership,
   catchUpHospitalMaintenanceForOwner} = require('./hospital.js');
 const { hospitalCounts } = require('./hospital_constants.js');
-const { handleInitiateSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
+const { handleInitiateSpecialOp, handleExecuteSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
 const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect, registerCourseHandlers } = require('./courses.js');
 const { normalLocations, travelCosts, handleTravel, handleInitiateTravel, handleConfirmTravel } = require('./travel.js');
 const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
@@ -981,6 +981,10 @@ io.on('connection', (socket) => {
 
   socket.on('assign-special-weapon', async (data) => {
     await handleAssignSpecialWeapon(db, socket, data, { onlineSockets });
+  });
+
+  socket.on('execute-special-op', async () => {
+    await handleExecuteSpecialOp(db, socket, { onlineSockets });
   });
 
   socket.on('accept-special-op-invite', async (data) => {
