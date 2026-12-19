@@ -1079,8 +1079,14 @@ Builder(
         overallPower: (data['overallPower'] as num?)?.toInt() ?? 0,
         successChance: (data['successChance'] as num?)?.toInt() ?? 0,
         moneyStolen: (data['moneyStolen'] as num?)?.toInt() ?? 0,
-        lootWeaponName: (data['lootWeapon'] as Map?)?['name']?.toString(),
-        lootRecipients: (data['lootRecipients'] as List?)?.map((n) => n.toString()).toList() ?? const [],
+        lootItems: (data['lootItems'] as List?)
+                ?.whereType<Map>()
+                .map((item) => {
+                      'recipient': item['recipient']?.toString() ?? 'Unknown',
+                      'weapon': (item['weapon'] as Map?)?['name']?.toString() ?? '',
+                    })
+                .toList() ??
+            const [],
         onDismiss: () {
           _specialOpResultOverlay?.remove();
           _specialOpResultOverlay = null;

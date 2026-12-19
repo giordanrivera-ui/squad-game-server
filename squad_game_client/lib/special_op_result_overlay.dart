@@ -2,15 +2,15 @@ import 'package:flutter/material.dart';
 
 /// Shown to every crew member when a special operation succeeds.
 ///
-/// Every crew member sees the same overlay: the stolen weapon (name and image)
-/// and which crew members got one. [moneyStolen] is for future money loot.
+/// Every crew member sees the same overlay: which crew member stole which
+/// weapon (name and image). [moneyStolen] is for future money loot.
 class SpecialOpResultOverlay extends StatefulWidget {
   final String operation;
   final int overallPower;
   final int successChance;
   final int moneyStolen;
-  final String? lootWeaponName;        // null when the op has no weapon loot
-  final List<String> lootRecipients;   // crew members who stole the weapon
+  // One entry per stolen gun: {'recipient': name, 'weapon': weapon name}.
+  final List<Map<String, String>> lootItems;
   final VoidCallback onDismiss;
 
   const SpecialOpResultOverlay({
@@ -20,8 +20,7 @@ class SpecialOpResultOverlay extends StatefulWidget {
     required this.successChance,
     required this.onDismiss,
     this.moneyStolen = 0,
-    this.lootWeaponName,
-    this.lootRecipients = const [],
+    this.lootItems = const [],
   });
 
   @override
@@ -69,10 +68,55 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
     );
   }
 
+  Widget _buildLootItem(Map<String, String> item) {
+    final weaponName = item['weapon'] ?? '';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.asset(
+              'assets/$weaponName.jpg',
+              width: 96,
+              height: 48,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => Image.asset('assets/weapon-empty.jpg', width: 96, height: 48, fit: BoxFit.cover),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  weaponName,
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.orangeAccent),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    const Icon(Icons.person, size: 16, color: Colors.white70),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        'Stolen by ${item['recipient'] ?? 'Unknown'}',
+                        style: const TextStyle(fontSize: 15, color: Colors.white),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildLootSection() {
-    final weaponName = widget.lootWeaponName;
-    final recipients = widget.lootRecipients;
-    final stoleWeapons = weaponName != null && recipients.isNotEmpty;
+    final items = widget.lootItems;
 
     return Container(
       width: double.infinity,
@@ -88,38 +132,10 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
             'LOOT',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 2),
           ),
-          const SizedBox(height: 12),
-          if (stoleWeapons) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.asset(
-                'assets/$weaponName.jpg',
-                width: 160,
-                height: 80,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Image.asset('assets/weapon-empty.jpg', width: 160, height: 80, fit: BoxFit.cover),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              recipients.length > 1 ? '${recipients.length}x $weaponName' : weaponName,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.orangeAccent),
-            ),
-            const SizedBox(height: 12),
-            const Text('Stolen by', style: TextStyle(fontSize: 14, color: Colors.white54)),
-            const SizedBox(height: 4),
-            ...recipients.map((name) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.person, size: 18, color: Colors.white70),
-                      const SizedBox(width: 6),
-                      Text(name, style: const TextStyle(fontSize: 18, color: Colors.white)),
-                    ],
-                  ),
-                )),
-          ] else
+          const SizedBox(height: 8),
+          if (items.isNotEmpty)
+            ...items.map(_buildLootItem)
+          else
             const Text(
               "Your crew didn't manage to steal any weapons.",
               style: TextStyle(fontSize: 16, color: Colors.white54, fontStyle: FontStyle.italic),

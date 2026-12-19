@@ -777,9 +777,18 @@ function getSpecialOpSuccessChance(operation, overallPower) {
 // last tier use the last tier; crews below the first get no guns).
 // Dice below oneAt: no guns. oneAt or more: 1 gun. twoAt or more: 2 guns.
 // threeAt or more: 3 guns (capped at the crew size).
+//
+// Each stolen gun then rolls its own type from weaponOdds (highest tier whose
+// minPower the crew reaches; percentages must add up to 100). A crew below the
+// first weaponOdds tier always gets defaultWeapon.
 const SPECIAL_OP_WEAPON_LOOT = {
   "Raid cartel supply line": {
-    weapon: 'M16A4',
+    defaultWeapon: 'M16A4', // 1550-1599
+    weaponOdds: [
+      { minPower: 1600, weapons: [['M16A4', 70], ['XM7', 20], ['Remington SPC', 10]] }, // 1600-1799
+      { minPower: 1800, weapons: [['M16A4', 50], ['XM7', 30], ['Remington SPC', 20]] }, // 1800-1949
+      { minPower: 1950, weapons: [['M16A4', 35], ['XM7', 35], ['Remington SPC', 30]] }  // 1950 and above
+    ],
     tiers: [
       { minPower: 1550, oneAt: 60, twoAt: 80, threeAt: 90 }, // 1550-1749
       { minPower: 1750, oneAt: 50, twoAt: 70, threeAt: 85 }, // 1750-1799
@@ -790,8 +799,8 @@ const SPECIAL_OP_WEAPON_LOOT = {
   }
 };
 
-// Rolls the loot dice. Returns { weapon, roll, count } or null when the op has
-// no weapon loot or the crew is below the first tier.
+// Rolls the loot dice. Returns { roll, count } or null when the op has no
+// weapon loot or the crew is below the first tier.
 function rollSpecialOpWeaponLoot(operation, overallPower, crewSize) {
   const loot = SPECIAL_OP_WEAPON_LOOT[operation];
   if (!loot) return null;
@@ -801,16 +810,36 @@ function rollSpecialOpWeaponLoot(operation, overallPower, crewSize) {
   for (const t of loot.tiers) if (power >= t.minPower) tier = t;
   if (!tier) return null;
 
-  const template = weaponTemplates.find(w => w.name === loot.weapon);
-  if (!template) return null;
-
   const roll = Math.floor(Math.random() * 100) + 1; // 1-100
   let count = 0;
   if (roll >= tier.threeAt) count = 3;
   else if (roll >= tier.twoAt) count = 2;
   else if (roll >= tier.oneAt) count = 1;
 
-  return { weapon: template, roll, count: Math.min(count, crewSize) };
+  return { roll, count: Math.min(count, crewSize) };
+}
+
+// Picks which gun one crew member steals, based on crew power.
+// Returns the weapon template (or null if the name isn't in weaponTemplates).
+function pickSpecialOpLootWeapon(operation, overallPower) {
+  const loot = SPECIAL_OP_WEAPON_LOOT[operation];
+  if (!loot) return null;
+
+  const power = Number(overallPower) || 0;
+  let oddsTier = null;
+  for (const t of loot.weaponOdds || []) if (power >= t.minPower) oddsTier = t;
+
+  let name = loot.defaultWeapon;
+  if (oddsTier) {
+    const total = oddsTier.weapons.reduce((sum, [, pct]) => sum + pct, 0);
+    let r = Math.random() * total;
+    for (const [weaponName, pct] of oddsTier.weapons) {
+      if (r < pct) { name = weaponName; break; }
+      r -= pct;
+    }
+  }
+
+  return weaponTemplates.find(w => w.name === name) || null;
 }
 
 // Picks `count` different crew members at random (Fisher-Yates shuffle).
@@ -888,14 +917,15 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
         const rolled = rollSpecialOpWeaponLoot(party.operation, overallPower, crew.length);
         if (rolled) {
           const winners = pickRandomMembers(crew, rolled.count);
+          const items = [];
           for (const winner of winners) {
-            addToInventory(winner.email, { ...rolled.weapon, value: rolled.weapon.cost || 0 });
+            // Each winner rolls their own gun type.
+            const weapon = pickSpecialOpLootWeapon(party.operation, overallPower);
+            if (!weapon) continue;
+            addToInventory(winner.email, { ...weapon, value: weapon.cost || 0 });
+            items.push({ recipient: winner.displayName, weapon: { name: weapon.name, power: weapon.power } });
           }
-          loot = {
-            weapon: { name: rolled.weapon.name, power: rolled.weapon.power },
-            roll: rolled.roll,
-            recipients: winners.map(w => w.displayName)
-          };
+          loot = { roll: rolled.roll, items };
         }
       }
 
@@ -964,9 +994,8 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     operation: party.operation,
     overallPower,
     successChance,
-    // Same for every crew member: which gun was stolen and who got one.
-    lootWeapon: loot?.weapon || null,
-    lootRecipients: loot?.recipients || [],
+    // Same for every crew member: who stole which gun.
+    lootItems: loot?.items || [],
     lootRoll: loot?.roll ?? null,
     message: success
       ? `${party.operation} was a success!`
@@ -996,7 +1025,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets }) {
     if (playerSocket) playerSocket.emit('update-stats', prepareForClient(playerDoc.data()));
   }
 
-  const lootText = loot ? ` — loot roll ${loot.roll}: ${loot.recipients.length}x ${loot.weapon.name}${loot.recipients.length ? ' to ' + loot.recipients.join(', ') : ''}` : '';
+  const lootText = loot ? ` — loot roll ${loot.roll}: ${loot.items.length ? loot.items.map(i => `${i.weapon.name} to ${i.recipient}`).join(', ') : 'no guns'}` : '';
   console.log(`[SPECIAL-OP] ${leaderData.displayName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}${lootText}`);
 }
 
@@ -1007,6 +1036,7 @@ module.exports = {
   formatCooldown,
   getSpecialOpSuccessChance,
   rollSpecialOpWeaponLoot,
+  pickSpecialOpLootWeapon,
   handleExecuteSpecialOp,
   handleInitiateSpecialOp,
   handleCancelSpecialOp,
