@@ -114,7 +114,27 @@ async function handleGiveTestWeapon(db, socket, data) {
   console.log(`[TEST] Gave ${template.name} to ${email}`);
 }
 
+// Ends the player's special op cooldown and lets them watch the cooldown ad again.
+async function handleResetSpecialOpCooldown(db, socket) {
+  const email = socket.data.email;
+  if (!email) return;
+
+  const docRef = db.collection('players').doc(email);
+  const doc = await docRef.get();
+  if (!doc.exists) return;
+
+  const p = doc.data();
+  p.specialOpCooldownUntil = 0;
+  p.specialOpCooldownAdUsed = false;
+
+  await docRef.set(p);
+  socket.emit('update-stats', prepareForClient(p));
+
+  console.log(`[TEST] Special op cooldown reset for ${email}`);
+}
+
 module.exports = {
+  handleResetSpecialOpCooldown,
   handleGiveTestWeapon,
   handleAddTestExp,
   handleAddTestMoney,

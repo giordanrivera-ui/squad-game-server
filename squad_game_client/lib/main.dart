@@ -1361,6 +1361,19 @@ void _showPeterSighting() {
 
               ElevatedButton(
                 onPressed: () {
+                  SocketService().socket?.emit('reset-special-op-cooldown');
+                  Navigator.pop(context);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Test: Special op cooldown reset')),
+                  );
+                },
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
+                child: const Text('RESET SPECIAL OP COOLDOWN'),
+              ),
+              const SizedBox(height: 10),
+
+              ElevatedButton(
+                onPressed: () {
                   SocketService().socket?.emit('reset-peter-hunger'); // We will add this on server later
                   Navigator.pop(context);
                   ScaffoldMessenger.of(context).showSnackBar(
