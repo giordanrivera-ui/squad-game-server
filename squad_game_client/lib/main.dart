@@ -1236,77 +1236,10 @@ void _showPeterSighting() {
   // Asks for the developer password and sends it to the server.
   // Returns true once the server accepts it.
   Future<bool> _askForDeveloperPassword() async {
-    final controller = TextEditingController();
-    String? error;
-    bool checking = false;
-
     final result = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (dialogContext, setDialogState) {
-            Future<void> submit() async {
-              if (checking || controller.text.isEmpty) return;
-              setDialogState(() {
-                checking = true;
-                error = null;
-              });
-              final failure = await SocketService().unlockDevTools(controller.text);
-              if (!dialogContext.mounted) return;
-              if (failure == null) {
-                Navigator.pop(dialogContext, true);
-              } else {
-                setDialogState(() {
-                  checking = false;
-                  error = failure;
-                });
-              }
-            }
-
-            return AlertDialog(
-              backgroundColor: Colors.grey[900],
-              title: const Text('Developer Options', style: TextStyle(color: Colors.white)),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: controller,
-                    obscureText: true,
-                    autofocus: true,
-                    enabled: !checking,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
-                      labelText: 'Password',
-                      labelStyle: TextStyle(color: Colors.white70),
-                    ),
-                    onSubmitted: (_) => submit(),
-                  ),
-                  if (error != null) ...[
-                    const SizedBox(height: 10),
-                    Text(error!, style: const TextStyle(color: Colors.redAccent)),
-                  ],
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: checking ? null : () => Navigator.pop(dialogContext, false),
-                  child: const Text('Cancel'),
-                ),
-                ElevatedButton(
-                  onPressed: checking ? null : submit,
-                  child: checking
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Text('Unlock'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (_) => const _DeveloperPasswordDialog(),
     );
-
-    controller.dispose();
     return result == true;
   }
 
@@ -1566,5 +1499,87 @@ void _showPeterSighting() {
       AudioService().pause();
       _socketService.socket?.disconnect();  // Force disconnect on background
     }
+  }
+}
+
+// The developer password dialog. It owns its text controller and disposes it
+// only once the dialog is gone (after its closing animation), so the text field
+// never uses a disposed controller.
+class _DeveloperPasswordDialog extends StatefulWidget {
+  const _DeveloperPasswordDialog();
+
+  @override
+  State<_DeveloperPasswordDialog> createState() => _DeveloperPasswordDialogState();
+}
+
+class _DeveloperPasswordDialogState extends State<_DeveloperPasswordDialog> {
+  final TextEditingController _controller = TextEditingController();
+  String? _error;
+  bool _checking = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_checking || _controller.text.isEmpty) return;
+    setState(() {
+      _checking = true;
+      _error = null;
+    });
+    final failure = await SocketService().unlockDevTools(_controller.text);
+    if (!mounted) return;
+    if (failure == null) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() {
+        _checking = false;
+        _error = failure;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.grey[900],
+      title: const Text('Developer Options', style: TextStyle(color: Colors.white)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _controller,
+            obscureText: true,
+            autofocus: true,
+            enabled: !_checking,
+            style: const TextStyle(color: Colors.white),
+            decoration: const InputDecoration(
+              labelText: 'Password',
+              labelStyle: TextStyle(color: Colors.white70),
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(_error!, style: const TextStyle(color: Colors.redAccent)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _checking ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: _checking ? null : _submit,
+          child: _checking
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Text('Unlock'),
+        ),
+      ],
+    );
   }
 }
