@@ -3,6 +3,7 @@ const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer, prepareForClien
 const { getAllHospitalOwnership } = require('./hospital_research');
 const { unregisterPlayerBonds } = require('./bonds.js');
 const { taxiService } = require('./taxi/application/TaxiService');
+const { cancelHitExpiry } = require('./hitlistExpiry');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
 // Supreme Commander has no XP ceiling, so the bullets formula uses this instead.
@@ -311,6 +312,7 @@ async function handleKillAttempt(db, socket, data, deps) {
       attacker.balance += hitData.reward;
       await logTransaction(socket, hitData.reward, `Bounty Claimed on ${data.target}`, attacker, attackerDocRef);
       await hitDoc.ref.update({ active: false });
+      cancelHitExpiry(hitDoc.id);
       socket.emit('hit-claimed', { target: data.target, reward: hitData.reward });
     }
 

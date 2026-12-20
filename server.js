@@ -41,6 +41,7 @@ const { registerRespawnHandler } = require('./respawn.js');
 const { registerSellHandlers } = require('./sell.js');
 const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
+const { startHitExpiry, scheduleHitExpiry } = require('./hitlistExpiry');
 const { registerDeliverJusticeHandlers, cleanupExpiredLootDecision, processLootDecision } = require('./deliver_justice');
 const registerPrivateMessaging = require('./privateMessages');
 const { handleUpdateProfile, handleUpdateVisibility } = require('./profile.js');
@@ -193,51 +194,8 @@ setInterval(async () => {
 }, 1000);
 
 // ==================== AUTO-CLEANUP EXPIRED HITS ====================
-setInterval(async () => {
-  try {
-    const now = Date.now();
-    const expiredHits = await db.collection('hitlist')
-      .where('endTime', '<', now)
-      .where('active', '==', true)
-      .get();
-
-    const batch = db.batch();
-    for (const doc of expiredHits.docs) {
-      // Inside the for (const doc of expiredHits.docs) loop, replace the refund block with this:
-      const hitData = doc.data();
-      batch.update(doc.ref, { active: false });
-
-      // Refund if unclaimed
-      const posterDocRef = db.collection('players').doc(hitData.posterEmail);  // Use ref for updates
-      const posterDoc = await posterDocRef.get();  // Initial fetch (optional, but keep for exists check)
-      if (posterDoc.exists) {
-        await posterDocRef.update({ balance: admin.firestore.FieldValue.increment(hitData.reward) });  // Update using ref
-        console.log(`[SERVER] Refunded $${hitData.reward} to ${hitData.posterEmail} for expired hit on ${hitData.target}`);
-
-        // Re-fetch fresh data after update
-        const updatedPosterDoc = await posterDocRef.get();
-        const updatedPosterData = updatedPosterDoc.data();
-
-        // Notify poster if online
-        const posterSocket = onlineSockets.get(updatedPosterData.displayName);  // Use fresh name if needed
-        if (posterSocket) {
-          posterSocket.emit('hit-expired', { 
-            target: hitData.target, 
-            reward: hitData.reward 
-          });
-          posterSocket.emit('update-stats', prepareForClient(updatedPosterData));  // Emit FRESH data via prepareForClient
-        }
-      }
-    }
-    await batch.commit();
-
-    if (!expiredHits.empty) {
-      io.emit('hitlist-update'); // Refresh everyone's hitlist
-    }
-  } catch (error) {
-    console.error('Error in hit cleanup: ', error);
-  }
-}, 2000); // Check every 2 seconds
+// Each active hit has its own expiry timer (see hitlistExpiry.js), started in
+// the startup block below and when a hit is placed.
 
 // ==================== CLEANUP EXPIRED JUSTICE OPPORTUNITIES ====================
 setInterval(() => {
@@ -400,6 +358,7 @@ const onlineSockets = new Map();
     }
 
     await startTaxiScheduler(db, { onlineSockets });
+    await startHitExpiry(db, { io, onlineSockets });
     startHospitalMaintenanceChecker(db, { onlineSockets, io });
 
     // Catch up any maintenance that became due while the server was down
@@ -938,6 +897,7 @@ io.on('connection', (socket) => {
       endTime,
       active: true
     });
+    scheduleHitExpiry(hitId, endTime);
 
     // Deduct from poster
     await posterDoc.ref.update({ balance: admin.firestore.FieldValue.increment(-data.reward) });
