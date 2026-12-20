@@ -29,6 +29,10 @@ const SPECIAL_OP_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
 // The reward is only applied when Google's signed callback confirms the ad was
 // completed (see adVerification.js and the /admob/ssv route in server.js).
 const SPECIAL_OP_AD_REDUCTION_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+// TESTING ONLY: when set, a watched ad sets the remaining cooldown to this
+// instead of taking SPECIAL_OP_AD_REDUCTION_MS off. Set to null before release.
+const SPECIAL_OP_AD_TEST_REMAINING_MS = 2 * 60 * 1000; // 2 minutes
 // How long an ad session handed to the app stays valid.
 const SPECIAL_OP_AD_SESSION_MS = 15 * 60 * 1000;
 const SPECIAL_OP_AD_PURPOSE = 'special-op-cooldown';
@@ -57,8 +61,12 @@ function formatCooldown(ms) {
 }
 
 // New cooldown end time after one ad: 2 hours earlier, or 0 (free) if 2 hours or less was left.
+// (Testing: if SPECIAL_OP_AD_TEST_REMAINING_MS is set, 2 minutes left instead.)
 function reduceCooldownWithAd(cooldownUntil, now = Date.now()) {
   const remaining = Math.max(0, (Number(cooldownUntil) || 0) - now);
+  if (SPECIAL_OP_AD_TEST_REMAINING_MS != null) {
+    return remaining <= SPECIAL_OP_AD_TEST_REMAINING_MS ? Number(cooldownUntil) : now + SPECIAL_OP_AD_TEST_REMAINING_MS;
+  }
   if (remaining <= SPECIAL_OP_AD_REDUCTION_MS) return 0;
   return Number(cooldownUntil) - SPECIAL_OP_AD_REDUCTION_MS;
 }
@@ -201,7 +209,7 @@ async function handleVerifiedSpecialOpAd(db, params, { findSocketByEmail = () =>
         specialOpCooldownUntil: result.until,
         message: result.until === 0
           ? 'Ad verified — cooldown cleared! You can join or start a special op now.'
-          : `Ad verified — cooldown reduced by 2 hours. ${formatCooldown(result.until - Date.now())} left.`,
+          : `Ad verified — ${formatCooldown(result.until - Date.now())} left on your cooldown.`,
       });
     } else {
       socket.emit('special-op-ad-result', { success: false, message: `Ad reward not applied (${result.reason}).` });
