@@ -43,6 +43,16 @@ class TaxiRepository {
   // FIRESTORE METHODS
   // ------------------------------------------------------------------
 
+  /** Deletes a player's whole taxi business (Redis cache + Firestore). Used on death. */
+  async deleteTaxiState(email) {
+    try {
+      await redisClient.del(`taxi:state:${email}`);
+    } catch (err) {
+      console.error(`[TAXI REDIS DELETE] ${email}:`, err.message);
+    }
+    await this.db.collection('taxiStates').doc(email).delete();
+  }
+
   async loadTaxiState(email) {
     // 1. Try Redis first (fast)
     const fromRedis = await this.loadFromRedis(email);

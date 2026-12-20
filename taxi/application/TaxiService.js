@@ -869,6 +869,32 @@ class TaxiService {
     });
   }
 
+  /**
+   * Wipes a player's taxi business: fleet, drivers, contracts and pending jobs.
+   * Called when a player dies, and again on respawn as a safety net, so a new
+   * character never inherits the old one's taxis or their offline earnings.
+   * Runs under the player's lock so no job tick can re-save the old state.
+   */
+  async resetPlayer(email) {
+    if (!email || !this.repo) return;
+
+    await this._withLock(email, async () => {
+      scheduler.runtimes.delete(email);
+      scheduler.notifyJobChanged(email, null); // drop any pending job tick
+      await this.repo.deleteTaxiState(email);
+    });
+
+    // Tell the app (if online) that the fleet is gone.
+    if (this.onlineSockets) {
+      for (const socket of this.onlineSockets.values()) {
+        if (socket.data && socket.data.email === email) {
+          socket.emit('update-stats', { taxiFleet: [], hiredDrivers: [], scoutedDrivers: [] });
+        }
+      }
+    }
+    console.log(`[TAXI] Reset taxi business for ${email}`);
+  }
+
   async onPlayerDisconnect(email) {
     if (!email) return;
 

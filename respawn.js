@@ -1,5 +1,6 @@
 const admin = require('firebase-admin');
 const { prepareForClient } = require('./utils');
+const { taxiService } = require('./taxi/application/TaxiService');
 
 function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cleanupJusticeDecisionsForDeadCriminal }) {
   
@@ -40,6 +41,14 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
           originalEmail: email,
           takenAt: admin.firestore.FieldValue.serverTimestamp()
         });
+      }
+
+      // Wipe the old taxi business (also done on death; this covers players
+      // who died before that existed).
+      try {
+        await taxiService.resetPlayer(email);
+      } catch (err) {
+        console.error('[RESPAWN] Error clearing taxi business:', err);
       }
 
       // Wipe old transaction history
@@ -102,6 +111,8 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         unallocatedAttributePoints: 0,
         activeSpecialOperation: null,
         activeSpecialOperationParty: null,
+        specialOpCooldownUntil: 0,       // new character starts with no special op cooldown
+        specialOpCooldownAdUsed: false,
         completedCourses: [],
         martialArt: null,
         pendingLootDecision: null,

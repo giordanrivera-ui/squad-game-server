@@ -2,6 +2,7 @@ const admin = require('firebase-admin');
 const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer, prepareForClient, RANK_THRESHOLDS, getRankIndex } = require('./utils');
 const { getAllHospitalOwnership } = require('./hospital_research');
 const { unregisterPlayerBonds } = require('./bonds.js');
+const { taxiService } = require('./taxi/application/TaxiService');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
 // Supreme Commander has no XP ceiling, so the bullets formula uses this instead.
@@ -93,6 +94,13 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
 } catch (err) {
   console.error('[DEATH] Failed to clear property tax state:', err.message || err);
 }
+
+  // ==================== CLEAR TAXI BUSINESS ON DEATH ====================
+  try {
+    await taxiService.resetPlayer(targetEmail);
+  } catch (error) {
+    console.error('[DEATH] Error clearing taxi business:', error);
+  }
 
   // ==================== CLEAR ALL BONDS ON DEATH ====================
   try {
