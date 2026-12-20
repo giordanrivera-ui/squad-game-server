@@ -37,6 +37,7 @@ const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, 
 const { normalLocations, travelCosts, handleTravel, handleInitiateTravel, handleConfirmTravel } = require('./travel.js');
 const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
 const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt } = require('./test_handlers');
+const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
 const { registerSellHandlers } = require('./sell.js');
 const Human = require('./human');
@@ -715,14 +716,19 @@ io.on('connection', (socket) => {
 
   registerRespawnHandler(socket, { db, normalLocations, getRankTitle });
 
-  // ==================== TEST BUTTONS ====================
-  socket.on('add-test-exp', async (amount) => { await handleAddTestExp(db, socket, amount) });
-  socket.on('add-test-money', async (amount) => { await handleAddTestMoney(db, socket, amount) });
-  socket.on('add-test-bullets', async (amount) => { await handleAddTestBullets(db, socket, amount) });
-  socket.on('reset-martial-art', async () => { await handleResetMartialArt(db, socket) });
+  // ==================== DEVELOPER TOOLS (password protected) ====================
+  // Each tool only works after this connection is unlocked with the developer
+  // password (see devAccess.js).
+  socket.on('dev-unlock', (data) => handleDevUnlock(socket, data));
+
+  socket.on('add-test-exp', async (amount) => { if (!requireDevAccess(socket)) return; await handleAddTestExp(db, socket, amount) });
+  socket.on('add-test-money', async (amount) => { if (!requireDevAccess(socket)) return; await handleAddTestMoney(db, socket, amount) });
+  socket.on('add-test-bullets', async (amount) => { if (!requireDevAccess(socket)) return; await handleAddTestBullets(db, socket, amount) });
+  socket.on('reset-martial-art', async () => { if (!requireDevAccess(socket)) return; await handleResetMartialArt(db, socket) });
 
   // ==================== RESET PETER HUNGER (Developer Tool) ====================
   socket.on('reset-peter-hunger', async () => {
+    if (!requireDevAccess(socket)) return;
     const peter = humans.get('Peter the Beggar');
     if (!peter) return;
 
@@ -982,7 +988,9 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
   socket.on('buy-bond', async (bondData) => {await handleBuyBond(db, socket, bondData);});
 
   // ==================== ANNOUNCEMENTS ====================
+  // Sends a "Mod Announcement" push to every player, so it is a developer tool too.
   socket.on('announcement', async (text) => {
+    if (!requireDevAccess(socket)) return;
     if (typeof text === 'string' && text.length > 0) {
       // Save to special announcements box
       const annRef = await db.collection('announcements').add({

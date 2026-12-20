@@ -1224,7 +1224,93 @@ void _showPeterSighting() {
   Overlay.of(context).insert(_deliverJusticeOverlay!);
 }
 
-  void _showDeveloperOptions() {
+  // Developer Options need the developer password, checked by the server.
+  Future<void> _showDeveloperOptions() async {
+    if (!SocketService().devUnlocked.value) {
+      final unlocked = await _askForDeveloperPassword();
+      if (!unlocked || !mounted) return;
+    }
+    _showDeveloperOptionsSheet();
+  }
+
+  // Asks for the developer password and sends it to the server.
+  // Returns true once the server accepts it.
+  Future<bool> _askForDeveloperPassword() async {
+    final controller = TextEditingController();
+    String? error;
+    bool checking = false;
+
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            Future<void> submit() async {
+              if (checking || controller.text.isEmpty) return;
+              setDialogState(() {
+                checking = true;
+                error = null;
+              });
+              final failure = await SocketService().unlockDevTools(controller.text);
+              if (!dialogContext.mounted) return;
+              if (failure == null) {
+                Navigator.pop(dialogContext, true);
+              } else {
+                setDialogState(() {
+                  checking = false;
+                  error = failure;
+                });
+              }
+            }
+
+            return AlertDialog(
+              backgroundColor: Colors.grey[900],
+              title: const Text('Developer Options', style: TextStyle(color: Colors.white)),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: controller,
+                    obscureText: true,
+                    autofocus: true,
+                    enabled: !checking,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'Password',
+                      labelStyle: TextStyle(color: Colors.white70),
+                    ),
+                    onSubmitted: (_) => submit(),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 10),
+                    Text(error!, style: const TextStyle(color: Colors.redAccent)),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: checking ? null : () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: checking ? null : submit,
+                  child: checking
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Text('Unlock'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    controller.dispose();
+    return result == true;
+  }
+
+  void _showDeveloperOptionsSheet() {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.grey[900],

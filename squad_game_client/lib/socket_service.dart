@@ -13,6 +13,9 @@ class SocketService {
 
   IO.Socket? socket;
   final ValueNotifier<bool> isConnected = ValueNotifier(false);
+  // True once the server has accepted the developer password on this
+  // connection. Reset on every new connection, as the server forgets it too.
+  final ValueNotifier<bool> devUnlocked = ValueNotifier(false);
 
   final ValueNotifier<Map<String, dynamic>> statsNotifier = ValueNotifier({});
 
@@ -158,6 +161,7 @@ class SocketService {
 
     socket?.onConnect((_) async {
       isConnected.value = true;
+      devUnlocked.value = false;
       print('✅ Connected to server!');
       await _emitRegister();
     });
@@ -614,6 +618,7 @@ socket?.on(SocketEvents.updateStats, (data) {
 
       socket?.onDisconnect((_) {
         isConnected.value = false;
+        devUnlocked.value = false;
         print('❌ Disconnected from server');
       });
     }
@@ -958,6 +963,35 @@ socket?.on(SocketEvents.updateStats, (data) {
   void addTestExp() => socket?.emit('add-test-exp', 70);
   void addTestMoney(int amount) => socket?.emit('add-test-money', amount);
   void addTestBullets(int amount) => socket?.emit('add-test-bullets', amount);
+
+  // Sends the developer password to the server, which decides whether this
+  // connection may use the developer tools. Returns null when unlocked,
+  // otherwise the reason it failed.
+  Future<String?> unlockDevTools(String password) async {
+    final s = socket;
+    if (s == null || !isConnected.value) return 'Not connected to the server.';
+
+    final completer = Completer<String?>();
+    void onResult(dynamic data) {
+      if (completer.isCompleted) return;
+      final success = data is Map && data['success'] == true;
+      if (success) devUnlocked.value = true;
+      completer.complete(success
+          ? null
+          : (data is Map ? data['message']?.toString() : null) ?? 'Wrong password.');
+    }
+
+    s.on('dev-unlock-result', onResult);
+    s.emit('dev-unlock', {'password': password});
+    try {
+      return await completer.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => 'The server did not answer. Try again.',
+      );
+    } finally {
+      s.off('dev-unlock-result', onResult);
+    }
+  }
   
   void disconnect() {
     socket?.disconnect();
