@@ -45,7 +45,7 @@ const { startHitExpiry, scheduleHitExpiry } = require('./hitlistExpiry');
 const { registerDeliverJusticeHandlers, cleanupExpiredLootDecision, processLootDecision } = require('./deliver_justice');
 const registerPrivateMessaging = require('./privateMessages');
 const { handleUpdateProfile, handleUpdateVisibility } = require('./profile.js');
-const { handleRequestPrisonList, handleAttemptRescue } = require('./prison');
+const { imprisonedPlayers, startPrisonSystem, handleRequestPrisonList, handleAttemptRescue } = require('./prison');
 const { handleRequestArmor, handlePurchaseArmor } = require('./armor');
 
 // Firebase Admin
@@ -78,8 +78,8 @@ function removeFromOnlineList(displayName) {
   console.log(`[SERVER] ${displayName} removed from online list (death or cleanup)`);
 }
 
-// ==================== GLOBAL PRISON LIST ====================
-const imprisonedPlayers = new Map(); // Key: displayName, Value: prisonEndTime
+// ==================== GLOBAL STATE ====================
+// The prisoner list (imprisonedPlayers) lives in prison.js.
 const crimeAlertCooldowns = new Map(); // Key: displayName, Value: cooldownEndTime
 const crimeWitnessOpportunities = new Map();
 const lootDecisionWindows = new Map();
@@ -120,44 +120,6 @@ setInterval(() => {
   }
 }, 60000);
 
-// ==================== HELPER: Safely release a player from prison ====================
-async function releasePlayerFromPrison(displayName) {
-  if (!displayName) return;
-
-  try {
-    // 1. Remove from memory Map
-    imprisonedPlayers.delete(displayName);
-
-    // 2. Find the player in Firestore and clear their prison time
-    const query = await db.collection('players')
-      .where('displayName', '==', displayName)
-      .limit(1)
-      .get();
-
-    if (!query.empty) {
-      await query.docs[0].ref.update({
-        prisonEndTime: 0
-      });
-    }
-
-    console.log(`[PRISON] ${displayName} has been released from prison`);
-
-    // 3. Tell all players the prison list has changed
-    const prisonList = Array.from(imprisonedPlayers, ([name, endTime]) => ({
-      displayName: name,
-      prisonEndTime: endTime
-    }));
-
-    io.emit('prison-list-update', {
-      list: prisonList,
-      serverTime: Date.now()
-    });
-
-  } catch (err) {
-    console.error(`[PRISON] Failed to release ${displayName}:`, err);
-  }
-}
-
 // ==================== HUMAN FIRESTORE HELPERS ====================
 async function saveHumanToFirestore(human) {
   if (!human || !human.name) return;
@@ -170,28 +132,6 @@ async function saveHumanToFirestore(human) {
     console.error('[HUMANS] Failed to save to Firestore:', err);
   }
 }
-
-// ==================== AUTO-CLEANUP EXPIRED PRISONERS ====================
-// Runs every second. Removes expired prisoners from the in-memory list
-// AND also clears prisonEndTime in their Firestore document so they are
-// truly free even if they reconnect later.
-setInterval(async () => {
-  const now = Date.now();
-  const toRelease = [];
-
-  // Check everyone currently in the memory Map
-  for (const [displayName, prisonEndTime] of imprisonedPlayers.entries()) {
-    if (prisonEndTime <= now) {
-      toRelease.push(displayName);
-    }
-  }
-
-  // Release them one by one using our clean helper function
-  for (const name of toRelease) {
-    await releasePlayerFromPrison(name);
-  }
-
-}, 1000);
 
 // ==================== AUTO-CLEANUP EXPIRED HITS ====================
 // Each active hit has its own expiry timer (see hitlistExpiry.js), started in
@@ -255,45 +195,6 @@ setInterval(async () => {
 
 const hospitalOwnershipRef = db.collection('hospitals');
 
-// ==================== LOAD IMPRISONED PLAYERS FROM DATABASE ON STARTUP ====================
-async function loadActiveImprisonedPlayers() {
-  const now = Date.now();
-  console.log('[PRISON] Loading prisoners from database on startup...');
-
-  try {
-    // Get ALL players who have ANY prisonEndTime set (even if it's in the past)
-    const snapshot = await db.collection('players')
-      .where('prisonEndTime', '>', 0)
-      .get();
-
-    let loaded = 0;
-    let cleaned = 0;
-
-    for (const doc of snapshot.docs) {
-      const data = doc.data();
-      const displayName = data.displayName;
-      const prisonEndTime = data.prisonEndTime;
-
-      if (!displayName) continue;
-
-      if (prisonEndTime > now) {
-        // Still in prison → load into memory
-        imprisonedPlayers.set(displayName, prisonEndTime);
-        loaded++;
-      } else {
-        // Prison time has already passed → clean it up in the database
-        await doc.ref.update({ prisonEndTime: 0 });
-        cleaned++;
-      }
-    }
-
-    console.log(`[PRISON] Startup complete. Loaded ${loaded} active prisoners. Cleaned up ${cleaned} expired prison records.`);
-
-  } catch (err) {
-    console.error('[PRISON] Error during startup recovery:', err);
-  }
-}
-
 // ==================== Clean up any frozen money/items left over after a server restart ====================
 // This runs only ONCE when the server starts.
 // It finds any criminal who still has frozen loot from before the restart and unfreezes them.
@@ -331,7 +232,7 @@ async function cleanupOrphanedCrimeFreezesOnStartup() {
 }
 
 // Call the function when server starts
-loadActiveImprisonedPlayers().catch(console.error);
+startPrisonSystem(db, io).catch(console.error);
 cleanupOrphanedCrimeFreezesOnStartup().catch(console.error);
 
 // ==================== ONLINE PLAYERS TRACKING ====================
@@ -964,15 +865,13 @@ io.on('connection', (socket) => {
   });
 
   socket.on('request-prison-list', () => {
-    handleRequestPrisonList(io, imprisonedPlayers);
+    handleRequestPrisonList(io);
   });
 
 socket.on('attempt-rescue', async (targetDisplayName) => {
   await handleAttemptRescue(db, socket, targetDisplayName, {
     io,
-    imprisonedPlayers,
-    onlineSockets,
-    releasePlayerFromPrison
+    onlineSockets
   });
 });
 

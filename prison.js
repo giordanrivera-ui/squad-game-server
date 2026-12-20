@@ -1,6 +1,14 @@
 const { prepareForClient } = require('./utils');
 
-function handleRequestPrisonList(io, imprisonedPlayers) {
+// ==================== PRISONER LIST (in memory) ====================
+// Key: displayName, Value: prisonEndTime. Shared with operations.js and the
+// login handler in server.js, which add players to it.
+const imprisonedPlayers = new Map();
+
+let deps = null; // { db, io }, set by startPrisonSystem
+
+// Tell every player the current prison list.
+function broadcastPrisonList(io) {
   const prisonList = Array.from(imprisonedPlayers, ([displayName, prisonEndTime]) => ({
     displayName,
     prisonEndTime
@@ -11,11 +19,109 @@ function handleRequestPrisonList(io, imprisonedPlayers) {
   });
 }
 
+// ==================== RELEASE A PLAYER FROM PRISON ====================
+async function releasePlayerFromPrison(displayName) {
+  if (!displayName || !deps) return;
+  const { db, io } = deps;
+
+  try {
+    // 1. Remove from memory Map
+    imprisonedPlayers.delete(displayName);
+
+    // 2. Find the player in Firestore and clear their prison time
+    const query = await db.collection('players')
+      .where('displayName', '==', displayName)
+      .limit(1)
+      .get();
+
+    if (!query.empty) {
+      await query.docs[0].ref.update({
+        prisonEndTime: 0
+      });
+    }
+
+    console.log(`[PRISON] ${displayName} has been released from prison`);
+
+    // 3. Tell all players the prison list has changed
+    broadcastPrisonList(io);
+
+  } catch (err) {
+    console.error(`[PRISON] Failed to release ${displayName}:`, err);
+  }
+}
+
+// ==================== LOAD PRISONERS FROM DATABASE ON STARTUP ====================
+async function loadActiveImprisonedPlayers(db) {
+  const now = Date.now();
+  console.log('[PRISON] Loading prisoners from database on startup...');
+
+  try {
+    // Get ALL players who have ANY prisonEndTime set (even if it's in the past)
+    const snapshot = await db.collection('players')
+      .where('prisonEndTime', '>', 0)
+      .get();
+
+    let loaded = 0;
+    let cleaned = 0;
+
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      const displayName = data.displayName;
+      const prisonEndTime = data.prisonEndTime;
+
+      if (!displayName) continue;
+
+      if (prisonEndTime > now) {
+        // Still in prison → load into memory
+        imprisonedPlayers.set(displayName, prisonEndTime);
+        loaded++;
+      } else {
+        // Prison time has already passed → clean it up in the database
+        await doc.ref.update({ prisonEndTime: 0 });
+        cleaned++;
+      }
+    }
+
+    console.log(`[PRISON] Startup complete. Loaded ${loaded} active prisoners. Cleaned up ${cleaned} expired prison records.`);
+
+  } catch (err) {
+    console.error('[PRISON] Error during startup recovery:', err);
+  }
+}
+
+// ==================== START ====================
+// Call once when the server starts: loads prisoners from the database, then
+// checks every second for sentences that have ended. Releasing also clears
+// prisonEndTime in Firestore, so players are free even if they reconnect later.
+async function startPrisonSystem(db, io) {
+  deps = { db, io };
+
+  setInterval(async () => {
+    const now = Date.now();
+    const toRelease = [];
+
+    for (const [displayName, prisonEndTime] of imprisonedPlayers.entries()) {
+      if (prisonEndTime <= now) {
+        toRelease.push(displayName);
+      }
+    }
+
+    for (const name of toRelease) {
+      await releasePlayerFromPrison(name);
+    }
+  }, 1000);
+
+  await loadActiveImprisonedPlayers(db);
+}
+
+// ==================== SOCKET HANDLERS ====================
+function handleRequestPrisonList(io) {
+  broadcastPrisonList(io);
+}
+
 async function handleAttemptRescue(db, socket, targetDisplayName, {
   io,
-  imprisonedPlayers,
-  onlineSockets,
-  releasePlayerFromPrison
+  onlineSockets
 }) {
   const saverName = socket.data.displayName;
   const saverEmail = socket.data.email;
@@ -86,14 +192,7 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
 
     await saverDocRef.set(saver);
 
-    const prisonList = Array.from(imprisonedPlayers, ([dn, et]) => ({
-      displayName: dn,
-      prisonEndTime: et
-    }));
-    io.emit('prison-list-update', {
-      list: prisonList,
-      serverTime: Date.now()
-    });
+    broadcastPrisonList(io);
 
     socket.emit('update-stats', prepareForClient(saver));
     socket.emit('rescue-result', {
@@ -104,6 +203,10 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
 }
 
 module.exports = {
+  imprisonedPlayers,
+  startPrisonSystem,
+  releasePlayerFromPrison,
+  broadcastPrisonList,
   handleRequestPrisonList,
   handleAttemptRescue
 };
