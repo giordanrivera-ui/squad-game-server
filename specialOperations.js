@@ -721,6 +721,14 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
   const party = p.activeSpecialOperationParty;
   const position = data.position;
 
+  // Only the Operation Leader arms the crew (the app only lets the leader tap
+  // positions; this enforces it for anyone sending the event directly).
+  if (party.leaderEmail !== email) {
+    socket.emit('error', { message: '❌ Only the Operation Leader can assign weapons.' });
+    console.log(`[SPECIAL-OP] Non-leader ${p.displayName || email} tried to assign a weapon — blocked`);
+    return;
+  }
+
   // Check position actually exists and is occupied by someone (including self)
   if (!party.positions[position]) {
     socket.emit('error', { message: 'Invalid position.' });
@@ -743,12 +751,20 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
   // === MOVE WEAPON TO PARTY ===
   const removedWeapon = p.inventory.splice(index, 1)[0];
 
-  // ==================== NEW: RETURN OLD WEAPON TO INVENTORY ====================
+  // ==================== RETURN OLD WEAPON TO ITS OWNER ====================
+  // The replaced weapon goes back to whoever supplied it (older parties without
+  // suppliedBy fall back to the leader), never to whoever replaced it.
   const existingWeapon = party.positions[position].weapon;
+  let returnToOtherPlayer = null; // { ownerEmail, weapon } when the owner isn't the leader
   if (existingWeapon) {
     const { suppliedBy, ...returnedWeapon } = existingWeapon;
-    p.inventory.push(returnedWeapon);
-    console.log(`[SPECIAL-OP] Returned old weapon "${existingWeapon.name}" to ${p.displayName}'s inventory`);
+    const ownerEmail = suppliedBy || email;
+    if (ownerEmail === email) {
+      p.inventory.push(returnedWeapon);
+      console.log(`[SPECIAL-OP] Returned old weapon "${existingWeapon.name}" to ${p.displayName}'s inventory`);
+    } else {
+      returnToOtherPlayer = { ownerEmail, weapon: returnedWeapon };
+    }
   }
   // =====================================================================
 
@@ -760,6 +776,25 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
 
   // === SAVE LEADER'S INVENTORY FIRST ===
   await docRef.set(p);
+
+  // Hand a replaced weapon back to its owner when that's someone else.
+  if (returnToOtherPlayer) {
+    const ownerRef = db.collection('players').doc(returnToOtherPlayer.ownerEmail);
+    const ownerData = await db.runTransaction(async (tx) => {
+      const ownerDoc = await tx.get(ownerRef);
+      if (!ownerDoc.exists) return null;
+      const owner = ownerDoc.data();
+      const inventory = Array.isArray(owner.inventory) ? owner.inventory : [];
+      owner.inventory = inventory.concat([returnToOtherPlayer.weapon]);
+      tx.update(ownerRef, { inventory: owner.inventory });
+      return owner;
+    });
+    if (ownerData) {
+      const ownerSocket = onlineSockets.get(ownerData.displayName);
+      if (ownerSocket) ownerSocket.emit('update-stats', prepareForClient(ownerData));
+      console.log(`[SPECIAL-OP] Returned old weapon "${returnToOtherPlayer.weapon.name}" to its owner ${returnToOtherPlayer.ownerEmail}`);
+    }
+  }
 
   // === CRITICAL: DEEP CLONE BEFORE BROADCAST ===
   const freshParty = JSON.parse(JSON.stringify(party));
@@ -985,10 +1020,11 @@ const SPECIAL_OP_BROKEN_BONE_CHANCE = {
 };
 
 // ==================== SPECIAL OP DAMAGE ====================
-// Damage (min-max, inclusive) each crew member takes when the op is executed,
-// whether it succeeds or fails. Each player rolls separately. Armor does not
-// reduce it. A player whose health reaches 0 dies, the same as in regular ops.
-// Ops not listed here deal no damage.
+// Damage (min-max, inclusive) each crew member rolls when the op is executed,
+// whether it succeeds or fails. Each player rolls separately. The total defense
+// of their headwear, armor and footwear is taken off the roll (never below 0),
+// the same as in regular ops. A player whose health reaches 0 dies, the same as
+// in regular ops. Ops not listed here deal no damage.
 const SPECIAL_OP_DAMAGE = {
   "Raid cartel supply line": { min: 65, max: 99 }
 };
@@ -1010,6 +1046,14 @@ const SPECIAL_OP_WEAPON_LOOT = {
     ]
   }
 };
+
+// Total defense of a player's worn gear (headwear + armor + footwear), the
+// same sum regular ops use to reduce damage.
+function getTotalDefense(playerData) {
+  return (Number(playerData?.headwear?.defense) || 0)
+    + (Number(playerData?.armor?.defense) || 0)
+    + (Number(playerData?.footwear?.defense) || 0);
+}
 
 // Rolls the loot dice. Returns { roll, count } or null when the op has no
 // weapon loot or the crew is below the first tier.
@@ -1165,7 +1209,9 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       const deaths = [];      // { email, displayName } of crew who died
       const applyDamage = (playerData, playerEmail, displayName) => {
         if (!damageRange || playerData.dead) return false;
-        const damage = damageRange.min + Math.floor(Math.random() * (damageRange.max - damageRange.min + 1));
+        const rawDamage = damageRange.min + Math.floor(Math.random() * (damageRange.max - damageRange.min + 1));
+        const defense = getTotalDefense(playerData);
+        const damage = Math.max(0, rawDamage - defense);
         const healthBefore = Number.isFinite(Number(playerData.health)) ? Math.max(0, Number(playerData.health)) : 100;
         const died = healthBefore - damage <= 0;
         if (died) {
@@ -1177,7 +1223,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
         } else {
           playerData.health = Math.min(healthBefore - damage, playerData.maxHealth || 100);
         }
-        damageTaken.push({ name: displayName, damage, died });
+        damageTaken.push({ name: displayName, damage, rawDamage, defense, died });
         return died;
       };
 
@@ -1299,7 +1345,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
     xpReward,
     // Crew members who broke a bone during this op.
     brokenBones,
-    // Damage each crew member took: [{ name, damage, died }].
+    // Damage each crew member took after armor: [{ name, damage, rawDamage, defense, died }].
     damageTaken,
     // Same for every crew member: who stole which gun.
     lootItems: loot?.items || [],

@@ -16,6 +16,10 @@ class SocketService {
   // True once the server has accepted the developer password on this
   // connection. Reset on every new connection, as the server forgets it too.
   final ValueNotifier<bool> devUnlocked = ValueNotifier(false);
+  // True when the server says this living player has no character name (for
+  // example after a respawn, or when the requested name was already taken).
+  // The game screen then sends the player to choose a new name.
+  final ValueNotifier<bool> needsNewName = ValueNotifier(false);
 
   final ValueNotifier<Map<String, dynamic>> statsNotifier = ValueNotifier({});
 
@@ -229,9 +233,11 @@ socket?.on(SocketEvents.init, (data) {
     final playerData = data['player'] as Map<String, dynamic>? ?? {};
     statsNotifier.value = Map<String, dynamic>.from(playerData);
     final serverName = playerData['displayName'];
-    if (serverName is String && serverName.trim().isNotEmpty) {
+    final bool hasServerName = serverName is String && serverName.trim().isNotEmpty;
+    if (hasServerName) {
       _registerName = serverName.trim();
     }
+    needsNewName.value = playerData.isNotEmpty && playerData['dead'] != true && !hasServerName;
 
     // Server-authoritative next payouts
     if (playerData['nextPropertyPayouts'] is Map) {

@@ -106,6 +106,21 @@ class MyApp extends StatelessWidget {
   }
 }
 
+// Clears the character name saved on the Firebase login profile, so the next
+// login asks for a new name. On the web, updateDisplayName(null) is silently
+// ignored (the null never reaches Firebase), so an empty name is sent there;
+// the app treats an empty name the same as no name.
+Future<void> clearFirebaseDisplayName() async {
+  final user = FirebaseAuth.instance.currentUser;
+  if (user == null) return;
+  try {
+    await user.updateDisplayName(kIsWeb ? '' : null);
+    await user.reload();
+  } catch (e) {
+    print('Error clearing displayName: $e');
+  }
+}
+
 // ====================== AUTH WRAPPER ======================
 class AuthWrapper extends StatelessWidget {
   @override
@@ -277,6 +292,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
 
     _connectToServer();
+    _socketService.needsNewName.addListener(_handleNeedsNewName);
     if (isMobilePlatform) _setupPushNotifications();
     SocketService().startGlobalHealingClaimer();
     _socketService.crimeAlertNotifier.addListener(_showCrimeAlert);
@@ -546,8 +562,7 @@ Widget build(BuildContext context) {
                       }
                     }
 
-                    await FirebaseAuth.instance.currentUser?.updateDisplayName(null);
-                    await FirebaseAuth.instance.currentUser?.reload();
+                    await clearFirebaseDisplayName();
                     await FirebaseAuth.instance.signOut();
                     _socketService.disconnect();
                     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => AuthScreen()));
@@ -1469,8 +1484,19 @@ void _showPeterSighting() {
     return DateFormat('HH:mm').format(dt.toLocal());
   }
 
+  // The server has no character name for this living player (e.g. the old,
+  // dead name was still saved on this device). Clear it and ask for a new one.
+  Future<void> _handleNeedsNewName() async {
+    if (!_socketService.needsNewName.value) return;
+    _socketService.needsNewName.value = false;
+    await clearFirebaseDisplayName();
+    if (!mounted) return;
+    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => SetDisplayNameScreen()));
+  }
+
   @override
   void dispose() {
+    _socketService.needsNewName.removeListener(_handleNeedsNewName);
     cooldownTimer?.cancel();
     // _socketService.disconnect();
     SocketService().stopGlobalHealingClaimer();
