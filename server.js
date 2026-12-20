@@ -832,7 +832,7 @@ io.on('connection', (socket) => {
       } else {
         // Expired while server was down — properly clean the criminal's frozen state too
         console.log(`[LOOT] Cleaning expired decision during reconnect for ${socket.data.displayName}`);
-        await cleanupExpiredLootDecision(socket.data.displayName, saved);
+        await cleanupExpiredLootDecision(socket.data.displayName, saved, db);
         
         const docRef = db.collection('players').doc(socket.data.email);
         await docRef.update({ pendingLootDecision: admin.firestore.FieldValue.delete() }).catch(() => {});
