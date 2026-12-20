@@ -1,4 +1,30 @@
 const { weaponTemplates } = require('./weapons.js');
+const { RANK, getRankIndex, checkRankTable, rowForRank } = require('./utils');
+
+// ==================== WEAPON STEAL CHANCE PER RANK ====================
+// Chance (0-1) that a successful op also steals a weapon, by rank. Rank XP
+// boundaries live in RANK_THRESHOLDS (utils.js); this table only says what
+// each rank gets. Players above 610 overall power get +2% on top.
+const STEAL_CHANCE = checkRankTable({
+  //                        weaponsStore barracks centralIssue armory
+  'Beggar':               { weaponsStore: 0.22, barracks: 0.12, centralIssue: 0.05, armory: 0.04 },
+  'Thug':                 { weaponsStore: 0.25, barracks: 0.15, centralIssue: 0.08, armory: 0.06 },
+  'Recruit':              { weaponsStore: 0.30, barracks: 0.21, centralIssue: 0.11, armory: 0.09 },
+  'Private':              { weaponsStore: 0.35, barracks: 0.26, centralIssue: 0.15, armory: 0.12 },
+  'Private First Class':  { weaponsStore: 0.40, barracks: 0.32, centralIssue: 0.18, armory: 0.15 },
+  'Corporal':             { weaponsStore: 0.45, barracks: 0.36, centralIssue: 0.20, armory: 0.18 },
+  'Sergeant':             { weaponsStore: 0.50, barracks: 0.42, centralIssue: 0.23, armory: 0.21 },
+  'Sergeant First Class': { weaponsStore: 0.55, barracks: 0.46, centralIssue: 0.26, armory: 0.23 },
+  'Warrant Officer':      { weaponsStore: 0.60, barracks: 0.55, centralIssue: 0.30, armory: 0.26 },
+  'First Lieutenant':     { weaponsStore: 0.65, barracks: 0.60, centralIssue: 0.34, armory: 0.30 },
+  'Captain':              { weaponsStore: 0.65, barracks: 0.62, centralIssue: 0.38, armory: 0.34 },
+  'Major':                { weaponsStore: 0.65, barracks: 0.65, centralIssue: 0.42, armory: 0.38 },
+  'Lieutenant Colonel':   { weaponsStore: 0.70, barracks: 0.68, centralIssue: 0.46, armory: 0.42 },
+  'Colonel':              { weaponsStore: 0.72, barracks: 0.74, centralIssue: 0.49, armory: 0.45 },
+  'General':              { weaponsStore: 0.78, barracks: 0.78, centralIssue: 0.53, armory: 0.48 },
+  'General of the Army':  { weaponsStore: 0.82, barracks: 0.82, centralIssue: 0.57, armory: 0.52 },
+  'Supreme Commander':    { weaponsStore: 0.89, barracks: 0.86, centralIssue: 0.61, armory: 0.56 },
+}, 'STEAL_CHANCE');
 
 // ==================== EPINEPHRINE QUALITY  ====================
 function getEpinephrineQuality(skill, intelligence) {
@@ -36,29 +62,15 @@ function getEpinephrineQuality(skill, intelligence) {
 
 // ==================== MAIN LOOT HANDLER ====================
 function applySuccessLoot(p, operation, exp, currentMessage) {
+    // Rank position, for the gun-type bands below (e.g. Corporal and above).
+    const rank = getRankIndex(exp);
     let message = currentMessage;
     let stolenWeapon = null;
     let epinephrine = null;
     let bpc157 = null;
 
     if (operation === "Loot weapons store") {
-        let stealChance = 0.22;
-        if (exp > 49) stealChance = 0.25;
-        if (exp > 514) stealChance = 0.30;
-        if (exp > 1264) stealChance = 0.35;
-        if (exp > 2314) stealChance = 0.40;
-        if (exp > 3514) stealChance = 0.45;
-        if (exp > 5014) stealChance = 0.50;
-        if (exp > 6864) stealChance = 0.55;
-        if (exp > 8864) stealChance = 0.60;
-        if (exp > 10214) stealChance = 0.65;
-        if (exp > 11464) stealChance = 0.65;
-        if (exp > 14214) stealChance = 0.65;
-        if (exp > 17414) stealChance = 0.70;
-        if (exp > 21364) stealChance = 0.72;
-        if (exp > 25864) stealChance = 0.78;
-        if (exp > 31514) stealChance = 0.82;
-        if (exp > 38214) stealChance = 0.89;
+        let stealChance = rowForRank(exp, STEAL_CHANCE).weaponsStore;
 
         // High power (+2% steal chance)
         if ((p.overallPower || 0) > 610) {
@@ -68,9 +80,9 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         if (Math.random() < stealChance) {
             let knifeThreshold = 30, batThreshold = 55, macheteThreshold = 75, maulThreshold = 95;
 
-            if (exp > 3514) { knifeThreshold = 20; batThreshold = 45; macheteThreshold = 70; maulThreshold = 93; }
-            if (exp > 10214) { knifeThreshold = 14; batThreshold = 32; macheteThreshold = 57; maulThreshold = 84; }
-            if (exp > 21364) { knifeThreshold = 8; batThreshold = 26; macheteThreshold = 50; maulThreshold = 78; }
+            if (rank >= RANK['Corporal']) { knifeThreshold = 20; batThreshold = 45; macheteThreshold = 70; maulThreshold = 93; }
+            if (rank >= RANK['First Lieutenant']) { knifeThreshold = 14; batThreshold = 32; macheteThreshold = 57; maulThreshold = 84; }
+            if (rank >= RANK['Colonel']) { knifeThreshold = 8; batThreshold = 26; macheteThreshold = 50; maulThreshold = 78; }
 
             const rand = Math.random() * 100;
             if (rand < knifeThreshold) stolenWeapon = weaponTemplates.find(w => w.name === 'Small Knife');
@@ -90,23 +102,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     }
 
     if (operation === "Attack military barracks") {
-        let stealChance = 0.12;
-        if (exp > 49) stealChance = 0.15;
-        if (exp > 514) stealChance = 0.21;
-        if (exp > 1264) stealChance = 0.26;
-        if (exp > 2314) stealChance = 0.32;
-        if (exp > 3514) stealChance = 0.36;
-        if (exp > 5014) stealChance = 0.42;
-        if (exp > 6864) stealChance = 0.46;
-        if (exp > 8864) stealChance = 0.55;
-        if (exp > 10214) stealChance = 0.60;
-        if (exp > 11464) stealChance = 0.62;
-        if (exp > 14214) stealChance = 0.65;
-        if (exp > 17414) stealChance = 0.68;
-        if (exp > 21364) stealChance = 0.74;
-        if (exp > 25864) stealChance = 0.78;
-        if (exp > 31514) stealChance = 0.82;
-        if (exp > 38214) stealChance = 0.86;
+        let stealChance = rowForRank(exp, STEAL_CHANCE).barracks;
 
         // High power (+2% steal chance)
         if ((p.overallPower || 0) > 610) {
@@ -118,14 +114,14 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
             let glockThreshold, remingtonThreshold, waltherThreshold, mossbergThreshold, mp5Threshold, ump5Threshold;
 
             if (isEichenwald) {
-              if (exp <= 3514) { 
+              if (rank < RANK['Corporal']) { 
                 glockThreshold = 35; // 35%
                 remingtonThreshold = 56; // 21%
                 waltherThreshold = 72; // 16%
                 mossbergThreshold = 90; // 18%
                 mp5Threshold = 96; // 6%
                 ump5Threshold = 100; } // 4%
-              else if (exp <= 10214) { 
+              else if (rank < RANK['First Lieutenant']) { 
                 glockThreshold = 23; // 23%
                 remingtonThreshold = 43; // 20%
                 waltherThreshold = 63; // 20%
@@ -144,12 +140,12 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
                 remingtonThreshold = 72; 
                 mossbergThreshold = 91; 
                 mp5Threshold = 97;
-              if (exp > 3514) { 
+              if (rank >= RANK['Corporal']) { 
                 glockThreshold = 33; 
                 remingtonThreshold = 63; 
                 mossbergThreshold = 85; 
                 mp5Threshold = 95; }
-              if (exp > 10214) { 
+              if (rank >= RANK['First Lieutenant']) { 
                 glockThreshold = 24; 
                 remingtonThreshold = 48; 
                 mossbergThreshold = 70; 
@@ -231,23 +227,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
   }
 
   if (operation === "Attack central issue facility") {
-    let stealChance = 0.05;
-      if (exp > 49) stealChance = 0.08;
-      if (exp > 514) stealChance = 0.11;
-      if (exp > 1264) stealChance = 0.15;
-      if (exp > 2314) stealChance = 0.18;
-      if (exp > 3514) stealChance = 0.20;
-      if (exp > 5014) stealChance = 0.23;
-      if (exp > 6864) stealChance = 0.26;
-      if (exp > 8864) stealChance = 0.30;
-      if (exp > 10214) stealChance = 0.34;
-      if (exp > 11464) stealChance = 0.38;
-      if (exp > 14214) stealChance = 0.42;
-      if (exp > 17414) stealChance = 0.46;
-      if (exp > 21364) stealChance = 0.49;
-      if (exp > 25864) stealChance = 0.53;
-      if (exp > 31514) stealChance = 0.57;
-      if (exp > 38214) stealChance = 0.61;
+    let stealChance = rowForRank(exp, STEAL_CHANCE).centralIssue;
 
         // High power (+2% steal chance)
         if ((p.overallPower || 0) > 610) {
@@ -261,13 +241,13 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         let ump5Threshold, ak74Threshold, brenThreshold, carbineThreshold;
 
         if (isVostokgrad) {
-          if (exp <= 3514) {
+          if (rank < RANK['Corporal']) {
             ump5Threshold = 38;    // UMP5 38%
             ak74Threshold = 64;    // AK-74 26%
             brenThreshold = 78;    // Bren 2 14%
             carbineThreshold = 94; // M4 16%, SCAR 6%
           }
-          else if (exp <= 10214) {
+          else if (rank < RANK['First Lieutenant']) {
             ump5Threshold = 28;    // UMP5 28%
             ak74Threshold = 52;    // AK-74 24%
             brenThreshold = 70;    // Bren 2 18%
@@ -285,12 +265,12 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
           ak74Threshold = 81; 
           carbineThreshold = 95;
           // UMP5 38%, AK-74 38%, M4 16%, SCAR 8%
-          if (exp > 3514) { 
+          if (rank >= RANK['Corporal']) { 
           ump5Threshold = 38; 
           ak74Threshold = 76; 
           carbineThreshold = 92; }
           // UMP5 30%, AK-74 34%, M4 23%, SCAR 13%
-          if (exp > 10214) { 
+          if (rank >= RANK['First Lieutenant']) { 
           ump5Threshold = 30; 
           ak74Threshold = 64; 
           carbineThreshold = 87; }
@@ -314,23 +294,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
   }
 
   if (operation === "Strike an armory") {
-    let stealChance = 0.04;
-      if (exp > 49) stealChance = 0.06;
-      if (exp > 514) stealChance = 0.09;
-      if (exp > 1264) stealChance = 0.12;
-      if (exp > 2314) stealChance = 0.15;
-      if (exp > 3514) stealChance = 0.18;
-      if (exp > 5014) stealChance = 0.21;
-      if (exp > 6864) stealChance = 0.23;
-      if (exp > 8864) stealChance = 0.26;
-      if (exp > 10214) stealChance = 0.30;
-      if (exp > 11464) stealChance = 0.34;
-      if (exp > 14214) stealChance = 0.38;
-      if (exp > 17414) stealChance = 0.42;
-      if (exp > 21364) stealChance = 0.45;
-      if (exp > 25864) stealChance = 0.48;
-      if (exp > 31514) stealChance = 0.52;
-      if (exp > 38214) stealChance = 0.56;
+    let stealChance = rowForRank(exp, STEAL_CHANCE).armory;
 
         // High power (+2% steal chance)
         if ((p.overallPower || 0) > 610) {
@@ -344,12 +308,12 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
         let m4Threshold, scarThreshold, m16Threshold;
 
         if (isRiverstone) {
-          if (exp <= 3514) {
+          if (rank < RANK['Corporal']) {
             m4Threshold = 45;   // M4 45%
             scarThreshold = 75; // SCAR 30%
             m16Threshold = 91;  // M16 16%, XM7 9%
           }
-          else if (exp <= 10214) { 
+          else if (rank < RANK['First Lieutenant']) { 
             m4Threshold = 38; 
             scarThreshold = 68; 
             m16Threshold = 89; } // M4 38%, SCAR 30%, M16 21%, XM7 11%
@@ -358,11 +322,11 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
             scarThreshold = 65; 
             m16Threshold = 86; }                   // M4 34%, SCAR 31%, M16 21%, XM7 14%
         } else {
-          if (exp <= 3514) {
+          if (rank < RANK['Corporal']) {
             m4Threshold = 51;    // M4 51%
             scarThreshold = 84;  // SCAR 33%, M16 16%
           }
-          else if (exp <= 10214) { 
+          else if (rank < RANK['First Lieutenant']) { 
             m4Threshold = 46; 
             scarThreshold = 78; } // M4 46%, SCAR 32%, M16 22%
           else { 

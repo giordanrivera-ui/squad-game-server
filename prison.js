@@ -38,8 +38,9 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
     return;
   }
 
+  // 75% rescue chance, 80% with 20 or more stealth.
   let rescueChance = 0.75;
-  if (saverStealth >= 10) {
+  if (saverStealth >= 20) {
     rescueChance = 0.80;
   }
 

@@ -1,71 +1,61 @@
-function getPrisonChance(level, exp, overallPower = 0) {
-  let prisonChance;
+const { checkRankTable, rowForRank } = require('./utils');
 
-  if (level === "mid") {
-    prisonChance = 0.47;
-    if (exp > 49) prisonChance = 0.44;
-    if (exp > 514) prisonChance = 0.42;
-    if (exp > 1264) prisonChance = 0.38;
-    if (exp > 2314) prisonChance = 0.36;
-    if (exp > 3514) prisonChance = 0.34;
-    if (exp > 5014) prisonChance = 0.31;
-    if (exp > 6864) prisonChance = 0.29;
-    if (exp > 8864) prisonChance = 0.26;
-    if (exp > 10214) prisonChance = 0.25;
-    if (exp > 11464) prisonChance = 0.24;
-    if (exp > 14214) prisonChance = 0.22;
-    if (exp > 17414) prisonChance = 0.20;
-    if (exp > 21364) prisonChance = 0.16;
-    if (exp > 25864) prisonChance = 0.14;
-    if (exp > 31514) prisonChance = 0.12;
-    if (exp > 38214) prisonChance = 0.10;
+// Players with at least this much overall power use the "armed" columns.
+const ARMED_MIN_POWER = 30;
+// Players above this much overall power get a further reduction.
+const HIGH_POWER_THRESHOLD = 610;
+const HIGH_POWER_REDUCTION = 0.02;
+// Players with at least this much stealth get a reduction on every level.
+const STEALTH_THRESHOLD = 10;
+const STEALTH_REDUCTION = 0.01;
 
-  } else if (level === "high") {
-    prisonChance = 0.54;
-    if (exp > 49) prisonChance = 0.52;
-    if (exp > 514) prisonChance = 0.50;
-    if (exp > 1264) prisonChance = 0.45;
-    if (exp > 2314) prisonChance = 0.42;
-    if (exp > 3514) prisonChance = 0.38;
-    if (exp > 5014) prisonChance = 0.33;
-    if (exp > 6864) prisonChance = 0.30;
-    if (exp > 8864) prisonChance = 0.27;
-    if (exp > 10214) prisonChance = 0.25;
-    if (exp > 11464) prisonChance = 0.23;
-    if (exp > 14214) prisonChance = 0.21;
-    if (exp > 17414) prisonChance = 0.20;
-    if (exp > 21364) prisonChance = 0.18;
-    if (exp > 25864) prisonChance = 0.16;
-    if (exp > 31514) prisonChance = 0.15;
-    if (exp > 38214) prisonChance = 0.14;
+// Prison chance per rank. Rank XP boundaries live in RANK_THRESHOLDS
+// (utils.js); this table only says what each rank gets.
+//   unarmed: overall power below ARMED_MIN_POWER
+//   armed:   overall power ARMED_MIN_POWER or more
+const PRISON_CHANCE = checkRankTable({
+  //                          unarmed               armed
+  //                          low   mid   high      low   mid   high
+  'Beggar':               { unarmed: [0.27, 0.47, 0.54], armed: [0.24, 0.44, 0.50] },
+  'Thug':                 { unarmed: [0.25, 0.44, 0.52], armed: [0.22, 0.40, 0.47] },
+  'Recruit':              { unarmed: [0.21, 0.42, 0.50], armed: [0.21, 0.37, 0.44] },
+  'Private':              { unarmed: [0.20, 0.38, 0.45], armed: [0.19, 0.34, 0.41] },
+  'Private First Class':  { unarmed: [0.19, 0.36, 0.42], armed: [0.17, 0.32, 0.38] },
+  'Corporal':             { unarmed: [0.18, 0.34, 0.38], armed: [0.16, 0.30, 0.35] },
+  'Sergeant':             { unarmed: [0.17, 0.31, 0.33], armed: [0.15, 0.29, 0.33] },
+  'Sergeant First Class': { unarmed: [0.16, 0.29, 0.30], armed: [0.14, 0.27, 0.30] },
+  'Warrant Officer':      { unarmed: [0.15, 0.26, 0.27], armed: [0.13, 0.24, 0.27] },
+  'First Lieutenant':     { unarmed: [0.14, 0.25, 0.25], armed: [0.12, 0.23, 0.25] },
+  'Captain':              { unarmed: [0.13, 0.24, 0.23], armed: [0.11, 0.22, 0.23] },
+  'Major':                { unarmed: [0.12, 0.22, 0.21], armed: [0.10, 0.21, 0.21] },
+  'Lieutenant Colonel':   { unarmed: [0.11, 0.20, 0.20], armed: [0.09, 0.20, 0.20] },
+  'Colonel':              { unarmed: [0.10, 0.16, 0.18], armed: [0.08, 0.16, 0.18] },
+  'General':              { unarmed: [0.08, 0.14, 0.16], armed: [0.07, 0.14, 0.16] },
+  'General of the Army':  { unarmed: [0.07, 0.12, 0.15], armed: [0.06, 0.12, 0.15] },
+  'Supreme Commander':    { unarmed: [0.06, 0.10, 0.14], armed: [0.05, 0.10, 0.14] },
+}, 'PRISON_CHANCE');
 
-  } else {
-    // low level (default)
-    prisonChance = 0.27;
-    if (exp > 49) prisonChance = 0.25;
-    if (exp > 514) prisonChance = 0.21;
-    if (exp > 1264) prisonChance = 0.20;
-    if (exp > 2314) prisonChance = 0.19;
-    if (exp > 3514) prisonChance = 0.18;
-    if (exp > 5014) prisonChance = 0.17;
-    if (exp > 6864) prisonChance = 0.16;
-    if (exp > 8864) prisonChance = 0.15;
-    if (exp > 10214) prisonChance = 0.14;
-    if (exp > 11464) prisonChance = 0.13;
-    if (exp > 14214) prisonChance = 0.12;
-    if (exp > 17414) prisonChance = 0.11;
-    if (exp > 21364) prisonChance = 0.10;
-    if (exp > 25864) prisonChance = 0.08;
-    if (exp > 31514) prisonChance = 0.07;
-    if (exp > 38214) prisonChance = 0.06;
+const LEVEL_COLUMN = { low: 0, mid: 1, high: 2 };
+
+function getPrisonChance(level, exp, overallPower = 0, stealth = 0) {
+  const power = Number(overallPower) || 0;
+  const row = rowForRank(exp, PRISON_CHANCE);
+  const column = LEVEL_COLUMN[level] ?? LEVEL_COLUMN.low; // unknown level = low
+
+  let prisonChance = (power >= ARMED_MIN_POWER ? row.armed : row.unarmed)[column];
+
+  // Above HIGH_POWER_THRESHOLD power: a further 2 percentage points off.
+  if (power > HIGH_POWER_THRESHOLD) {
+    prisonChance = Math.max(0, prisonChance - HIGH_POWER_REDUCTION);
   }
 
-  // High power reduces prison chance by 2 percentage points
-  if (overallPower > 610) {
-    prisonChance = Math.max(0, prisonChance - 0.02);
+  // STEALTH_THRESHOLD or more stealth: 1 percentage point off (stacks with power).
+  if ((Number(stealth) || 0) >= STEALTH_THRESHOLD) {
+    prisonChance = Math.max(0, prisonChance - STEALTH_REDUCTION);
   }
 
-  return prisonChance;
+  // Round away floating-point noise (e.g. 0.14 - 0.02 = 0.12000000000000001).
+  return Math.round(prisonChance * 10000) / 10000;
 }
 
 module.exports = { getPrisonChance };

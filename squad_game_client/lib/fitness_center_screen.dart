@@ -100,6 +100,8 @@ Widget build(BuildContext context) {
                                       const SizedBox(height: 8),
                                       Text('Strength Level: $currentStrength',
                                           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color.fromARGB(195, 255, 255, 255))),
+                                      const SizedBox(height: 4),
+                                      _buildNextBonusText(currentStrength, _strengthBonuses),
                                       const SizedBox(height: 12),
                                       _buildTrainingButton(context, label: 'Calisthenics', onTap: () => _performTraining('calisthenics')),
                                       const SizedBox(height: 16),
@@ -155,6 +157,8 @@ Widget build(BuildContext context) {
                                       const SizedBox(height: 8),
                                       Text('Stealth Level: $currentStealth',
                                           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color.fromARGB(195, 255, 255, 255))),
+                                      const SizedBox(height: 4),
+                                      _buildNextBonusText(currentStealth, _stealthBonuses),
                                       const SizedBox(height: 12),
                                       _buildTrainingButton(context, label: 'Parkour Training', onTap: () => _performTraining('parkour')),
                                       const SizedBox(height: 16),
@@ -312,6 +316,49 @@ Widget build(BuildContext context) {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  // ==================== Stat bonus milestones ====================
+  // Level needed -> bonus unlocked. These mirror the server rules:
+  //   strength 10: fitness.js updateMaxHealth
+  //   strength 20: operations_broken_bones.js + SPECIAL_OP_HIGH_STRENGTH (specialOperations.js)
+  //   stealth 10:  STEALTH_THRESHOLD (operations_prison_chance.js)
+  //   stealth 20:  rescue chance (prison.js)
+  // Update this list if those server values change.
+  static const List<MapEntry<int, String>> _strengthBonuses = [
+    MapEntry(10, '+5 max health'),
+    MapEntry(20, 'fewer broken bones'),
+  ];
+  static const List<MapEntry<int, String>> _stealthBonuses = [
+    MapEntry(10, '-1% prison chance'),
+    MapEntry(20, '80% prison rescue chance'),
+  ];
+
+  // Small hint under a stat level: the next bonus and how far away it is.
+  Widget _buildNextBonusText(int level, List<MapEntry<int, String>> bonuses) {
+    final next = bonuses.where((b) => level < b.key).toList();
+    final String text;
+    if (next.isEmpty) {
+      text = 'All bonuses unlocked';
+    } else {
+      final bonus = next.first;
+      final remaining = bonus.key - level;
+      text = 'Next bonus at ${bonus.key}: ${bonus.value}\n($remaining more)';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: 12,
+          height: 1.25,
+          fontStyle: FontStyle.italic,
+          color: next.isEmpty ? Colors.greenAccent.withOpacity(0.8) : Colors.white60,
         ),
       ),
     );

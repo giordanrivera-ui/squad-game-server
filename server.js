@@ -17,7 +17,7 @@ const io = new Server(server, {
 });
 
 const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
-const { logTransaction, getRankTitle, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, hasBookkeeping, prepareForClient } = require('./utils');
+const { logTransaction, getRankTitle, getRankTableForClient, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, hasBookkeeping, prepareForClient } = require('./utils');
 const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
   rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
@@ -527,6 +527,9 @@ io.on('connection', (socket) => {
       if (playerData.activeSpecialOperationParty === undefined) playerData.activeSpecialOperationParty = null;
       if (playerData.usedAdForHealing === undefined) playerData.usedAdForHealing = false;
       if (playerData.pendingLootDecision === undefined) playerData.pendingLootDecision = null;
+      // Re-derive the rank title from XP, so a change to RANK_THRESHOLDS
+      // applies to existing players the next time they log in.
+      playerData.rank = getRankTitle(playerData.experience || 0);
       playerData = updateMaxHealth(playerData);
 
       if (playerData.weapon) {
@@ -785,7 +788,9 @@ io.on('connection', (socket) => {
       vehicles: vehicleTemplates,
       weapons: weaponTemplates,
       hospitalCounts: hospitalCounts,
-      hospitalOwnership: getAllHospitalOwnership()
+      hospitalOwnership: getAllHospitalOwnership(),
+      // Rank boundaries for the app (single source: RANK_THRESHOLDS in utils.js)
+      ranks: getRankTableForClient()
     });
     socket.emit('time', timeFormatter.format(new Date()));
 

@@ -106,6 +106,27 @@ class SocketService {
   Map<String, Map<String, int>> upgradeCosts = {};
   Map<String, Map<String, int>> upgradeBoosts = {};
 
+  /// Rank table from the server (`init`), lowest rank first. Each entry has
+  /// 'title', 'minExp' and 'maxExp' (null for the top rank, which has no
+  /// limit). The server's RANK_THRESHOLDS is the only copy of the boundaries.
+  List<Map<String, dynamic>> ranks = [];
+
+  /// Position of the rank for this much experience, or -1 before `init`.
+  int rankIndexFor(int exp) {
+    for (int i = 0; i < ranks.length; i++) {
+      final maxExp = ranks[i]['maxExp'];
+      if (maxExp == null || exp <= (maxExp as num)) return i;
+    }
+    return ranks.isEmpty ? -1 : ranks.length - 1;
+  }
+
+  /// Rank title for this much experience. Before the rank table arrives,
+  /// returns [fallback] (e.g. the 'rank' the server put in the stats).
+  String rankTitleFor(int exp, {String fallback = ''}) {
+    final i = rankIndexFor(exp);
+    return i < 0 ? fallback : ranks[i]['title'].toString();
+  }
+
   /// Rent interval in milliseconds. The server sends the real value in `init`.
   /// 2 minutes is only the fallback before that message arrives.
   int claimIntervalMs = 2 * 60 * 1000;
@@ -169,6 +190,16 @@ socket?.on(SocketEvents.init, (data) {
     hospitalCounts = Map<String, int>.from(data['hospitalCounts'] ?? {});
     hospitalOwnershipNotifier.value = Map<String, dynamic>.from(data['hospitalOwnership'] ?? {});
     properties = List<Map<String, dynamic>>.from(data['properties'] ?? []);
+    if (data['ranks'] is List) {
+      ranks = (data['ranks'] as List)
+          .whereType<Map>()
+          .map((r) => {
+                'title': r['title']?.toString() ?? '',
+                'minExp': (r['minExp'] as num?)?.toInt() ?? 0,
+                'maxExp': (r['maxExp'] as num?)?.toInt(),
+              })
+          .toList();
+    }
     if (data['claimIntervalMs'] is num && (data['claimIntervalMs'] as num) > 0) {
       claimIntervalMs = (data['claimIntervalMs'] as num).toInt();
     }

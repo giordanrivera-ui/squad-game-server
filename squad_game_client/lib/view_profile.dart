@@ -1,6 +1,7 @@
 // view_profile.dart (UPDATED - Combined message when BOTH weapon and armor are hidden)
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'socket_service.dart';
 
 class ViewProfileScreen extends StatefulWidget {
   final String displayName;
@@ -62,24 +63,13 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
     }
   }
 
+  // Rank boundaries come from the server (RANK_THRESHOLDS); until they
+  // arrive, use the rank saved on the viewed player's profile.
   String _getRankTitle(int exp) {
-    if (exp <= 49) return 'Beggar';
-    if (exp <= 514) return 'Thug';
-    if (exp <= 1264) return 'Recruit';
-    if (exp <= 2314) return 'Private';
-    if (exp <= 3514) return 'Private First Class';
-    if (exp <= 5014) return 'Corporal';
-    if (exp <= 6864) return 'Sergeant';
-    if (exp <= 8864) return 'Sergeant First Class';
-    if (exp <= 10214) return 'Warrant Officer';
-    if (exp <= 11464) return 'First Lieutenant';
-    if (exp <= 14214) return 'Captain';
-    if (exp <= 17414) return 'Major';
-    if (exp <= 21364) return 'Lieutenant Colonel';
-    if (exp <= 25864) return 'Colonel';
-    if (exp <= 31514) return 'General';
-    if (exp <= 38214) return 'General of the Army';
-    return 'Supreme Commander';
+    return SocketService().rankTitleFor(
+      exp,
+      fallback: _profileData?['rank']?.toString() ?? '',
+    );
   }
 
   String _getWealthTitle(int balance) {

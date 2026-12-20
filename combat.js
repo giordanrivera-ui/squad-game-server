@@ -1,27 +1,16 @@
 const admin = require('firebase-admin');
-const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer, prepareForClient } = require('./utils');
+const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer, prepareForClient, RANK_THRESHOLDS, getRankIndex } = require('./utils');
 const { getAllHospitalOwnership } = require('./hospital_research');
 const { unregisterPlayerBonds } = require('./bonds.js');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
+// Supreme Commander has no XP ceiling, so the bullets formula uses this instead.
+const TOP_RANK_UPPER_BOUND = 44000;
+
+// Top XP of the player's rank (from RANK_THRESHOLDS in utils.js).
 function getUpperBound(exp) {
-  if (exp <= 49) return 49;
-  if (exp <= 514) return 514;
-  if (exp <= 1264) return 1264;  
-  if (exp <= 2314) return 2314;
-  if (exp <= 3514) return 3514;
-  if (exp <= 5014) return 5014;
-  if (exp <= 6864) return 6864;
-  if (exp <= 8864) return 8864;
-  if (exp <= 10214) return 10214;
-  if (exp <= 11464) return 11464;
-  if (exp <= 14214) return 14214;
-  if (exp <= 17414) return 17414;
-  if (exp <= 21364) return 21364;
-  if (exp <= 25864) return 25864;
-  if (exp <= 31514) return 31514;
-  if (exp <= 38214) return 38214;
-  return 44000;  // Supreme Commander
+  const { maxExp } = RANK_THRESHOLDS[getRankIndex(exp)];
+  return Number.isFinite(maxExp) ? maxExp : TOP_RANK_UPPER_BOUND;
 }
 
 function calculateBulletsNeeded(p, o, k) {

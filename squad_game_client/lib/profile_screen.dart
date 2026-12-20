@@ -51,30 +51,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   // ==================== RANK PROGRESS HELPER ====================
+  // Rank boundaries come from the server (RANK_THRESHOLDS in utils.js).
   Map<String, dynamic> _getRankProgress(int currentExp) {
-    const rankList = [
-      {'exp': 0,   'title': 'Beggar'},
-      {'exp': 50,  'title': 'Thug'},
-      {'exp': 515, 'title': 'Recruit'},
-      {'exp': 1265, 'title': 'Private'},
-      {'exp': 2315, 'title': 'Private First Class'},
-      {'exp': 3515, 'title': 'Corporal'},
-      {'exp': 5015, 'title': 'Sergeant'},
-      {'exp': 6865, 'title': 'Sergeant First Class'},
-      {'exp': 8865, 'title': 'Warrant Officer'},
-      {'exp': 10215, 'title': 'First Lieutenant'},
-      {'exp': 11465, 'title': 'Captain'},
-      {'exp': 14215, 'title': 'Major'},
-      {'exp': 17415, 'title': 'Lieutenant Colonel'},
-      {'exp': 21365, 'title': 'Colonel'},
-      {'exp': 25865, 'title': 'General'},
-      {'exp': 31515, 'title': 'General of the Army'},
-      {'exp': 38215, 'title': 'Supreme Commander'},
-    ];
+    final rankList = SocketService().ranks;
 
     for (int i = 0; i < rankList.length - 1; i++) {
-      final currentRankExp = rankList[i]['exp'] as int;
-      final nextRankExp = rankList[i + 1]['exp'] as int;
+      final currentRankExp = rankList[i]['minExp'] as int;
+      final nextRankExp = rankList[i + 1]['minExp'] as int;
 
       if (currentExp < nextRankExp) {
         final progress = (currentExp - currentRankExp) / (nextRankExp - currentRankExp);
@@ -88,8 +71,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
     }
 
+    // Top rank (or the rank table hasn't arrived yet).
+    if (rankList.isEmpty) {
+      final rank = SocketService().statsNotifier.value['rank']?.toString() ?? '';
+      return {
+        'currentRank': rank,
+        'nextRank': '',
+        'currentExp': currentExp,
+        'nextExp': currentExp,
+        'progress': 0.0,
+      };
+    }
+
     return {
-      'currentRank': 'Supreme Commander',
+      'currentRank': rankList.last['title'],
       'nextRank': 'Max Rank',
       'currentExp': currentExp,
       'nextExp': currentExp,

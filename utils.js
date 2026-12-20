@@ -78,31 +78,75 @@ async function logTransaction(socket, amount, description, playerData, docRef, t
 }
 
 // ==================== RANK SYSTEM ====================
+// The ONE place rank XP boundaries are defined. Everything else (prison
+// chance, loot, Rob a bank payouts, combat, the app's rank display) reads
+// ranks from here, so changing a boundary below changes it everywhere.
+// A player is in the first rank whose maxExp is >= their experience.
+// Comments: XP range of the rank | XP earned in this rank to rank up | total XP for the next rank.
+// (Update the comments if you change a maxExp.)
 const RANK_THRESHOLDS = [
-  { maxExp: 49, title: 'Beggar' },
-  { maxExp: 514, title: 'Thug' },
-  { maxExp: 1264, title: 'Recruit' },
-  { maxExp: 2314, title: 'Private' },
-  { maxExp: 3514, title: 'Private First Class' },
-  { maxExp: 5014, title: 'Corporal' },
-  { maxExp: 6864, title: 'Sergeant' },
-  { maxExp: 8864, title: 'Sergeant First Class' },
-  { maxExp: 10214, title: 'Warrant Officer' },
-  { maxExp: 11464, title: 'First Lieutenant' },
-  { maxExp: 14214, title: 'Captain' },
-  { maxExp: 17414, title: 'Major' },
-  { maxExp: 21364, title: 'Lieutenant Colonel' },
-  { maxExp: 25864, title: 'Colonel' },
-  { maxExp: 31514, title: 'General' },
-  { maxExp: 38214, title: 'General of the Army' },
-  { maxExp: Infinity, title: 'Supreme Commander' }
+  { maxExp: 59, title: 'Beggar' },                  //      0 – 59      |    60 XP to rank up | Thug at 60
+  { maxExp: 564, title: 'Thug' },                   //     60 – 564     |   505 XP to rank up | Recruit at 565
+  { maxExp: 1364, title: 'Recruit' },               //    565 – 1,364   |   800 XP to rank up | Private at 1,365
+  { maxExp: 2414, title: 'Private' },               //  1,365 – 2,414   | 1,050 XP to rank up | Private First Class at 2,415
+  { maxExp: 3714, title: 'Private First Class' },   //  2,415 – 3,714   | 1,300 XP to rank up | Corporal at 3,715
+  { maxExp: 5214, title: 'Corporal' },              //  3,715 – 5,214   | 1,500 XP to rank up | Sergeant at 5,215
+  { maxExp: 7064, title: 'Sergeant' },              //  5,215 – 7,064   | 1,850 XP to rank up | Sergeant First Class at 7,065
+  { maxExp: 9264, title: 'Sergeant First Class' },  //  7,065 – 9,264   | 2,200 XP to rank up | Warrant Officer at 9,265
+  { maxExp: 11699, title: 'Warrant Officer' },      //  9,265 – 11,699  | 2,435 XP to rank up | First Lieutenant at 11,700
+  { maxExp: 14864, title: 'First Lieutenant' },     // 11,700 – 14,864  | 3,165 XP to rank up | Captain at 14,865
+  { maxExp: 18954, title: 'Captain' },              // 14,865 – 18,954  | 4,090 XP to rank up | Major at 18,955
+  { maxExp: 24494, title: 'Major' },                // 18,955 – 24,494  | 5,540 XP to rank up | Lieutenant Colonel at 24,495
+  { maxExp: 31054, title: 'Lieutenant Colonel' },   // 24,495 – 31,054  | 6,560 XP to rank up | Colonel at 31,055
+  { maxExp: 38564, title: 'Colonel' },              // 31,055 – 38,564  | 7,510 XP to rank up | General at 38,565
+  { maxExp: 47054, title: 'General' },              // 38,565 – 47,054  | 8,490 XP to rank up | General of the Army at 47,055
+  { maxExp: 57014, title: 'General of the Army' },  // 47,055 – 56,714  | 9,960 XP to rank up | Supreme Commander at 56,715
+  { maxExp: Infinity, title: 'Supreme Commander' }  // 56,715 and up    | top rank
 ];
 
-function getRankTitle(exp) {
-  for (const { maxExp, title } of RANK_THRESHOLDS) {
-    if (exp <= maxExp) return title;
+// Rank position by title, e.g. RANK['Corporal'] === 5. Use it to write
+// rules like "Corporal and above" without any XP numbers.
+const RANK = Object.freeze(Object.fromEntries(RANK_THRESHOLDS.map(({ title }, i) => [title, i])));
+const RANK_COUNT = RANK_THRESHOLDS.length;
+
+// Rank position (0 = Beggar ... RANK_COUNT - 1 = Supreme Commander).
+function getRankIndex(exp) {
+  const e = Number(exp) || 0;
+  for (let i = 0; i < RANK_COUNT; i++) {
+    if (e <= RANK_THRESHOLDS[i].maxExp) return i;
   }
-  return 'Supreme Commander';
+  return RANK_COUNT - 1;
+}
+
+function getRankTitle(exp) {
+  return RANK_THRESHOLDS[getRankIndex(exp)].title;
+}
+
+// Checks a table keyed by rank title (one row per rank). Call it once when a
+// module loads: it throws if a rank is missing or a title is misspelled, so
+// a table can never silently fall out of step with RANK_THRESHOLDS.
+function checkRankTable(table, label = 'rank table') {
+  const titles = RANK_THRESHOLDS.map(r => r.title);
+  const missing = titles.filter(t => !(t in table));
+  const unknown = Object.keys(table).filter(t => !titles.includes(t));
+  if (missing.length || unknown.length) {
+    throw new Error(`${label}: missing ranks [${missing.join(', ')}], unknown ranks [${unknown.join(', ')}]`);
+  }
+  return table;
+}
+
+// The row of a rank-keyed table for a player with this much experience.
+function rowForRank(exp, table) {
+  return table[getRankTitle(exp)];
+}
+
+// The rank table in a form the app can use (sent to the client).
+function getRankTableForClient() {
+  return RANK_THRESHOLDS.map(({ maxExp, title }, i) => ({
+    title,
+    minExp: i === 0 ? 0 : RANK_THRESHOLDS[i - 1].maxExp + 1,
+    maxExp: Number.isFinite(maxExp) ? maxExp : null // null = no upper limit
+  }));
 }
 
 async function addExperienceAndGrantPoints(docRef, playerData, amount, { onlineSockets } = {}) {
@@ -249,8 +293,14 @@ function prepareForClient(player) {
 
 module.exports = { 
   logTransaction, 
-  getRankTitle, 
+  getRankTitle,
   RANK_THRESHOLDS,
+  RANK,
+  RANK_COUNT,
+  getRankIndex,
+  checkRankTable,
+  rowForRank,
+  getRankTableForClient,
   addExperienceAndGrantPoints,
   getAvailableBalance,
   cleanupExpiredCrimeFreeze,

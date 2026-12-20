@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, prepareForClient } = require('./utils');
+const { logTransaction, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, prepareForClient, checkRankTable, rowForRank } = require('./utils');
 const { markPlayerAsDead } = require('./combat.js');
 const { weaponTemplates } = require('./weapons.js');
 const { getPrisonChance } = require('./operations_prison_chance');
@@ -10,6 +10,29 @@ const { applySuccessLoot } = require('./operations_success_loot');
 const lowLevelOps = ["Mug a passerby", "Loot a grocery store", "Rob a bank", "Loot weapons store"];
 const midLevelOps = ["Attack military barracks", "Storm a laboratory", "Attack central issue facility"];
 const highLevelOps = ["Strike an armory", "Raid a vehicle depot", "Assault an aircraft hangar", "Invade country"];
+
+// ==================== ROB A BANK PAYOUT PER RANK ====================
+// money = base + random 0..(spread - 1). Rank XP boundaries live in
+// RANK_THRESHOLDS (utils.js); this table only says what each rank gets.
+const BANK_PAYOUT = checkRankTable({
+  'Beggar':               { spread: 61, base: 30 },
+  'Thug':                 { spread: 71, base: 30 },
+  'Recruit':              { spread: 81, base: 40 },
+  'Private':              { spread: 91, base: 60 },
+  'Private First Class':  { spread: 101, base: 80 },
+  'Corporal':             { spread: 111, base: 90 },
+  'Sergeant':             { spread: 121, base: 120 },
+  'Sergeant First Class': { spread: 111, base: 150 },
+  'Warrant Officer':      { spread: 121, base: 180 },
+  'First Lieutenant':     { spread: 141, base: 200 },
+  'Captain':              { spread: 121, base: 240 },
+  'Major':                { spread: 126, base: 275 },
+  'Lieutenant Colonel':   { spread: 156, base: 320 },
+  'Colonel':              { spread: 241, base: 360 },
+  'General':              { spread: 251, base: 450 },
+  'General of the Army':  { spread: 281, base: 500 },
+  'Supreme Commander':    { spread: 401, base: 600 },
+}, 'BANK_PAYOUT');
 
 const validOperations = new Set([
   ...lowLevelOps,
@@ -105,49 +128,11 @@ function resolveOperation(p, operation, level, exp) {
       c.id === "exceptional-street-tactics" && (c.completionTime ?? 0) <= now
     );
 
-    if (hasExceptional) {
-      expGain = 25;
-
-      if (exp <= 49)          money = Math.floor(Math.random() * 61) + 30;
-      else if (exp <= 514)    money = Math.floor(Math.random() * 71) + 30;
-      else if (exp <= 1264)   money = Math.floor(Math.random() * 81) + 40;
-      else if (exp <= 2314)   money = Math.floor(Math.random() * 91) + 60;
-      else if (exp <= 3514)   money = Math.floor(Math.random() * 101) + 80;
-      else if (exp <= 5014)   money = Math.floor(Math.random() * 111) + 90;
-      else if (exp <= 6864)   money = Math.floor(Math.random() * 121) + 120;
-      else if (exp <= 8864)   money = Math.floor(Math.random() * 111) + 150;
-      else if (exp <= 10214)  money = Math.floor(Math.random() * 121) + 180;
-      else if (exp <= 11464)  money = Math.floor(Math.random() * 141) + 200;
-      else if (exp <= 14214)  money = Math.floor(Math.random() * 121) + 240;
-      else if (exp <= 17414)  money = Math.floor(Math.random() * 126) + 275;
-      else if (exp <= 21364)  money = Math.floor(Math.random() * 156) + 320;
-      else if (exp <= 25864)  money = Math.floor(Math.random() * 241) + 360;
-      else if (exp <= 31514)  money = Math.floor(Math.random() * 251) + 450;
-      else if (exp <= 38214)  money = Math.floor(Math.random() * 281) + 500;
-      else                    money = Math.floor(Math.random() * 401) + 600;
-
-      money += 8;
-    } else {
-      expGain = 20;
-
-      if (exp <= 49)          money = Math.floor(Math.random() * 61) + 30;
-      else if (exp <= 514)    money = Math.floor(Math.random() * 71) + 30;
-      else if (exp <= 1264)   money = Math.floor(Math.random() * 81) + 40;
-      else if (exp <= 2314)   money = Math.floor(Math.random() * 91) + 60;
-      else if (exp <= 3514)   money = Math.floor(Math.random() * 101) + 80;
-      else if (exp <= 5014)   money = Math.floor(Math.random() * 111) + 90;
-      else if (exp <= 6864)   money = Math.floor(Math.random() * 121) + 120;
-      else if (exp <= 8864)   money = Math.floor(Math.random() * 111) + 150;
-      else if (exp <= 10214)  money = Math.floor(Math.random() * 121) + 180;
-      else if (exp <= 11464)  money = Math.floor(Math.random() * 141) + 200;
-      else if (exp <= 14214)  money = Math.floor(Math.random() * 121) + 240;
-      else if (exp <= 17414)  money = Math.floor(Math.random() * 126) + 275;
-      else if (exp <= 21364)  money = Math.floor(Math.random() * 156) + 320;
-      else if (exp <= 25864)  money = Math.floor(Math.random() * 241) + 360;
-      else if (exp <= 31514)  money = Math.floor(Math.random() * 251) + 450;
-      else if (exp <= 38214)  money = Math.floor(Math.random() * 281) + 500;
-      else                    money = Math.floor(Math.random() * 401) + 600;
-    }
+    // Payout by rank: base + 0..(spread - 1). Exceptional Street Tactics adds $8.
+    const { spread, base } = rowForRank(exp, BANK_PAYOUT);
+    money = Math.floor(Math.random() * spread) + base;
+    if (hasExceptional) money += 8;
+    expGain = hasExceptional ? 25 : 20;
 
     message = `You robbed the bank and escaped with $${money}!`;
 
@@ -211,7 +196,7 @@ function resolveOperation(p, operation, level, exp) {
   }
 
   // PRISON CHANCE =====================================================
-  const prisonChance = getPrisonChance(level, exp, p.overallPower || 0);
+  const prisonChance = getPrisonChance(level, exp, p.overallPower || 0, p.stealth || 0);
   const isCaught = Math.random() < prisonChance;
 
   // Calculate defense and actual damage ONLY ONCE for the whole operation
