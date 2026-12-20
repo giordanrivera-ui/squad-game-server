@@ -15,14 +15,14 @@ const weaponTemplates = [
   { name: 'MP5 SMG', description: 'A compact 9mm submachine gun favored for its controllability in full-auto fire.', power: 330, cost: 4000, type: 'weapon' },
   { name: 'H&K UMP5', description: 'A .45 caliber submachine gun offering superior stopping power in CQB.', power: 380, cost: 4600, type: 'weapon' },
   { name: 'SLR104 AK-74', description: 'A modernized 5.45mm assault rifle with reliable performance in various conditions.', power: 405, cost: 6200, type: 'weapon' },
-  { name: 'CZ Bren 2', description: 'A modern Czech 5.56mm assault rifle renowned for its exceptional reliability, lightweight modular design, and superior ergonomics.', power: 430, cost: 7500, type: 'weapon' },
-  { name: 'M4 Carbine', description: 'A lightweight 5.56mm carbine widely used for its modularity and accuracy.', power: 480, cost: 8400, type: 'weapon' },
-  { name: 'SCAR-16 Mk II', description: 'A battle-proven 5.56mm assault rifle with quick barrel swap capabilities.', power: 515, cost: 10500, type: 'weapon' },
-  { name: 'M16A4', description: 'A full-length 5.56mm rifle known for its precision in semi-automatic fire.', power: 540, cost: 16400, type: 'weapon' },
-  { name: 'XM7', description: 'A next-generation 6.8x51mm battle rifle adopted by the U.S. Army for superior range, penetration, and lethality compared to legacy 5.56mm platforms.', power: 560, cost: 17200, type: 'weapon' },
-  { name: 'Remington SPC', description: 'A hard-hitting cartridge that offers a step up in stopping power toward the XM7 while retaining the lightweight mobility of the M16A4.', power: 585, cost: 18000, type: 'weapon' },
-  { name: 'M24 Sniper', description: 'A bolt-action 7.62mm rifle designed for long-range precision shots.', power: 620, cost: 22000, type: 'weapon' },
-  { name: 'Barrett M82', description: 'A .50 caliber anti-materiel rifle capable of penetrating light armor at distance.', power: 650, cost: 28000, type: 'weapon' },
+  { name: 'CZ Bren 2', description: 'A modern Czech 5.56mm assault rifle renowned for its exceptional reliability, lightweight modular design, and superior ergonomics.', power: 430, cost: 7200, type: 'weapon' },
+  { name: 'M4 Carbine', description: 'A lightweight 5.56mm carbine widely used for its modularity and accuracy.', power: 480, cost: 7900, type: 'weapon' },
+  { name: 'SCAR-16 Mk II', description: 'A battle-proven 5.56mm assault rifle with quick barrel swap capabilities.', power: 515, cost: 8500, type: 'weapon' },
+  { name: 'M16A4', description: 'A full-length 5.56mm rifle known for its precision in semi-automatic fire.', power: 540, cost: 9400, type: 'weapon' },
+  { name: 'XM7', description: 'A next-generation 6.8x51mm battle rifle adopted by the U.S. Army for superior range, penetration, and lethality compared to legacy 5.56mm platforms.', power: 560, cost: 11500, type: 'weapon' },
+  { name: 'Remington SPC', description: 'A hard-hitting cartridge that offers a step up in stopping power toward the XM7 while retaining the lightweight mobility of the M16A4.', power: 585, cost: 14000, type: 'weapon' },
+  { name: 'M24 Sniper', description: 'A bolt-action 7.62mm rifle designed for long-range precision shots.', power: 620, cost: 18000, type: 'weapon' },
+  { name: 'Barrett M82', description: 'A .50 caliber anti-materiel rifle capable of penetrating light armor at distance.', power: 650, cost: 22000, type: 'weapon' },
 ];
 
 // ==================== STORE INVENTORY ====================

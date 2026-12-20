@@ -50,16 +50,28 @@ class AdService {
 
   static bool get isAdReady => _rewardedAd != null && _isAdLoaded;
 
-  static void showRewardedAd({
+  /// [ssvCustomData]: optional id the server handed out. Google sends it back
+  /// to the server in its signed reward callback, so the server can verify
+  /// the ad was really completed (server-side verification).
+  /// [onAdClosed]: called when the ad is dismissed, whether or not it was finished.
+  static Future<void> showRewardedAd({
     required BuildContext context,
     required Function onAdWatched,
     required Function onAdFailed,
-  }) {
+    String? ssvCustomData,
+    Function? onAdClosed,
+  }) async {
     if (_rewardedAd == null || !_isAdLoaded) {
       print('Ad not ready yet');
       onAdFailed();
       loadRewardedAd();
       return;
+    }
+
+    if (ssvCustomData != null) {
+      await _rewardedAd!.setServerSideOptions(
+        ServerSideVerificationOptions(customData: ssvCustomData),
+      );
     }
 
     _rewardedAd!.fullScreenContentCallback = FullScreenContentCallback(
@@ -69,6 +81,7 @@ class AdService {
         _isAdLoaded = false;
         adReadyNotifier.value = false;
         loadRewardedAd();
+        onAdClosed?.call();
       },
       onAdFailedToShowFullScreenContent: (RewardedAd ad, AdError error) {
         print('Ad failed to show: $error');

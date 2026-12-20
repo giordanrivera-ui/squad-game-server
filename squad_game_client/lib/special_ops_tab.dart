@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'socket_service.dart';
+import 'ad_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'dart:async';
 
@@ -18,6 +20,20 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
   String? _selectedSpecialOperation;
   Timer? _initiateTimer;
   Timer? _executeTimer;
+  Timer? _cooldownTicker;   // redraws the cooldown countdown every second
+  bool _isWatchingAd = false;   // from tapping the button until the server answers
+  bool _isVerifyingAd = false;  // ad finished, waiting for Google to confirm to the server
+  Timer? _verifyTimeout;
+
+  // Rewarded ads only exist in the Android/iOS app.
+  bool get _adsSupported =>
+      !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+
+  // Cooldown end time comes from the server; the countdown uses server-synced time.
+  int get _cooldownRemainingMs {
+    final until = (SocketService().statsNotifier.value['specialOpCooldownUntil'] as num?)?.toInt() ?? 0;
+    return (until - SocketService().currentServerTime).clamp(0, 1 << 62);
+  }
 
   bool get _isOperationInitiated =>
       (SocketService().statsNotifier.value['activeSpecialOperation'] ?? '').toString().isNotEmpty;
@@ -29,6 +45,201 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
     SocketService().statsNotifier.addListener(_syncSelectedSpecialOpFromServer);
     SocketService().socket?.on('special-op-initiated', _onSpecialOpInitiated);
     SocketService().socket?.on('special-op-execute-result', _onExecuteRejected);
+    SocketService().socket?.on('special-op-ad-authorized', _onCooldownAdAuthorized);
+    SocketService().socket?.on('special-op-ad-result', _onCooldownAdResult);
+    _updateCooldownTicker();
+  }
+
+  // Runs a 1-second ticker only while a cooldown is active.
+  void _updateCooldownTicker() {
+    if (_cooldownRemainingMs > 0) {
+      _cooldownTicker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        if (_cooldownRemainingMs <= 0) {
+          _cooldownTicker?.cancel();
+          _cooldownTicker = null;
+        }
+        setState(() {});
+      });
+    } else {
+      _cooldownTicker?.cancel();
+      _cooldownTicker = null;
+    }
+  }
+
+  // ==================== WATCH AD TO SHORTEN COOLDOWN ====================
+  // 1) ask the server for an ad session, 2) show the ad tagged with that session,
+  // 3) Google confirms the ad to the server, which sends the result back here.
+  // The app never reports the reward itself.
+  void _watchAdForCooldown() {
+    if (_isWatchingAd) return;
+    setState(() => _isWatchingAd = true);
+    SocketService().socket?.emit('special-op-ad-start');
+  }
+
+  void _onCooldownAdAuthorized(dynamic data) {
+    if (!mounted) return;
+    final String? sessionId = (data is Map) ? data['customData']?.toString() : null;
+    // Testing only: the server says it will accept the app's own report.
+    final bool allowUnverified = (data is Map) && data['allowUnverified'] == true;
+    if (sessionId == null || sessionId.isEmpty) {
+      setState(() => _isWatchingAd = false);
+      return;
+    }
+
+    bool earned = false;
+    AdService.showRewardedAd(
+      context: context,
+      ssvCustomData: sessionId,
+      onAdWatched: () => earned = true,
+      onAdClosed: () {
+        if (!mounted) return;
+        if (!earned) {
+          setState(() => _isWatchingAd = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('The ad must be watched to the end to reduce your cooldown.')),
+          );
+          return;
+        }
+        // Testing mode: report the finished ad ourselves (the server refuses this in production).
+        if (allowUnverified) {
+          SocketService().socket?.emit('special-op-ad-unverified-complete', {'customData': sessionId});
+        }
+        // Wait for the server's verdict (it arrives once Google confirms).
+        setState(() => _isVerifyingAd = true);
+        _verifyTimeout?.cancel();
+        _verifyTimeout = Timer(const Duration(seconds: 60), () {
+          if (!mounted || !_isVerifyingAd) return;
+          setState(() {
+            _isVerifyingAd = false;
+            _isWatchingAd = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Ad verification is taking longer than usual. Your cooldown will update once it is confirmed.'),
+            ),
+          );
+        });
+      },
+      onAdFailed: () {
+        if (!mounted) return;
+        setState(() => _isWatchingAd = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Ad could not be shown. Please try again.')),
+        );
+      },
+    );
+  }
+
+  void _onCooldownAdResult(dynamic data) {
+    if (data is! Map || !mounted) return;
+    _verifyTimeout?.cancel();
+    setState(() {
+      _isWatchingAd = false;
+      _isVerifyingAd = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(data['message']?.toString() ?? ''),
+        backgroundColor: data['success'] == true ? Colors.green[700] : Colors.red[700],
+      ),
+    );
+  }
+
+  String _formatCooldown(int ms) {
+    final total = (ms / 1000).ceil();
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    final s = total % 60;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(h)}:${two(m)}:${two(s)}';
+  }
+
+  Widget _buildCooldownView() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
+      child: Column(
+        children: [
+          const Icon(Icons.hourglass_bottom, size: 56, color: Colors.orangeAccent),
+          const SizedBox(height: 16),
+          const Text(
+            'You are on a special op cooldown',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'You can join or initiate another special op in',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, color: Colors.white70),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            _formatCooldown(_cooldownRemainingMs),
+            style: const TextStyle(
+              fontSize: 44,
+              fontWeight: FontWeight.bold,
+              color: Colors.orange,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 32),
+          if (SocketService().statsNotifier.value['specialOpCooldownAdUsed'] == true)
+            const Text(
+              '✅ Ad used for this cooldown',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 15, color: Colors.greenAccent),
+            )
+          else if (_isVerifyingAd)
+            const Column(
+              children: [
+                SizedBox(
+                  height: 24,
+                  width: 24,
+                  child: CircularProgressIndicator(color: Colors.purpleAccent, strokeWidth: 2.5),
+                ),
+                SizedBox(height: 10),
+                Text('Verifying your ad...', style: TextStyle(fontSize: 15, color: Colors.white70)),
+              ],
+            )
+          else if (_adsSupported)
+            ValueListenableBuilder<bool>(
+              valueListenable: AdService.adReadyNotifier,
+              builder: (context, isAdReady, _) {
+                final bool canWatch = isAdReady && !_isWatchingAd;
+                return SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: canWatch ? _watchAdForCooldown : null,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.purple,
+                      disabledBackgroundColor: Colors.grey[700],
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    child: _isWatchingAd
+                        ? const SizedBox(
+                            height: 22,
+                            width: 22,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                          )
+                        : Text(
+                            isAdReady ? '🎬 Watch Ad: −2 Hours (once per cooldown)' : 'Loading Ad...',
+                            style: const TextStyle(fontSize: 18, color: Colors.white),
+                          ),
+                  ),
+                );
+              },
+            )
+          else
+            const Text(
+              'Watching an ad to shorten this is available in the mobile app.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: Colors.white54, fontStyle: FontStyle.italic),
+            ),
+        ],
+      ),
+    );
   }
 
   void _syncSelectedSpecialOpFromServer() {
@@ -36,6 +247,7 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
 
     final String? activeOp = SocketService().statsNotifier.value['activeSpecialOperation'] as String?;
 
+    _updateCooldownTicker();
     setState(() {
       _selectedSpecialOperation = (activeOp != null && activeOp.isNotEmpty) ? activeOp : null;
       // The operation finished (result arrived), so stop the execute spinner.
@@ -77,6 +289,10 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
   void dispose() {
     _initiateTimer?.cancel();
     _executeTimer?.cancel();
+    _cooldownTicker?.cancel();
+    _verifyTimeout?.cancel();
+    SocketService().socket?.off('special-op-ad-authorized', _onCooldownAdAuthorized);
+    SocketService().socket?.off('special-op-ad-result', _onCooldownAdResult);
     SocketService().statsNotifier.removeListener(_syncSelectedSpecialOpFromServer);
     SocketService().socket?.off('special-op-initiated', _onSpecialOpInitiated);
     SocketService().socket?.off('special-op-execute-result', _onExecuteRejected);
@@ -344,6 +560,11 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
             SocketService().statsNotifier.value['activeSpecialOperationParty'] as Map<String, dynamic>?;
 
         final bool isLeader = (party?['leaderEmail'] as String?) == FirebaseAuth.instance.currentUser?.email;
+
+        // On cooldown: no op menu, just the server-timed countdown and the ad option.
+        if (_cooldownRemainingMs > 0 && !_isOperationInitiated) {
+          return SingleChildScrollView(child: _buildCooldownView());
+        }
 
         return Column(
           children: [

@@ -15,10 +15,10 @@ const highLevelOps = ["Strike an armory", "Raid a vehicle depot", "Assault an ai
 // money = base + random 0..(spread - 1). Rank XP boundaries live in
 // RANK_THRESHOLDS (utils.js); this table only says what each rank gets.
 const BANK_PAYOUT = checkRankTable({
-  'Beggar':               { spread: 61, base: 30 },
-  'Thug':                 { spread: 71, base: 30 },
-  'Recruit':              { spread: 81, base: 40 },
-  'Private':              { spread: 91, base: 60 },
+  'Beggar':               { spread: 71, base: 40 },
+  'Thug':                 { spread: 71, base: 45 },
+  'Recruit':              { spread: 81, base: 60 },
+  'Private':              { spread: 91, base: 70 },
   'Private First Class':  { spread: 101, base: 80 },
   'Corporal':             { spread: 111, base: 90 },
   'Sergeant':             { spread: 121, base: 120 },
@@ -45,6 +45,16 @@ const JUSTICE_WINDOW_MS = 6000;      // Time witness has to decide take/return
 const CRIME_FREEZE_MS = 17000;       // How long criminal's loot is frozen
 const ALERT_COOLDOWN_MS = 10000;     // Cooldown before same witness can be alerted again
 const WITNESS_TRIGGER_PROB = 0.95;   // 95% chance a successful low-level crime triggers justice system
+
+// ==================== PRISON SENTENCE ====================
+const DEFAULT_PRISON_MS = 60000;     // 60 seconds for most ops
+const PRISON_MS_BY_OPERATION = {     // shorter sentences for petty crimes
+  "Mug a passerby": 48000,
+  "Loot a grocery store": 48000,
+};
+function getPrisonSentenceMs(operation) {
+  return PRISON_MS_BY_OPERATION[operation] ?? DEFAULT_PRISON_MS;
+}
 
 function resolveOperation(p, operation, level, exp) {
 
@@ -207,7 +217,7 @@ function resolveOperation(p, operation, level, exp) {
 
   if (isCaught) {
     actualDamage = rawDamage;
-    message = `You were caught! You have been sent to prison for 60 seconds.`;
+    message = `You were caught! You have been sent to prison for ${getPrisonSentenceMs(operation) / 1000} seconds.`;
   } else {
     actualDamage = Math.max(0, rawDamage - totalDefense);
 
@@ -429,7 +439,7 @@ async function handleExecuteOperation(db, socket, data, deps) {
 
       // Apply the outcome inside the transaction
       if (outcome.isCaught) {
-        p.prisonEndTime = Date.now() + 60000;
+        p.prisonEndTime = Date.now() + getPrisonSentenceMs(operation);
       } else {
         p.balance = (p.balance || 0) + outcome.money;
         p.health = Math.max(0, p.health - outcome.actualDamage);

@@ -31,7 +31,8 @@ const { startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CON
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership,
   catchUpHospitalMaintenanceForOwner} = require('./hospital.js');
 const { hospitalCounts } = require('./hospital_constants.js');
-const { handleInitiateSpecialOp, handleExecuteSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy } = require('./specialOperations.js');
+const { handleInitiateSpecialOp, handleExecuteSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy, handleSpecialOpAdStart, handleVerifiedSpecialOpAd, handleUnverifiedSpecialOpAd } = require('./specialOperations.js');
+const { verifySsvQuery } = require('./adVerification.js');
 const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect, registerCourseHandlers } = require('./courses.js');
 const { normalLocations, travelCosts, handleTravel, handleInitiateTravel, handleConfirmTravel } = require('./travel.js');
 const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
@@ -992,6 +993,12 @@ io.on('connection', (socket) => {
     await handleExecuteSpecialOp(db, socket, { onlineSockets, io, removeFromOnlineList });
   });
 
+  // Watch ONE ad per cooldown to take 2 hours off it. This only hands out an ad
+  // session; the reward is applied when Google confirms the ad (GET /admob/ssv).
+  socket.on('special-op-ad-start', () => handleSpecialOpAdStart(db, socket));
+  // TESTING ONLY: accepted only when ALLOW_UNVERIFIED_ADS=true.
+  socket.on('special-op-ad-unverified-complete', (data) => handleUnverifiedSpecialOpAd(db, socket, data));
+
   socket.on('accept-special-op-invite', async (data) => {
     await handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets });
   });
@@ -1311,4 +1318,47 @@ process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT',  () => gracefulShutdown('SIGINT'));
 
 const port = process.env.PORT || 3000;
-server.listen(port, () => console.log(`Server running on ${port}`));
+// ==================== ADMOB REWARDED AD CALLBACK (server-side verification) ====================
+// Google calls this after a player finishes a rewarded ad. Set this URL as the
+// server-side verification callback on the rewarded ad unit in AdMob:
+//   https://<your-server>/admob/ssv
+// Optional: set ADMOB_REWARDED_AD_UNIT to the ad unit's number (the part after "/")
+// so callbacks for any other ad unit are ignored.
+function findSocketByEmail(email) {
+  for (const s of io.sockets.sockets.values()) {
+    if (s.data?.email === email) return s;
+  }
+  return null;
+}
+
+app.get('/admob/ssv', async (req, res) => {
+  const q = req.originalUrl.indexOf('?');
+  const rawQuery = q === -1 ? '' : req.originalUrl.substring(q + 1);
+
+  try {
+    const verified = await verifySsvQuery(rawQuery);
+    if (!verified.valid) {
+      console.warn(`[ADMOB SSV] Rejected callback: ${verified.reason}`);
+      return res.sendStatus(403);
+    }
+
+    const expectedUnit = process.env.ADMOB_REWARDED_AD_UNIT;
+    if (expectedUnit && verified.params.ad_unit !== expectedUnit) {
+      console.warn(`[ADMOB SSV] Ignored callback for ad unit ${verified.params.ad_unit}`);
+      return res.sendStatus(200);
+    }
+
+    await handleVerifiedSpecialOpAd(db, verified.params, { findSocketByEmail });
+    res.sendStatus(200);
+  } catch (err) {
+    console.error('[ADMOB SSV] Callback error:', err);
+    res.sendStatus(500); // Google retries on non-200
+  }
+});
+
+server.listen(port, () => {
+  console.log(`Server running on ${port}`);
+  if (process.env.ALLOW_UNVERIFIED_ADS === 'true') {
+    console.warn('⚠️⚠️⚠️ ALLOW_UNVERIFIED_ADS=true — ad rewards are NOT verified with Google. Testing only; turn this off before release!');
+  }
+});

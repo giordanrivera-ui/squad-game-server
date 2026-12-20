@@ -323,7 +323,7 @@ Widget build(BuildContext context) {
 
   // ==================== Stat bonus milestones ====================
   // Level needed -> bonus unlocked. These mirror the server rules:
-  //   strength 10: fitness.js updateMaxHealth
+  //   strength 10, 30: MAX_HEALTH_BY_STRENGTH (fitness.js)
   //   strength 20: operations_broken_bones.js + SPECIAL_OP_HIGH_STRENGTH (specialOperations.js)
   //   stealth 10:  STEALTH_THRESHOLD (operations_prison_chance.js)
   //   stealth 20:  rescue chance (prison.js)
@@ -331,6 +331,7 @@ Widget build(BuildContext context) {
   static const List<MapEntry<int, String>> _strengthBonuses = [
     MapEntry(10, '+5 max health'),
     MapEntry(20, 'fewer broken bones'),
+    MapEntry(30, '+10 max health'),
   ];
   static const List<MapEntry<int, String>> _stealthBonuses = [
     MapEntry(10, '-1% prison chance'),

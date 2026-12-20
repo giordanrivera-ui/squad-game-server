@@ -16,15 +16,19 @@ function getTrainingDescription(type) {
   }
 }
 
+// Max health by strength (highest tier reached wins).
+const BASE_MAX_HEALTH = 100;
+const MAX_HEALTH_BY_STRENGTH = [
+  { minStrength: 30, maxHealth: 115 }, // +10 on top of the 10-strength tier
+  { minStrength: 10, maxHealth: 105 }, // +5
+];
+
 function updateMaxHealth(player) {
   const strength = player.strength || 0;
-  const previousMax = player.maxHealth || 100;
+  const previousMax = player.maxHealth || BASE_MAX_HEALTH;
 
-  if (strength >= 10) {
-    player.maxHealth = 105;
-  } else {
-    player.maxHealth = 100;
-  }
+  const tier = MAX_HEALTH_BY_STRENGTH.find(t => strength >= t.minStrength);
+  player.maxHealth = tier ? tier.maxHealth : BASE_MAX_HEALTH;
 
   // Top up current health when max health increases
   if (player.maxHealth > previousMax) {

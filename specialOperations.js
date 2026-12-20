@@ -1,4 +1,5 @@
 const admin = require('firebase-admin');
+const crypto = require('crypto');
 const { getRankTitle, prepareForClient, addExperienceAndGrantPoints } = require('./utils.js');
 const { weaponTemplates } = require('./weapons.js');
 const { markPlayerAsDead } = require('./combat.js');
@@ -22,19 +23,195 @@ const specialOperationConfigs = {
 // ==================== SPECIAL OP COOLDOWN ====================
 // After an op is executed (success or failure), every crew member must wait
 // this long before starting, joining or being invited to another special op.
-const SPECIAL_OP_COOLDOWN_MS = 2 * 60 * 1000;
+const SPECIAL_OP_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+// Watching ONE rewarded ad per cooldown takes this much off it (or clears it if less is left).
+// The reward is only applied when Google's signed callback confirms the ad was
+// completed (see adVerification.js and the /admob/ssv route in server.js).
+const SPECIAL_OP_AD_REDUCTION_MS = 2 * 60 * 60 * 1000; // 2 hours
+// How long an ad session handed to the app stays valid.
+const SPECIAL_OP_AD_SESSION_MS = 15 * 60 * 1000;
+const SPECIAL_OP_AD_PURPOSE = 'special-op-cooldown';
+
+// TESTING ONLY. With ALLOW_UNVERIFIED_ADS=true the server also accepts the app's
+// own report that an ad finished, so the flow can be tested before AdMob
+// server-side verification is set up. Anyone with a modified app could then
+// skip ads, so this must NEVER be on in production. Off unless set exactly to "true".
+function unverifiedAdsAllowed() {
+  return process.env.ALLOW_UNVERIFIED_ADS === 'true';
+}
 
 // Milliseconds left on a player's special op cooldown (0 when free).
 function getSpecialOpCooldownRemaining(playerData, now = Date.now()) {
   return Math.max(0, (Number(playerData?.specialOpCooldownUntil) || 0) - now);
 }
 
-// "1m 32s" / "45s"
+// "5h 12m 3s" / "1m 32s" / "45s"
 function formatCooldown(ms) {
   const totalSeconds = Math.ceil(ms / 1000);
-  const minutes = Math.floor(totalSeconds / 60);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
   return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}
+
+// New cooldown end time after one ad: 2 hours earlier, or 0 (free) if 2 hours or less was left.
+function reduceCooldownWithAd(cooldownUntil, now = Date.now()) {
+  const remaining = Math.max(0, (Number(cooldownUntil) || 0) - now);
+  if (remaining <= SPECIAL_OP_AD_REDUCTION_MS) return 0;
+  return Number(cooldownUntil) - SPECIAL_OP_AD_REDUCTION_MS;
+}
+
+// ==================== WATCH AD TO SHORTEN COOLDOWN ====================
+// Step 1 (socket): the app asks to watch an ad. The server checks the player is
+// on cooldown and hasn't used their one ad, then hands out a one-time session id.
+// The app attaches that id to the ad, and Google sends it back in its callback.
+async function handleSpecialOpAdStart(db, socket) {
+  const email = socket.data.email;
+  if (!email) return;
+
+  const doc = await db.collection('players').doc(email).get();
+  if (!doc.exists) return;
+  const p = doc.data();
+
+  if (getSpecialOpCooldownRemaining(p) <= 0) {
+    socket.emit('special-op-ad-result', { success: false, message: 'You are not on a special op cooldown.' });
+    return;
+  }
+  if (p.specialOpCooldownAdUsed === true) {
+    socket.emit('special-op-ad-result', { success: false, message: 'You have already used your ad for this cooldown.' });
+    return;
+  }
+
+  const sessionId = crypto.randomBytes(16).toString('hex');
+  const now = Date.now();
+  await db.collection('adSessions').doc(sessionId).set({
+    email,
+    purpose: SPECIAL_OP_AD_PURPOSE,
+    cooldownUntil: p.specialOpCooldownUntil, // only valid for this cooldown
+    createdAt: now,
+    expiresAt: now + SPECIAL_OP_AD_SESSION_MS,
+    used: false,
+  });
+
+  socket.emit('special-op-ad-authorized', { customData: sessionId, allowUnverified: unverifiedAdsAllowed() });
+}
+
+// TESTING ONLY: the app reports the ad finished. Refused unless ALLOW_UNVERIFIED_ADS=true.
+// Goes through the same checks as a Google-verified reward (valid session, one ad per cooldown).
+async function handleUnverifiedSpecialOpAd(db, socket, data) {
+  const email = socket.data.email;
+  if (!email) return;
+
+  if (!unverifiedAdsAllowed()) {
+    console.warn(`[SPECIAL-OP] Refused unverified ad report from ${email} (ALLOW_UNVERIFIED_ADS is off)`);
+    return; // stay silent: the real reward comes from Google's callback
+  }
+
+  const sessionId = typeof data?.customData === 'string' ? data.customData : '';
+  if (!/^[0-9a-f]{32}$/.test(sessionId)) {
+    socket.emit('special-op-ad-result', { success: false, message: 'Invalid ad session.' });
+    return;
+  }
+
+  // The session must belong to this player.
+  const sessionDoc = await db.collection('adSessions').doc(sessionId).get();
+  if (!sessionDoc.exists || sessionDoc.data().email !== email) {
+    socket.emit('special-op-ad-result', { success: false, message: 'Invalid ad session.' });
+    return;
+  }
+
+  console.warn(`[SPECIAL-OP] ⚠️ Accepting UNVERIFIED ad report from ${email} (ALLOW_UNVERIFIED_ADS=true — testing only)`);
+  await handleVerifiedSpecialOpAd(db, {
+    custom_data: sessionId,
+    transaction_id: `unverified-${sessionId}`,
+    ad_unit: null,
+  }, { findSocketByEmail: () => socket });
+}
+
+// Step 2 (Google → server): called only after verifySsvQuery confirmed Google's
+// signature. Applies the reduction at most once per cooldown and once per reward.
+// Returns { applied, reason }.
+async function handleVerifiedSpecialOpAd(db, params, { findSocketByEmail = () => null } = {}) {
+  const sessionId = params.custom_data;
+  const transactionId = params.transaction_id;
+  if (!sessionId || !transactionId) return { applied: false, reason: 'missing custom_data or transaction_id' };
+
+  const sessionRef = db.collection('adSessions').doc(sessionId);
+  const rewardRef = db.collection('adRewards').doc(transactionId);
+
+  let email = null;
+  let result;
+  try {
+    result = await db.runTransaction(async (transaction) => {
+      // ---------- Reads ----------
+      const sessionDoc = await transaction.get(sessionRef);
+      if (!sessionDoc.exists) return { applied: false, reason: 'unknown ad session' };
+      const session = sessionDoc.data();
+      if (session.purpose !== SPECIAL_OP_AD_PURPOSE) return { applied: false, reason: 'wrong ad session purpose' };
+      email = session.email;
+
+      const rewardDoc = await transaction.get(rewardRef);
+      if (rewardDoc.exists) return { applied: false, reason: 'duplicate reward', silent: true };
+
+      const playerRef = db.collection('players').doc(email);
+      const playerDoc = await transaction.get(playerRef);
+      if (!playerDoc.exists) return { applied: false, reason: 'player not found' };
+      const p = playerDoc.data();
+
+      // ---------- Checks ----------
+      const now = Date.now();
+      let reason = null;
+      if (session.used) reason = 'ad session already used';
+      else if (now > session.expiresAt) reason = 'ad session expired';
+      else if (getSpecialOpCooldownRemaining(p, now) <= 0) reason = 'not on cooldown';
+      else if (p.specialOpCooldownUntil !== session.cooldownUntil) reason = 'session belongs to an earlier cooldown';
+      else if (p.specialOpCooldownAdUsed === true) reason = 'ad already used this cooldown';
+
+      // ---------- Writes ----------
+      // Record every verified reward so Google's retries can never apply twice.
+      transaction.set(rewardRef, {
+        email,
+        purpose: SPECIAL_OP_AD_PURPOSE,
+        sessionId,
+        adUnit: params.ad_unit || null,
+        applied: !reason,
+        reason,
+        at: now,
+      });
+      transaction.update(sessionRef, { used: true, transactionId });
+      if (reason) return { applied: false, reason };
+
+      const until = reduceCooldownWithAd(p.specialOpCooldownUntil, now);
+      transaction.update(playerRef, { specialOpCooldownUntil: until, specialOpCooldownAdUsed: true });
+      return { applied: true, until };
+    });
+  } catch (err) {
+    console.error('[SPECIAL-OP] Ad reward failed:', err);
+    throw err; // the route answers 500 so Google retries
+  }
+
+  const socket = email ? findSocketByEmail(email) : null;
+  if (socket && !result.silent) {
+    if (result.applied) {
+      socket.emit('update-stats', { specialOpCooldownUntil: result.until, specialOpCooldownAdUsed: true });
+      socket.emit('special-op-ad-result', {
+        success: true,
+        specialOpCooldownUntil: result.until,
+        message: result.until === 0
+          ? 'Ad verified — cooldown cleared! You can join or start a special op now.'
+          : `Ad verified — cooldown reduced by 2 hours. ${formatCooldown(result.until - Date.now())} left.`,
+      });
+    } else {
+      socket.emit('special-op-ad-result', { success: false, message: `Ad reward not applied (${result.reason}).` });
+    }
+  }
+
+  console.log(`[SPECIAL-OP] Verified ad for ${email || 'unknown'}: ${result.applied
+    ? `cooldown ${result.until === 0 ? 'cleared' : `now ends ${new Date(result.until).toISOString()}`}`
+    : `not applied — ${result.reason}`}`);
+  return result;
 }
 
 // Helper to create a fresh party object
@@ -1015,6 +1192,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       leaderData.inventory = leaderInventory.concat(inventoryAdds.get(email) || []);
       leaderData.activeSpecialOperation = null;
       leaderData.specialOpCooldownUntil = cooldownUntil;
+      leaderData.specialOpCooldownAdUsed = false; // new cooldown, new ad allowed
       delete leaderData.activeSpecialOperationParty;
       if (xpReward > 0) await addExperienceAndGrantPoints(leaderRef, leaderData, xpReward);
       if (crew.some(c => c.email === email)) {
@@ -1036,6 +1214,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
           update.activeSpecialOperation = null;
           update.activeSpecialOperationParty = admin.firestore.FieldValue.delete();
           update.specialOpCooldownUntil = cooldownUntil;
+          update.specialOpCooldownAdUsed = false;
         }
         const entry = otherDocs.get(playerEmail);
         if (entry) {
@@ -1134,7 +1313,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
     if (member.email === party.leaderEmail) {
       memberSocket.emit('update-stats', prepareForClient(leaderData));
     } else if (!refreshEmails.includes(member.email)) {
-      memberSocket.emit('update-stats', { activeSpecialOperation: null, activeSpecialOperationParty: null, specialOpCooldownUntil: cooldownUntil });
+      memberSocket.emit('update-stats', { activeSpecialOperation: null, activeSpecialOperationParty: null, specialOpCooldownUntil: cooldownUntil, specialOpCooldownAdUsed: false });
     }
     memberSocket.emit('special-op-result', payload);
   }
@@ -1176,8 +1355,13 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
 module.exports = {
   specialOperationConfigs,
   SPECIAL_OP_COOLDOWN_MS,
+  SPECIAL_OP_AD_REDUCTION_MS,
   getSpecialOpCooldownRemaining,
   formatCooldown,
+  reduceCooldownWithAd,
+  handleSpecialOpAdStart,
+  handleVerifiedSpecialOpAd,
+  handleUnverifiedSpecialOpAd,
   getSpecialOpSuccessChance,
   rollSpecialOpWeaponLoot,
   pickSpecialOpLootWeapon,
