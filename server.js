@@ -36,7 +36,7 @@ const { verifySsvQuery } = require('./adVerification.js');
 const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect, registerCourseHandlers } = require('./courses.js');
 const { normalLocations, travelCosts, handleTravel, handleInitiateTravel, handleConfirmTravel } = require('./travel.js');
 const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
-const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt } = require('./test_handlers');
+const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt, handleGiveTestWeapon } = require('./test_handlers');
 const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
 const { registerSellHandlers } = require('./sell.js');
@@ -725,6 +725,7 @@ io.on('connection', (socket) => {
   socket.on('add-test-money', async (amount) => { if (!requireDevAccess(socket)) return; await handleAddTestMoney(db, socket, amount) });
   socket.on('add-test-bullets', async (amount) => { if (!requireDevAccess(socket)) return; await handleAddTestBullets(db, socket, amount) });
   socket.on('reset-martial-art', async () => { if (!requireDevAccess(socket)) return; await handleResetMartialArt(db, socket) });
+  socket.on('give-test-weapon', async (data) => { if (!requireDevAccess(socket)) return; await handleGiveTestWeapon(db, socket, data) });
 
   // ==================== RESET PETER HUNGER (Developer Tool) ====================
   socket.on('reset-peter-hunger', async () => {

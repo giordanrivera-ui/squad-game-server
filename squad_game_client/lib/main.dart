@@ -1313,14 +1313,17 @@ void _showPeterSighting() {
   void _showDeveloperOptionsSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true, // let the sheet grow, then scroll, as buttons are added
       backgroundColor: Colors.grey[900],
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) {
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.85),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
@@ -1340,6 +1343,19 @@ void _showPeterSighting() {
                 },
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.purple),
                 child: const Text('EXP +70'),
+              ),
+              const SizedBox(height: 10),
+
+              ElevatedButton(
+                onPressed: () {
+                  SocketService().addTestExp(500);
+                  Navigator.pop(context);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Test: +500 Experience')),
+                  );
+                },
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.purple),
+                child: const Text('EXP +500'),
               ),
               const SizedBox(height: 10),
 
@@ -1382,6 +1398,21 @@ void _showPeterSighting() {
               ),
               const SizedBox(height: 10),
 
+              for (final weapon in const ['M16A4', 'XM7', 'Remington SPC']) ...[
+                ElevatedButton(
+                  onPressed: () {
+                    SocketService().giveTestWeapon(weapon);
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Test: $weapon added to inventory')),
+                    );
+                  },
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.blueGrey),
+                  child: Text('GIVE ${weapon.toUpperCase()}'),
+                ),
+                const SizedBox(height: 10),
+              ],
+
               ElevatedButton(
                 onPressed: () {
                   SocketService().socket?.emit('reset-martial-art');
@@ -1407,6 +1438,7 @@ void _showPeterSighting() {
                 child: const Text('RESET PETER HUNGER'),
               ),
             ],
+            ),
           ),
         );
       },

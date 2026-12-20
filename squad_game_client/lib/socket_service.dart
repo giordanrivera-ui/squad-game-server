@@ -960,7 +960,8 @@ socket?.on(SocketEvents.updateStats, (data) {
 
   void respawn() => socket?.emit('respawn');
 
-  void addTestExp() => socket?.emit('add-test-exp', 70);
+  void addTestExp([int amount = 70]) => socket?.emit('add-test-exp', amount);
+  void giveTestWeapon(String name) => socket?.emit('give-test-weapon', {'name': name});
   void addTestMoney(int amount) => socket?.emit('add-test-money', amount);
   void addTestBullets(int amount) => socket?.emit('add-test-bullets', amount);
 

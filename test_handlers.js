@@ -1,5 +1,6 @@
 const admin = require('firebase-admin');
 const { logTransaction, getRankTitle, addExperienceAndGrantPoints, prepareForClient } = require('./utils');
+const { weaponTemplates } = require('./weapons');
 
 // ==================== TEST HANDLERS ====================
 
@@ -85,7 +86,36 @@ async function handleResetMartialArt(db, socket) {
 
 
 
+// Puts a weapon from the master list into the player's inventory, the same
+// way a weapon stolen in an operation is added.
+async function handleGiveTestWeapon(db, socket, data) {
+  const email = socket.data.email;
+  const name = data?.name;
+  if (!email || typeof name !== 'string') return;
+
+  const template = weaponTemplates.find(w => w.name === name);
+  if (!template) {
+    socket.emit('test-weapon-result', { success: false, message: `Unknown weapon: ${name}` });
+    return;
+  }
+
+  const docRef = db.collection('players').doc(email);
+  const doc = await docRef.get();
+  if (!doc.exists) return;
+
+  const p = doc.data();
+  p.inventory = p.inventory || [];
+  p.inventory.push({ ...template, value: template.cost || 0 });
+
+  await docRef.set(p);
+  socket.emit('update-stats', prepareForClient(p));
+  socket.emit('test-weapon-result', { success: true, message: `Test: ${template.name} added to inventory` });
+
+  console.log(`[TEST] Gave ${template.name} to ${email}`);
+}
+
 module.exports = {
+  handleGiveTestWeapon,
   handleAddTestExp,
   handleAddTestMoney,
   handleAddTestBullets,
