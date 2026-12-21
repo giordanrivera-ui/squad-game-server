@@ -700,6 +700,8 @@ Widget build(BuildContext context) {
                                                           )
                                                           : _currentScreen == 13
                                                             ? FitnessCenterScreen( time: time, onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(), )
+                                                            : _currentScreen == 14
+                                                            ? SquadsScreen( time: time, onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(), )
                                                             : BusinessesScreen(
                                                               time: time,
                                                               onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),

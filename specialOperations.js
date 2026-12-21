@@ -397,14 +397,62 @@ async function handleInitiateSpecialOp(db, socket, data, logTransaction) {
   console.log(`[SPECIAL-OP] ${p.displayName || email} started "${data.operation}" with full party tracking`);
 }
 
+// ==================== SPECIAL OP INVITES ====================
+// Every invite is recorded on the server when the leader sends it, in
+// specialOpInvites/<leaderEmail>|<inviteeEmail>. Joining is only allowed with a
+// matching record for the leader's CURRENT party (same createdAt), operation
+// and position, so a player can't join without being invited, can't pick a
+// different position, and old invites stop working once a party ends.
+function specialOpInviteId(leaderEmail, inviteeEmail) {
+  return `${leaderEmail}|${inviteeEmail}`;
+}
+
+// Positions a player can be invited to / join (every position except the leader's).
+function isJoinablePosition(operation, position) {
+  const config = specialOperationConfigs[operation];
+  return !!config && typeof position === 'string'
+    && position !== 'Operation Leader'
+    && config.positions.includes(position);
+}
+
+// Checks a leader's invite before it is sent, and records it.
+// Returns { ok: true, operation } or { ok: false, message }.
+async function recordSpecialOpInvite(db, { leaderEmail, leaderData, inviteeEmail, inviteeData, position }) {
+  const party = leaderData?.activeSpecialOperationParty;
+  if (!party) return { ok: false, message: 'You are not in a special operation.' };
+  if (party.leaderEmail !== leaderEmail) return { ok: false, message: 'Only the Operation Leader can invite players.' };
+  if (!isJoinablePosition(party.operation, position)) return { ok: false, message: 'That position does not exist in this operation.' };
+  if (party.positions?.[position] != null) return { ok: false, message: `The ${position} position is already filled.` };
+  if (inviteeEmail === leaderEmail) return { ok: false, message: 'You cannot invite yourself.' };
+  if (inviteeData?.activeSpecialOperationParty) {
+    return { ok: false, message: `${inviteeData.displayName || 'That player'} is already in a special operation.` };
+  }
+
+  await db.collection('specialOpInvites').doc(specialOpInviteId(leaderEmail, inviteeEmail)).set({
+    leaderEmail,
+    inviteeEmail,
+    operation: party.operation,
+    position,
+    partyCreatedAt: party.createdAt ?? null,
+    createdAt: Date.now(),
+  });
+  return { ok: true, operation: party.operation };
+}
+
 // ==================== ACCEPT INVITE HANDLER ====================
 async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) {
   const joinerEmail = socket.data.email;
   const joinerName = socket.data.displayName;
-  const { leaderName, position, operation } = data;
+  const { leaderName, position, operation } = data || {};
 
-  if (!joinerEmail || !leaderName || !position || !operation) {
-    socket.emit('special-op-join-result', { success: false, message: 'Invalid invite data.' });
+  const fail = (message) => socket.emit('special-op-join-result', { success: false, message });
+
+  if (!joinerEmail || typeof leaderName !== 'string' || !leaderName || typeof operation !== 'string') {
+    fail('Invalid invite data.');
+    return;
+  }
+  if (!isJoinablePosition(operation, position)) {
+    fail('That position does not exist in this operation.');
     return;
   }
 
@@ -415,68 +463,101 @@ async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) 
     .get();
 
   if (leaderQuery.empty) {
-    socket.emit('special-op-join-result', { success: false, message: 'Leader no longer online or operation cancelled.' });
+    fail('Leader no longer online or operation cancelled.');
     return;
   }
 
-  const leaderDocRef = leaderQuery.docs[0].ref;
-  let leaderData = leaderQuery.docs[0].data();
-
-  let party = leaderData.activeSpecialOperationParty;
-  if (!party || party.operation !== operation || party.positions[position] != null) {
-    socket.emit('special-op-join-result', { success: false, message: 'Position already taken or operation no longer exists.' });
+  const leaderEmail = leaderQuery.docs[0].id;
+  if (leaderEmail === joinerEmail) {
+    fail('You cannot join your own operation as another position.');
     return;
   }
+  const leaderRef = db.collection('players').doc(leaderEmail);
+  const joinerRef = db.collection('players').doc(joinerEmail);
+  const inviteRef = db.collection('specialOpInvites').doc(specialOpInviteId(leaderEmail, joinerEmail));
 
-  // === CRITICAL FIX: Always refresh leader's completed courses ===
-  // This guarantees the Team Synergy (2.5%/5%/7.5%) bonus is up-to-date
-  // even if the leader finished the course AFTER the party was created.
-  party.leaderCompletedCourses = leaderData.completedCourses || [];
+  let party;
+  try {
+    // One transaction, so two players can't take the same position and a
+    // player can't join two operations at the same time.
+    party = await db.runTransaction(async (transaction) => {
+      // ---------- Reads ----------
+      const leaderDoc = await transaction.get(leaderRef);
+      const joinerDoc = await transaction.get(joinerRef);
+      const inviteDoc = await transaction.get(inviteRef);
+      if (!leaderDoc.exists) throw new Error('NO_OPERATION');
+      if (!joinerDoc.exists) throw new Error('NO_PROFILE');
 
-  // === Fetch joiner's FULL current data ===
-  const joinerDoc = await db.collection('players').doc(joinerEmail).get();
-  if (!joinerDoc.exists) {
-    socket.emit('special-op-join-result', { success: false, message: 'Your player profile not found.' });
-    return;
-  }
-  const joinerData = joinerDoc.data();
+      const leaderData = leaderDoc.data();
+      const joinerData = joinerDoc.data();
+      const p = leaderData.activeSpecialOperationParty;
 
-  const joinerCooldownLeft = getSpecialOpCooldownRemaining(joinerData);
-  if (joinerCooldownLeft > 0) {
-    socket.emit('special-op-join-result', {
-      success: false,
-      message: `You can take part in another special operation in ${formatCooldown(joinerCooldownLeft)}.`
+      // ---------- Checks ----------
+      if (!p || p.leaderEmail !== leaderEmail || p.operation !== operation) throw new Error('NO_OPERATION');
+
+      const invite = inviteDoc.exists ? inviteDoc.data() : null;
+      if (!invite
+        || invite.operation !== p.operation
+        || invite.position !== position
+        || (invite.partyCreatedAt ?? null) !== (p.createdAt ?? null)) {
+        throw new Error('NOT_INVITED');
+      }
+
+      if (joinerData.activeSpecialOperationParty) throw new Error('ALREADY_IN_OP');
+      if (Object.values(p.positions || {}).some(m => m?.email === joinerEmail)) throw new Error('ALREADY_IN_OP');
+      if (p.positions[position] != null) throw new Error('POSITION_TAKEN');
+
+      const cooldownLeft = getSpecialOpCooldownRemaining(joinerData);
+      if (cooldownLeft > 0) {
+        const err = new Error('ON_COOLDOWN');
+        err.cooldownLeft = cooldownLeft;
+        throw err;
+      }
+
+      // ---------- Update the party ----------
+      // Always refresh the leader's completed courses so Team Synergy is current.
+      p.leaderCompletedCourses = leaderData.completedCourses || [];
+      p.positions[position] = {
+        email: joinerEmail,
+        displayName: joinerName,
+        photoURL: joinerData.photoURL || '',
+        rank: getRankTitle(joinerData.experience || 0),
+        marksmanship: joinerData.marksmanship || 0,
+      };
+      p.overallPower = calculatePartyOverallPower(p);
+
+      // ---------- Writes ----------
+      // Every member's copy of the party, including the new member's.
+      const memberEmails = [...new Set(Object.values(p.positions).filter(m => m?.email).map(m => m.email))];
+      for (const memberEmail of memberEmails) {
+        const update = { activeSpecialOperationParty: p };
+        if (memberEmail === joinerEmail) update.activeSpecialOperation = p.operation;
+        transaction.update(db.collection('players').doc(memberEmail), update);
+      }
+      transaction.delete(inviteRef); // each invite works once
+      return p;
     });
+  } catch (err) {
+    const messages = {
+      NO_OPERATION: 'Leader no longer online or operation cancelled.',
+      NO_PROFILE: 'Your player profile not found.',
+      NOT_INVITED: 'This invite is no longer valid. Ask the leader to invite you again.',
+      ALREADY_IN_OP: 'You are already in a special operation.',
+      POSITION_TAKEN: 'Position already taken.',
+    };
+    if (err.message === 'ON_COOLDOWN') {
+      fail(`You can take part in another special operation in ${formatCooldown(err.cooldownLeft)}.`);
+    } else if (messages[err.message]) {
+      fail(messages[err.message]);
+    } else {
+      console.error('[SPECIAL-OP] Join failed:', err);
+      fail('Could not join the operation. Please try again.');
+    }
     return;
   }
-
-  const joinerExp = joinerData.experience || 0;
-  const joinerMarksmanship = joinerData.marksmanship || 0;
-  const joinerPhotoURL = joinerData.photoURL || '';
-
-  party.positions[position] = {
-    email: joinerEmail,
-    displayName: joinerName,
-    photoURL: joinerPhotoURL,
-    rank: getRankTitle(joinerExp),
-    marksmanship: joinerMarksmanship,
-  };
-
-  // Recalculate power (now using the fresh leaderCompletedCourses)
-  party.overallPower = calculatePartyOverallPower(party);
-
-  // Update leader
-  await leaderDocRef.update({ activeSpecialOperationParty: party });
-
-  // Update joiner
-  await db.collection('players').doc(joinerEmail).update({
-    activeSpecialOperation: operation,
-    activeSpecialOperationParty: party
-  });
 
   // Broadcast fresh party to EVERY member
   const updatedPartyPayload = { party };
-
   Object.values(party.positions || {}).forEach((member) => {
     if (!member?.displayName) return;
     const memberSocket = onlineSockets.get(member.displayName);
@@ -485,15 +566,7 @@ async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) 
     }
   });
 
-  // Also fire the join-result event
-  const joinerSocket = onlineSockets.get(joinerName);
-  if (joinerSocket) {
-    joinerSocket.emit('special-op-join-result', { 
-      success: true, 
-      party: party 
-    });
-  }
-
+  socket.emit('special-op-join-result', { success: true, party });
   console.log(`[SPECIAL-OP] ${joinerName} joined ${operation} as ${position}`);
 }
 
@@ -1583,6 +1656,7 @@ module.exports = {
   handleCancelSpecialOp,
   handleAssignSpecialWeapon,
   handleAcceptSpecialOpInvite,
+  recordSpecialOpInvite,
   syncPartyMemberRank,
   handleLeaveSpecialOp,
   syncPartyMemberMarksmanship,

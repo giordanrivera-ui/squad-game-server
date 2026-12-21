@@ -5,7 +5,7 @@
  * (e.g. special_invite), real-time delivery, and FCM push notifications.
  */
 
-const { getSpecialOpCooldownRemaining, formatCooldown } = require('./specialOperations.js');
+const { getSpecialOpCooldownRemaining, formatCooldown, recordSpecialOpInvite } = require('./specialOperations.js');
 
 module.exports = function registerPrivateMessaging(io, socket, deps) {
   const { db, admin, onlineSockets } = deps;
@@ -61,6 +61,32 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
           });
           return;
         }
+
+        // The server checks the invite (sender leads an op, real empty position,
+        // invitee not already in an op) and records it; joining needs this record.
+        const leaderDoc = await db.collection('players').doc(socket.data.email).get();
+        const check = await recordSpecialOpInvite(db, {
+          leaderEmail: socket.data.email,
+          leaderData: leaderDoc.exists ? leaderDoc.data() : null,
+          inviteeEmail: toEmail,
+          inviteeData: recipientData,
+          position: data.position,
+        });
+        if (!check.ok) {
+          socket.emit('special-invite-result', { success: false, target: data.to, message: check.message });
+          return;
+        }
+
+        // The invite card shows what the server checked, not what the app sent
+        // (and never the leader's email address).
+        messageContent = {
+          type: 'special_invite',
+          leader: from,
+          position: data.position,
+          operation: check.operation,
+          target: data.to,
+        };
+        baseMsg.msg = messageContent;
       }
 
       // Save to recipient's messages (unread)

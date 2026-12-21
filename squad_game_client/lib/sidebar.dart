@@ -215,6 +215,19 @@ class Sidebar extends StatelessWidget {
             ),
           ),
 
+          SizedBox(
+            height: 48,
+            child: ListTile(
+              leading: const Icon(Icons.groups),
+              title: const Text('Squads'),
+              selected: currentScreen == 14,
+              onTap: () {
+                onScreenChanged(14);
+                Navigator.pop(context);
+              },
+            ),
+          ),
+
           const Divider(thickness: 1),
 
           SizedBox(

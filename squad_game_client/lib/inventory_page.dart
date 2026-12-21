@@ -549,24 +549,48 @@ class _InventoryPageState extends State<InventoryPage> {
                 const SizedBox(height: 16),
                 Text(description, style: TextStyle(fontSize: 14, color: Colors.grey[700])),
                 const SizedBox(height: 20),
-                ElevatedButton.icon(
-                  onPressed: _isBanned
-                      ? null
-                      : () {
-                          Navigator.pop(sheetContext);
-                          _toggleSelection(key);
-                        },
-                  icon: Icon(isSelected ? Icons.remove_shopping_cart : Icons.sell),
-                  label: Text(_isBanned
-                      ? 'Banned from selling'
-                      : isSelected
-                          ? 'Remove from sale'
-                          : 'Select to sell'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: isSelected ? Colors.grey[700] : Colors.red,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
+                Row(
+                  children: [
+                    if (_isEquippable(item)) ...[
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            _equipItem(key);
+                          },
+                          icon: const Icon(Icons.shield_outlined),
+                          label: const Text('Equip'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.green[700],
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: _isBanned
+                            ? null
+                            : () {
+                                Navigator.pop(sheetContext);
+                                _toggleSelection(key);
+                              },
+                        icon: Icon(isSelected ? Icons.remove_shopping_cart : Icons.sell),
+                        label: Text(_isBanned
+                            ? 'Banned from selling'
+                            : isSelected
+                                ? 'Remove from sale'
+                                : 'Select to sell'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: isSelected ? Colors.grey[700] : Colors.red,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -577,6 +601,154 @@ class _InventoryPageState extends State<InventoryPage> {
   }
 
   String _capitalize(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+  // ==================== EQUIPPING ====================
+
+  // Item types that go in an equipment slot (the slot has the same name).
+  static const Set<String> _equipSlots = {'weapon', 'armor', 'headwear', 'footwear'};
+
+  bool _isEquippable(Map<String, dynamic> item) => _equipSlots.contains(item['type']);
+
+  String _slotLabel(String slot) {
+    switch (slot) {
+      case 'weapon':
+        return 'weapon';
+      case 'armor':
+        return 'body armor';
+      case 'headwear':
+        return 'headwear';
+      case 'footwear':
+        return 'footwear';
+      default:
+        return slot;
+    }
+  }
+
+  // What the player currently wears in a slot (latest stats from the server).
+  Map<String, dynamic>? _equippedIn(String slot) {
+    final latest = SocketService().statsNotifier.value;
+    final equipped = latest.containsKey(slot) ? latest[slot] : _stats[slot];
+    return equipped is Map ? Map<String, dynamic>.from(equipped) : null;
+  }
+
+  void _equipItem(String key) {
+    final grouped0 = grouped[key];
+    if (grouped0 == null) return;
+    final slot = grouped0['type'] as String;
+
+    // Equip one of the player's actual items (not the grouped copy).
+    final match = _inventory.cast<dynamic>().firstWhere(
+          (i) => _groupKeyFor(i) == key,
+          orElse: () => null,
+        );
+    if (match == null) return;
+    final newItem = Map<String, dynamic>.from(match as Map);
+
+    final current = _equippedIn(slot);
+    if (current == null) {
+      _sendEquip(slot, newItem);
+      return;
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Replace your ${_slotLabel(slot)}?'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _equipCompareCard('Currently equipped', current, Colors.grey[700]!),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Icon(Icons.arrow_downward, color: Colors.grey),
+              ),
+              _equipCompareCard('New', newItem, Colors.green[700]!),
+              const SizedBox(height: 12),
+              Text(
+                '${current['name']} will go back to your inventory.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _sendEquip(slot, newItem);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green[700],
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Equip'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _sendEquip(String slot, Map<String, dynamic> item) {
+    SocketService().equipArmor(slot, item);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Equipped ${item['name']}.'),
+        backgroundColor: Colors.green[700],
+      ),
+    );
+  }
+
+  // One row in the replace dialog: picture, name and its main stat.
+  Widget _equipCompareCard(String label, Map<String, dynamic> item, Color labelColor) {
+    final stat = item['power'] != null
+        ? 'Power ${item['power']}'
+        : item['defense'] != null
+            ? 'Defense ${item['defense']}'
+            : '';
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.grey[300]!),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 72,
+            height: 56,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Colors.grey[900],
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: _itemImage(item),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: TextStyle(fontSize: 12, color: labelColor, fontWeight: FontWeight.w600)),
+                Text(
+                  item['name']?.toString() ?? 'Unknown',
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                ),
+                if (stat.isNotEmpty) Text(stat, style: const TextStyle(fontSize: 13)),
+                if (item['durability'] != null)
+                  Text('Durability ${item['durability']}%', style: TextStyle(fontSize: 12, color: Colors.grey[600])),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   // ==================== GRID TILE ====================
 

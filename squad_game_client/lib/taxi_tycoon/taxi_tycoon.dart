@@ -3,7 +3,7 @@ import 'garage_screen.dart';
 import 'hr_screen.dart';
 import '../socket_service.dart';
 import 'assign_vehicle_screen.dart';
-import '../status_app_bar.dart';
+import '../game_header.dart';
 import '../constants.dart';
 import 'dart:async';
 
@@ -216,14 +216,15 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
         return true;
       },
       child: Scaffold(
-        appBar: StatusAppBar(
-          title: '🚕 Taxi Tycoon',
-          statsNotifier: SocketService().statsNotifier,
-          time: _time,
-          onMenuPressed: () => Navigator.pop(context),
-        ),
         body: Column(
           children: [
+            // ==================== GAME HEADER ====================
+            GameHeader(
+              statsNotifier: SocketService().statsNotifier,
+              time: _time,
+              onMenuPressed: () => Navigator.pop(context),
+            ),
+
             // TOP SECTION – Two big buttons
             Padding(
               padding: const EdgeInsets.all(24),

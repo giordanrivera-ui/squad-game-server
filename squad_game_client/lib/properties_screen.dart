@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'socket_service.dart';
 import 'dart:async';
 import 'package:intl/intl.dart';
-import 'status_app_bar.dart';
+import 'game_header.dart';
 
 class PropertiesScreen extends StatefulWidget {
   final Map<String, dynamic> initialStats;
@@ -17,6 +17,8 @@ class PropertiesScreen extends StatefulWidget {
 }
 
 class _PropertiesScreenState extends State<PropertiesScreen> {
+  // Game clock shown in the header (from the server's 'time' event).
+  String _time = '';
   Map<String, dynamic> _stats = {};
   Map<String, int> _remainingMsByProp = {};
   Map<String, bool> _expandedProps = {};
@@ -72,6 +74,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
     }
 
     SocketService().statsNotifier.addListener(_handleStats);
+    SocketService().socket?.on('time', _handleTime);
     SocketService().claimIncome();
 
     // Start the live countdown once and leave it running
@@ -208,7 +211,12 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
   void dispose() {
     _countdownTimer?.cancel();
     SocketService().statsNotifier.removeListener(_handleStats);
+    SocketService().socket?.off('time', _handleTime);
     super.dispose();
+  }
+
+  void _handleTime(dynamic data) {
+    if (data is String && mounted) setState(() => _time = data);
   }
 
   @override
@@ -231,14 +239,16 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
     final boosts = SocketService().upgradeBoosts;
 
     return Scaffold(
-      appBar: StatusAppBar(
-        title: 'Properties',
-        statsNotifier: SocketService().statsNotifier,
-        time: '',
-        onMenuPressed: () => Scaffold.of(context).openDrawer(),
-      ),
       body: Column(
         children: [
+          // ==================== GAME HEADER ====================
+          // This screen is pushed on top of Businesses, so the menu button goes back.
+          GameHeader(
+            statsNotifier: SocketService().statsNotifier,
+            time: _time,
+            onMenuPressed: () => Navigator.pop(context),
+          ),
+
           // Server-authoritative next tax bill countdown.
           // Resets only when the server sends a new nextPropertyTaxBillAt after billing.
           if (_nextTaxBillAt != null && owned.isNotEmpty)
