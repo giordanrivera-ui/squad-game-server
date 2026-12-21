@@ -33,6 +33,7 @@ const { startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CON
 const { hospitalCounts } = require('./hospital_constants.js');
 const { handleInitiateSpecialOp, handleExecuteSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy, handleSpecialOpAdStart, handleVerifiedSpecialOpAd, handleUnverifiedSpecialOpAd } = require('./specialOperations.js');
 const { verifySsvQuery } = require('./adVerification.js');
+const { SELL_BAN_AD_PURPOSE, handleSellBanAdStart, handleVerifiedSellBanAd, handleUnverifiedSellBanAd } = require('./sellBanAd.js');
 const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect, registerCourseHandlers } = require('./courses.js');
 const { normalLocations, travelCosts, handleTravel, handleInitiateTravel, handleConfirmTravel } = require('./travel.js');
 const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
@@ -751,6 +752,11 @@ io.on('connection', (socket) => {
   registerHospitalHandlers(socket, { db, hospitalOwnershipRef, onlineSockets, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH });
   registerFitnessHandlers(socket, { db, logTransaction });
   registerSellHandlers(socket, { db, logTransaction });
+  // Watch an ad to take 2 hours off a sell ban (no limit per ban). This only hands
+  // out an ad session; the reward is applied when Google confirms the ad (GET /admob/ssv).
+  socket.on('sell-ban-ad-start', () => handleSellBanAdStart(db, socket));
+  // TESTING ONLY: accepted only when ALLOW_UNVERIFIED_ADS=true.
+  socket.on('sell-ban-ad-unverified-complete', (data) => handleUnverifiedSellBanAd(db, socket, data));
   registerDeliverJusticeHandlers(socket, { db, onlineSockets, crimeWitnessOpportunities, lootDecisionWindows, clearCrimeFreezeForPlayer, logTransaction });
   registerPrivateMessaging(io, socket, { db, admin, onlineSockets});
   registerCourseHandlers(socket, { db, onlineSockets, syncPartyTeamSynergy });
@@ -1217,7 +1223,15 @@ app.get('/admob/ssv', async (req, res) => {
       return res.sendStatus(200);
     }
 
-    await handleVerifiedSpecialOpAd(db, verified.params, { findSocketByEmail });
+    // Route the reward by what the ad session was handed out for.
+    const sessionId = verified.params.custom_data;
+    const sessionDoc = sessionId ? await db.collection('adSessions').doc(sessionId).get() : null;
+    const purpose = sessionDoc?.exists ? sessionDoc.data().purpose : null;
+    if (purpose === SELL_BAN_AD_PURPOSE) {
+      await handleVerifiedSellBanAd(db, verified.params, { findSocketByEmail });
+    } else {
+      await handleVerifiedSpecialOpAd(db, verified.params, { findSocketByEmail });
+    }
     res.sendStatus(200);
   } catch (err) {
     console.error('[ADMOB SSV] Callback error:', err);

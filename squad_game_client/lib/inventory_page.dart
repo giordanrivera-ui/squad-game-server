@@ -1,8 +1,17 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'socket_service.dart';
+import 'ad_service.dart';
 import 'status_app_bar.dart';
-import 'dart:async';  // NEW: For Timer
+import 'dart:async';
 
+// Grid inventory:
+// - Tap an item to see its details.
+// - Long-press an item (or use "Select to sell" in its details) to select it.
+//   A quantity selector appears on the item's picture.
+// - Several items can be selected at once; the Sell button appears while
+//   anything is selected.
 class InventoryPage extends StatefulWidget {
   final List<dynamic> initialInventory;
   final Map<String, dynamic> initialStats;
@@ -20,18 +29,31 @@ class InventoryPage extends StatefulWidget {
 }
 
 class _InventoryPageState extends State<InventoryPage> {
+  // Share of an item's cost shown as its sell value (the "safe" rate).
+  static const double _displayRate = 0.6;
+
   late List<dynamic> _inventory;
   late Map<String, dynamic> _stats;
   late String _time;
-  late Map<String, Map<String, dynamic>> grouped;
-  final Map<String, bool> _checked = {};
-  final Map<String, int> _quantities = {};
-  int _totalSellValue = 0;
 
-  // NEW: For ban countdown
+  // groupKey -> grouped item (first item of the group plus 'quantity').
+  late Map<String, Map<String, dynamic>> grouped;
+
+  // groupKey -> how many of that item are selected for sale (always >= 1).
+  final Map<String, int> _selected = {};
+
+  // Sell ban countdown
   late int _sellBanEndTime;
   Timer? _banTimer;
   int _banRemainingSeconds = 0;
+
+  // Watching an ad to shorten the sell ban
+  bool _isWatchingAd = false;
+  bool _isVerifyingAd = false;
+  Timer? _verifyTimeout;
+
+  bool get _adsSupported =>
+      !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 
   @override
   void initState() {
@@ -39,13 +61,15 @@ class _InventoryPageState extends State<InventoryPage> {
     _inventory = List.from(widget.initialInventory);
     _stats = Map.from(widget.initialStats);
     _time = widget.initialTime;
-    _sellBanEndTime = _stats['sellBanEndTime'] ?? 0;  // NEW
+    _sellBanEndTime = _stats['sellBanEndTime'] ?? 0;
     _groupInventory();
-    _startBanCountdown();  // NEW
+    _startBanCountdown();
 
     SocketService().socket?.on('update-stats', _handleUpdateStats);
     SocketService().socket?.on('time', _handleUpdateTime);
     SocketService().socket?.on('sell-result', _handleSellResult);
+    SocketService().socket?.on('sell-ban-ad-authorized', _onBanAdAuthorized);
+    SocketService().socket?.on('sell-ban-ad-result', _onBanAdResult);
   }
 
   @override
@@ -53,21 +77,24 @@ class _InventoryPageState extends State<InventoryPage> {
     SocketService().socket?.off('update-stats', _handleUpdateStats);
     SocketService().socket?.off('time', _handleUpdateTime);
     SocketService().socket?.off('sell-result', _handleSellResult);
-    _banTimer?.cancel();  // NEW
+    SocketService().socket?.off('sell-ban-ad-authorized', _onBanAdAuthorized);
+    SocketService().socket?.off('sell-ban-ad-result', _onBanAdResult);
+    _banTimer?.cancel();
+    _verifyTimeout?.cancel();
     super.dispose();
   }
+
+  // ==================== SOCKET HANDLERS ====================
 
   void _handleUpdateStats(dynamic data) {
     if (data is Map<String, dynamic> && mounted) {
       setState(() {
         _stats = {..._stats, ...data};
         _inventory = List.from(data['inventory'] ?? _inventory);
-        _sellBanEndTime = data['sellBanEndTime'] ?? _sellBanEndTime;  // NEW
+        _sellBanEndTime = data['sellBanEndTime'] ?? _sellBanEndTime;
         _groupInventory();
-        _checked.clear();
-        _quantities.clear();
-        _totalSellValue = 0;
-        _startBanCountdown();  // NEW: Restart countdown on update
+        _keepValidSelections();
+        _startBanCountdown();
       });
     }
   }
@@ -91,12 +118,13 @@ class _InventoryPageState extends State<InventoryPage> {
     }
   }
 
-  // NEW: Start/update ban countdown
+  // ==================== SELL BAN ====================
+
   void _startBanCountdown() {
     _banTimer?.cancel();
 
     final now = DateTime.now().millisecondsSinceEpoch;
-    _banRemainingSeconds = ((_sellBanEndTime - now) / 1000).ceil().clamp(0, 999999);  // Large max for hours
+    _banRemainingSeconds = ((_sellBanEndTime - now) / 1000).ceil().clamp(0, 999999);
 
     if (_banRemainingSeconds > 0) {
       _banTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -108,12 +136,14 @@ class _InventoryPageState extends State<InventoryPage> {
           _banRemainingSeconds--;
           if (_banRemainingSeconds <= 0) {
             timer.cancel();
-            _sellBanEndTime = 0;  // Clear if ended
+            _sellBanEndTime = 0;
           }
         });
       });
     }
   }
+
+  bool get _isBanned => _banRemainingSeconds > 0;
 
   String _formatBanTime(int seconds) {
     final hours = seconds ~/ 3600;
@@ -122,55 +152,228 @@ class _InventoryPageState extends State<InventoryPage> {
     return '${hours.toString().padLeft(2, '0')}:${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
   }
 
+  // ==================== WATCH AD TO SHORTEN SELL BAN ====================
+  // 1) ask the server for an ad session, 2) show the ad tagged with that session,
+  // 3) Google confirms the ad to the server, which sends the result back here.
+  // Each ad takes 2 hours off; there is no limit on ads per ban.
+  void _watchAdForBan() {
+    if (_isWatchingAd || _isVerifyingAd) return;
+    setState(() => _isWatchingAd = true);
+    SocketService().socket?.emit('sell-ban-ad-start');
+  }
+
+  void _onBanAdAuthorized(dynamic data) {
+    if (!mounted) return;
+    final String? sessionId = (data is Map) ? data['customData']?.toString() : null;
+    // Testing only: the server says it will accept the app's own report.
+    final bool allowUnverified = (data is Map) && data['allowUnverified'] == true;
+    if (sessionId == null || sessionId.isEmpty) {
+      setState(() => _isWatchingAd = false);
+      return;
+    }
+
+    bool earned = false;
+    AdService.showRewardedAd(
+      context: context,
+      ssvCustomData: sessionId,
+      onAdWatched: () => earned = true,
+      onAdClosed: () {
+        if (!mounted) return;
+        if (!earned) {
+          setState(() => _isWatchingAd = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('The ad must be watched to the end to reduce your sell ban.')),
+          );
+          return;
+        }
+        // Testing mode: report the finished ad ourselves (the server refuses this in production).
+        if (allowUnverified) {
+          SocketService().socket?.emit('sell-ban-ad-unverified-complete', {'customData': sessionId});
+        }
+        // Wait for the server's verdict (it arrives once Google confirms).
+        setState(() => _isVerifyingAd = true);
+        _verifyTimeout?.cancel();
+        _verifyTimeout = Timer(const Duration(seconds: 60), () {
+          if (!mounted || !_isVerifyingAd) return;
+          setState(() {
+            _isVerifyingAd = false;
+            _isWatchingAd = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Ad verification is taking longer than usual. Your sell ban will update once it is confirmed.'),
+            ),
+          );
+        });
+      },
+      onAdFailed: () {
+        if (!mounted) return;
+        setState(() => _isWatchingAd = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Ad could not be shown. Please try again.')),
+        );
+      },
+    );
+  }
+
+  void _onBanAdResult(dynamic data) {
+    if (data is! Map || !mounted) return;
+    _verifyTimeout?.cancel();
+    setState(() {
+      _isWatchingAd = false;
+      _isVerifyingAd = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(data['message']?.toString() ?? ''),
+        backgroundColor: data['success'] == true ? Colors.green[700] : Colors.red[700],
+      ),
+    );
+  }
+
+  Widget _buildBanAdButton() {
+    if (_isVerifyingAd) {
+      return const Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          SizedBox(
+            height: 20,
+            width: 20,
+            child: CircularProgressIndicator(color: Colors.purple, strokeWidth: 2.5),
+          ),
+          SizedBox(width: 10),
+          Text('Verifying your ad...', style: TextStyle(fontSize: 15)),
+        ],
+      );
+    }
+
+    if (!_adsSupported) {
+      return Text(
+        'Watching an ad to shorten this is available in the mobile app.',
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: 13, color: Colors.grey[700], fontStyle: FontStyle.italic),
+      );
+    }
+
+    return ValueListenableBuilder<bool>(
+      valueListenable: AdService.adReadyNotifier,
+      builder: (context, isAdReady, _) {
+        final bool canWatch = isAdReady && !_isWatchingAd;
+        return SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: canWatch ? _watchAdForBan : null,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.purple,
+              disabledBackgroundColor: Colors.grey[500],
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: _isWatchingAd
+                ? const SizedBox(
+                    height: 22,
+                    width: 22,
+                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                  )
+                : Text(
+                    isAdReady ? '🎬 Watch Ad: −2 Hours' : 'Loading Ad...',
+                    style: const TextStyle(fontSize: 17, color: Colors.white),
+                  ),
+          ),
+        );
+      },
+    );
+  }
+
+  // ==================== GROUPING ====================
+
+  // Epinephrine solution is grouped by quality; everything else by name.
+  String _groupKeyFor(dynamic item) {
+    final name = item['name'] as String;
+    if (name == 'Epinephrine solution') return '$name-Q${item['quality'] ?? 1}';
+    return name;
+  }
+
   void _groupInventory() {
     grouped = {};
-
     for (var item in _inventory) {
-      final name = item['name'] as String;
-
-      // Special handling for Epinephrine solution (group by name + quality)
-      String groupKey;
-      if (name == "Epinephrine solution") {
-        final quality = item['quality'] ?? 1;
-        groupKey = "$name-Q$quality";           // e.g. "Epinephrine solution-Q3"
-      } else {
-        groupKey = name;                        // Normal grouping for everything else
-      }
-
+      final groupKey = _groupKeyFor(item);
       if (grouped.containsKey(groupKey)) {
         grouped[groupKey]!['quantity'] += 1;
       } else {
         grouped[groupKey] = {
           ...item,
           'quantity': 1,
-          'groupKey': groupKey,                 // Store key for later use if needed
+          'groupKey': groupKey,
         };
       }
     }
   }
 
-  void _updateTotal() {
-    int total = 0;
-    grouped.forEach((name, item) {
-      final key = name;
-      if (_checked[key] == true) {
-        final qty = _quantities[key] ?? 0;
-        final cost = (item['cost'] as int?) ?? 0;
-        total += qty * (cost * 0.6).floor();
-      }
+  // After the inventory changes, keep selections that still exist and never
+  // select more than the player now owns.
+  void _keepValidSelections() {
+    _selected.removeWhere((key, _) => !grouped.containsKey(key));
+    _selected.updateAll((key, qty) {
+      final owned = grouped[key]!['quantity'] as int;
+      return qty.clamp(1, owned);
     });
-    setState(() => _totalSellValue = total);
   }
 
+  // ==================== SELECTION ====================
+
+  int _unitSellValue(Map<String, dynamic> item) {
+    final cost = (item['cost'] as num?)?.toInt() ?? 0;
+    return (cost * _displayRate).floor();
+  }
+
+  int get _totalSellValue {
+    int total = 0;
+    _selected.forEach((key, qty) {
+      final item = grouped[key];
+      if (item != null) total += qty * _unitSellValue(item);
+    });
+    return total;
+  }
+
+  int get _selectedItemCount => _selected.values.fold(0, (sum, q) => sum + q);
+
+  void _toggleSelection(String key) {
+    if (_isBanned) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('You are banned from selling for ${_formatBanTime(_banRemainingSeconds)}.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+    setState(() {
+      if (_selected.containsKey(key)) {
+        _selected.remove(key);
+      } else {
+        _selected[key] = 1;
+      }
+    });
+  }
+
+  void _changeQuantity(String key, int delta) {
+    final owned = grouped[key]?['quantity'] as int? ?? 0;
+    final current = _selected[key] ?? 0;
+    final next = current + delta;
+    if (next < 1 || next > owned) return;
+    setState(() => _selected[key] = next);
+  }
+
+  // ==================== SELLING ====================
+
   void _sellItems() {
-    List<Map<String, dynamic>> toSell = [];
-    grouped.forEach((name, baseItem) {
-      final key = name;
-      final qty = _quantities[key] ?? 0;
-      if (_checked[key] == true && qty > 0) {
-        for (int i = 0; i < qty; i++) {
-          toSell.add({...baseItem, 'name': name});
-        }
+    // Send the player's actual inventory items (first N of each selected group).
+    final List<Map<String, dynamic>> toSell = [];
+    _selected.forEach((key, qty) {
+      final matches = _inventory.where((i) => _groupKeyFor(i) == key).take(qty);
+      for (final item in matches) {
+        toSell.add(Map<String, dynamic>.from(item as Map));
       }
     });
 
@@ -204,7 +407,7 @@ class _InventoryPageState extends State<InventoryPage> {
 
     int adjustedValue = 0;
     for (var item in toSell) {
-      final cost = (item['cost'] as int?) ?? 0;
+      final cost = (item['cost'] as num?)?.toInt() ?? 0;
       adjustedValue += (cost * (rate / 100)).floor();
     }
 
@@ -212,17 +415,380 @@ class _InventoryPageState extends State<InventoryPage> {
 
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Selling at $rate%...')));
 
-    setState(() {
-      _checked.clear();
-      _quantities.clear();
-      _totalSellValue = 0;
-    });
+    setState(() => _selected.clear());
   }
+
+  // ==================== ITEM PICTURES ====================
+
+  String _imagePathFor(Map<String, dynamic> item) {
+    final name = item['name'] as String? ?? '';
+    if (name == 'Epinephrine solution') return 'assets/epinephrine_${item['quality'] ?? 1}.png';
+    return 'assets/$name.jpg';
+  }
+
+  String? _placeholderFor(Map<String, dynamic> item) {
+    switch (item['type']) {
+      case 'weapon':
+        return 'assets/weapon-empty.jpg';
+      case 'armor':
+        return 'assets/armor-empty.jpg';
+      case 'footwear':
+        return 'assets/boots-empty.jpg';
+      case 'headwear':
+        return 'assets/helmet-empty.jpg';
+      default:
+        return null;
+    }
+  }
+
+  Widget _itemImage(Map<String, dynamic> item) {
+    final placeholder = _placeholderFor(item);
+    Widget fallback() => placeholder != null
+        ? Image.asset(placeholder, fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => const Center(child: Icon(Icons.inventory_2, color: Colors.white54, size: 36)))
+        : const Center(child: Icon(Icons.inventory_2, color: Colors.white54, size: 36));
+
+    return Image.asset(
+      _imagePathFor(item),
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) => fallback(),
+    );
+  }
+
+  String _displayName(Map<String, dynamic> item) {
+    final name = item['name'] as String? ?? 'Unknown';
+    if (name == 'Epinephrine solution') return '$name (Q${item['quality'] ?? 1})';
+    return name;
+  }
+
+  bool _isFrozen(Map<String, dynamic> item) {
+    final until = (item['frozenUntil'] as num?)?.toInt() ?? 0;
+    return until > DateTime.now().millisecondsSinceEpoch;
+  }
+
+  // ==================== ITEM DETAILS ====================
+
+  void _showItemInfo(String key) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheetContext) {
+        final item = grouped[key];
+        if (item == null) return const SizedBox.shrink();
+        final quantity = item['quantity'] as int;
+        final description = item['description'] as String? ?? 'No description';
+        final isSelected = _selected.containsKey(key);
+
+        final stats = <MapEntry<String, String>>[
+          MapEntry('Owned', 'x$quantity'),
+          if (item['type'] != null) MapEntry('Type', _capitalize(item['type'].toString())),
+          if (item['power'] != null) MapEntry('Power', '${item['power']}'),
+          if (item['defense'] != null) MapEntry('Defense', '${item['defense']}'),
+          if (item['quality'] != null) MapEntry('Quality', '${item['quality']}'),
+          if (item['durability'] != null) MapEntry('Durability', '${item['durability']}%'),
+          MapEntry('Sell value (60%)', '\$${_unitSellValue(item)} each'),
+        ];
+
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(sheetContext).size.height * 0.85),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(color: Colors.grey[400], borderRadius: BorderRadius.circular(2)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  height: 160,
+                  decoration: BoxDecoration(
+                    color: Colors.grey[900],
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.all(8),
+                  child: _itemImage(item),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  _displayName(item),
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: stats
+                      .map((s) => Chip(
+                            label: Text('${s.key}: ${s.value}', style: const TextStyle(fontSize: 13)),
+                            visualDensity: VisualDensity.compact,
+                          ))
+                      .toList(),
+                ),
+                if (_isFrozen(item)) ...[
+                  const SizedBox(height: 8),
+                  const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.lock_clock, size: 18, color: Colors.orange),
+                      SizedBox(width: 6),
+                      Text('Recently stolen — cannot be sold yet', style: TextStyle(color: Colors.orange)),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 16),
+                Text(description, style: TextStyle(fontSize: 14, color: Colors.grey[700])),
+                const SizedBox(height: 20),
+                ElevatedButton.icon(
+                  onPressed: _isBanned
+                      ? null
+                      : () {
+                          Navigator.pop(sheetContext);
+                          _toggleSelection(key);
+                        },
+                  icon: Icon(isSelected ? Icons.remove_shopping_cart : Icons.sell),
+                  label: Text(_isBanned
+                      ? 'Banned from selling'
+                      : isSelected
+                          ? 'Remove from sale'
+                          : 'Select to sell'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isSelected ? Colors.grey[700] : Colors.red,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  String _capitalize(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+  // ==================== GRID TILE ====================
+
+  Widget _buildTile(String key, Map<String, dynamic> item) {
+    final quantity = item['quantity'] as int;
+    final selectedQty = _selected[key];
+    final isSelected = selectedQty != null;
+
+    return Material(
+      color: Colors.grey[900],
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _showItemInfo(key),
+        onLongPress: () => _toggleSelection(key),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isSelected ? Colors.orangeAccent : Colors.white12,
+              width: isSelected ? 3 : 1,
+            ),
+          ),
+          child: Stack(
+            children: [
+              // Picture
+              Positioned.fill(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 6, 6, 30),
+                  child: _itemImage(item),
+                ),
+              ),
+
+              // Owned quantity
+              if (quantity > 1)
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: _badge('x$quantity', Colors.black87),
+                ),
+
+              // Selected tick
+              if (isSelected)
+                const Positioned(
+                  top: 4,
+                  left: 4,
+                  child: CircleAvatar(
+                    radius: 11,
+                    backgroundColor: Colors.orangeAccent,
+                    child: Icon(Icons.check, size: 15, color: Colors.black),
+                  ),
+                )
+              else if (_isFrozen(item))
+                const Positioned(
+                  top: 4,
+                  left: 4,
+                  child: Icon(Icons.lock_clock, size: 18, color: Colors.orange),
+                ),
+
+              // Bottom strip: name, or the quantity selector when selected
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: isSelected
+                    ? _quantitySelector(key, selectedQty, quantity)
+                    : Container(
+                        color: Colors.black54,
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                        child: Text(
+                          _displayName(item),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _badge(String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(8)),
+      child: Text(text, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+    );
+  }
+
+  // − n/owned + on the item's picture. Its own taps don't open the details.
+  Widget _quantitySelector(String key, int selectedQty, int owned) {
+    Widget button(IconData icon, bool enabled, VoidCallback onTap) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? onTap : () {},
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Icon(icon, size: 18, color: enabled ? Colors.white : Colors.white24),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {}, // swallow taps between the buttons
+      child: Container(
+        color: Colors.orangeAccent.withValues(alpha: 0.9),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            button(Icons.remove, selectedQty > 1, () => _changeQuantity(key, -1)),
+            Flexible(
+              child: Text(
+                owned > 1 ? '$selectedQty/$owned' : '$selectedQty',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.black, fontSize: 13, fontWeight: FontWeight.bold),
+              ),
+            ),
+            button(Icons.add, selectedQty < owned, () => _changeQuantity(key, 1)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==================== BOTTOM BAR ====================
+
+  Widget _buildBottomBar() {
+    if (_isBanned) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        color: Colors.grey[200],
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Banned from selling for ${_formatBanTime(_banRemainingSeconds)}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.red),
+              ),
+              const SizedBox(height: 12),
+              _buildBanAdButton(),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_selected.isEmpty) return const SizedBox.shrink();
+
+    final count = _selectedItemCount;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      decoration: BoxDecoration(
+        color: Colors.grey[200],
+        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, -2))],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '$count item${count == 1 ? '' : 's'} selected',
+                    style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+                  ),
+                  Text(
+                    'Sell value: \$$_totalSellValue',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: () => setState(() => _selected.clear()),
+              child: const Text('Clear'),
+            ),
+            const SizedBox(width: 4),
+            ElevatedButton.icon(
+              onPressed: _sellItems,
+              icon: const Icon(Icons.sell),
+              label: const Text('SELL'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==================== BUILD ====================
 
   @override
   Widget build(BuildContext context) {
-    final canSell = _totalSellValue > 0 && _banRemainingSeconds <= 0;  // NEW: Check not banned
-    final isBanned = _banRemainingSeconds > 0;  // NEW
+    final keys = grouped.keys.toList();
 
     return Scaffold(
       appBar: StatusAppBar(
@@ -231,108 +797,76 @@ class _InventoryPageState extends State<InventoryPage> {
         time: _time,
         onMenuPressed: () => Navigator.pop(context),
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: grouped.isEmpty
-                ? const Center(child: Text('Your inventory is empty.'))
-                : ListView.builder(
-                    itemCount: grouped.length,
-                    itemBuilder: (context, index) {
-                      final key = grouped.keys.elementAt(index);
-                      final item = grouped[key]!;
-                      final quantity = item['quantity'] as int;
-                      final description = item['description'] as String? ?? 'No description';
-                      final checked = _checked[key] ?? false;
-                      final sellQty = _quantities[key] ?? 1;
-                      final name = item['name'] as String;
-
-                      return Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(8.0),
-                          child: Row(
-                            children: [
-                              Checkbox(
-                                value: checked,
-                                onChanged: isBanned ? null : (v) {  // NEW: Disable if banned
-                                  setState(() {
-                                    _checked[key] = v!;
-                                    if (!v) _quantities[key] = 0;
-                                    else _quantities[key] = 1;
-                                  });
-                                  _updateTotal();
-                                },
-                              ),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    // === UPDATED: Show quality for Epinephrine solution ===
-                                    Text(
-                                      name == "Epinephrine solution"
-                                          ? '$name (Quality ${item['quality'] ?? 1}) x$quantity'
-                                          : '$key x$quantity',
-                                      style: const TextStyle(fontWeight: FontWeight.bold),
-                                    ),
-                                    Text(description, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                                  ],
-                                ),
-                              ),
-                              if (checked && !isBanned)  // NEW: Hide qty if banned
-                                Row(
-                                  children: [
-                                    IconButton(
-                                      icon: const Icon(Icons.remove),
-                                      onPressed: sellQty > 1 && sellQty <= quantity
-                                          ? () {
-                                              setState(() => _quantities[key] = sellQty - 1);
-                                              _updateTotal();
-                                            }
-                                          : null,
-                                    ),
-                                    Text('$sellQty'),
-                                    IconButton(
-                                      icon: const Icon(Icons.add),
-                                      onPressed: sellQty < quantity
-                                          ? () {
-                                              setState(() => _quantities[key] = sellQty + 1);
-                                              _updateTotal();
-                                            }
-                                          : null,
-                                    ),
-                                  ],
-                                ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+      // Same background as the operations screen.
+      body: Container(
+        decoration: const BoxDecoration(
+          image: DecorationImage(
+            image: AssetImage('assets/background.jpg'),
+            fit: BoxFit.cover,
           ),
-          if (grouped.isNotEmpty)
+        ),
+        child: Column(
+          children: [
+            // Heading, styled like the operations screen's.
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              color: Colors.grey[200],
+              padding: const EdgeInsets.fromLTRB(14, 20, 14, 10),
               child: Column(
                 children: [
-                  if (isBanned)  // NEW: Show ban countdown
-                    Text(
-                      'Banned from selling for ${_formatBanTime(_banRemainingSeconds)}',
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.red),
-                    )
-                  else
-                    Text('Sell Value: \$$_totalSellValue', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  ElevatedButton(
-                    onPressed: canSell ? _sellItems : null,
-                    style: ElevatedButton.styleFrom(backgroundColor: canSell ? Colors.red : Colors.grey),
-                    child: const Text('Sell Selected Items'),
+                  Text(
+                    'Inventory',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.bebasNeue(
+                      fontSize: 38,
+                      fontWeight: FontWeight.bold,
+                      color: const Color.fromARGB(211, 255, 255, 255),
+                      letterSpacing: 1.8,
+                    ),
                   ),
+                  if (grouped.isNotEmpty)
+                    const Text(
+                      'Tap an item for details · Long-press to select items to sell',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                    ),
                 ],
               ),
             ),
-        ],
+            Expanded(
+              child: Container(
+                color: Colors.black.withValues(alpha: 0.25),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: grouped.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'Your inventory is empty.',
+                                style: TextStyle(color: Colors.white70, fontSize: 16),
+                              ),
+                            )
+                          : GridView.builder(
+                              padding: const EdgeInsets.all(12),
+                              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                maxCrossAxisExtent: 130,
+                                mainAxisSpacing: 10,
+                                crossAxisSpacing: 10,
+                                childAspectRatio: 1,
+                              ),
+                              itemCount: keys.length,
+                              itemBuilder: (context, index) => _buildTile(keys[index], grouped[keys[index]]!),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              child: _buildBottomBar(),
+            ),
+          ],
+        ),
       ),
     );
   }
