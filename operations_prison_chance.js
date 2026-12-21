@@ -8,6 +8,9 @@ const HIGH_POWER_REDUCTION = 0.02;
 // Players with at least this much stealth get a reduction on every level.
 const STEALTH_THRESHOLD = 10;
 const STEALTH_REDUCTION = 0.01;
+// Wearing the Apex Recon boots: 1 percentage point off on every level and rank.
+const APEX_RECON_BOOTS = 'Apex Recon';
+const APEX_RECON_REDUCTION = 0.01;
 
 // Prison chance per rank. Rank XP boundaries live in RANK_THRESHOLDS
 // (utils.js); this table only says what each rank gets.
@@ -37,7 +40,8 @@ const PRISON_CHANCE = checkRankTable({
 
 const LEVEL_COLUMN = { low: 0, mid: 1, high: 2 };
 
-function getPrisonChance(level, exp, overallPower = 0, stealth = 0) {
+// footwearName: name of the footwear the player has equipped (or null).
+function getPrisonChance(level, exp, overallPower = 0, stealth = 0, footwearName = null) {
   const power = Number(overallPower) || 0;
   const row = rowForRank(exp, PRISON_CHANCE);
   const column = LEVEL_COLUMN[level] ?? LEVEL_COLUMN.low; // unknown level = low
@@ -52,6 +56,11 @@ function getPrisonChance(level, exp, overallPower = 0, stealth = 0) {
   // STEALTH_THRESHOLD or more stealth: 1 percentage point off (stacks with power).
   if ((Number(stealth) || 0) >= STEALTH_THRESHOLD) {
     prisonChance = Math.max(0, prisonChance - STEALTH_REDUCTION);
+  }
+
+  // Apex Recon boots equipped: 1 percentage point off (stacks with the above).
+  if (footwearName === APEX_RECON_BOOTS) {
+    prisonChance = Math.max(0, prisonChance - APEX_RECON_REDUCTION);
   }
 
   // Round away floating-point noise (e.g. 0.14 - 0.02 = 0.12000000000000001).

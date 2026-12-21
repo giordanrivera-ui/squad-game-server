@@ -206,7 +206,7 @@ function resolveOperation(p, operation, level, exp) {
   }
 
   // PRISON CHANCE =====================================================
-  const prisonChance = getPrisonChance(level, exp, p.overallPower || 0, p.stealth || 0);
+  const prisonChance = getPrisonChance(level, exp, p.overallPower || 0, p.stealth || 0, p.footwear?.name || null);
   const isCaught = Math.random() < prisonChance;
 
   // Calculate defense and actual damage ONLY ONCE for the whole operation

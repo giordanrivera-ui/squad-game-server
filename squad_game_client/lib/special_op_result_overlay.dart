@@ -19,12 +19,14 @@ class SpecialOpDamage {
 /// Shown to every crew member when a special operation succeeds.
 ///
 /// Every crew member sees the same overlay: which crew member stole which
-/// weapon (name and image). [moneyStolen] is for future money loot.
+/// weapon (name and image). [moneyStolen] is the total cash stolen and
+/// [moneyShare] what each crew member received.
 class SpecialOpResultOverlay extends StatefulWidget {
   final String operation;
   final int overallPower;
   final int successChance;
   final int moneyStolen;
+  final int moneyShare;
   // Experience every crew member received.
   final int xpReward;
   // Names of crew members who broke a bone.
@@ -42,6 +44,7 @@ class SpecialOpResultOverlay extends StatefulWidget {
     required this.successChance,
     required this.onDismiss,
     this.moneyStolen = 0,
+    this.moneyShare = 0,
     this.xpReward = 0,
     this.brokenBones = const [],
     this.damageTaken = const [],
@@ -115,7 +118,7 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
     );
   }
 
-  // One swipeable page per crew member who stole a gun.
+  // One swipeable page per crew member who stole an item (gun or gear).
   Widget _buildLootPage(Map<String, String> item) {
     final weaponName = item['weapon'] ?? '';
     return Column(
@@ -245,7 +248,7 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
             ],
           ] else
             const Text(
-              "Your crew didn't manage to steal any weapons.",
+              "Your crew didn't manage to steal anything.",
               style: TextStyle(
                 fontSize: 16,
                 color: Colors.white54,
@@ -258,7 +261,9 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
             _statRow(
               Icons.attach_money,
               'Money stolen:',
-              '\$${widget.moneyStolen}',
+              widget.moneyShare > 0
+                  ? '\$${widget.moneyStolen} (\$${widget.moneyShare} each)'
+                  : '\$${widget.moneyStolen}',
               Colors.greenAccent,
             ),
           ],

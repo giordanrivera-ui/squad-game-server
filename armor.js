@@ -6,8 +6,9 @@ const armorTemplates = [
   { name: 'Generic Aramid Boots', cost: 150, defense: 2, description: 'Basic protective footwear made from aramid fibers, offering moderate abrasion resistance and flame retardancy for entry-level tactical use. They provide essential foot protection against cuts, scrapes, and minor impacts but lack advanced durability for prolonged heavy-duty operations.', type: 'footwear' },
   { name: 'Kevlar Assault boots', cost: 310, defense: 4, description: 'Mid-range combat boots reinforced with Kevlar for improved puncture resistance and strength, suitable for mine-infested areas or assault operations. They offer better protection than basic aramids, with flame resistance and enhanced durability for military personnel.', type: 'footwear' },
   { name: 'Barmont T8 Velocity', cost: 640, defense: 8, description: 'Reliable multi-terrain tactical boots with a suede leather and nylon upper for breathability, comfort, and stability. Designed for heavy loads and demanding field conditions, they feature EVA midsoles for cushioning and Vibram outsoles for superior grip on varied surfaces.', type: 'footwear' },
-  { name: 'Powa Zephyt GTX', cost: 1520, defense: 11, description: 'High-performance, lightweight mission boots engineered for agility and weather protection. They offer a "second-skin" fit that provides maximum lateral stability without the bulk of traditional combat boots. They are the premier choice for special operations requiring high-speed movement across wet or unpredictable environments.', type: 'footwear' },
-  { name: 'Solomon Mission 4D', cost: 0, defense: 13, description: 'The pinnacle of military footwear with advanced 4D chassis for stability, GORE-TEX waterproofing, and Contagrip outsoles for exceptional grip. Ideal for rugged environments, they provide superior comfort, flexibility, and protection in wet or amphibious conditions, reducing fatigue during extended missions.', type: 'footwear' },
+  { name: 'Apex Recon', cost: 1000, defense: 9, description: 'Engineered for rapid, silent deployment, Apex Recon boots combine an ultra-lightweight, shock-absorbing sole with matte-black acoustic dampening materials—allowing operatives to sprint across rugged terrain without making a sound.', type: 'footwear' },
+  { name: 'Powa Zephyt GTX', cost: 1520, defense: 13, description: 'High-performance, lightweight mission boots engineered for agility and weather protection. They offer a "second-skin" fit that provides maximum lateral stability without the bulk of traditional combat boots. They are the premier choice for special operations requiring high-speed movement across wet or unpredictable environments.', type: 'footwear' },
+  { name: 'Solomon Mission 4D', cost: 1700, defense: 15, description: 'The pinnacle of military footwear with advanced 4D chassis for stability, GORE-TEX waterproofing, and Contagrip outsoles for exceptional grip. Ideal for rugged environments, they provide superior comfort, flexibility, and protection in wet or amphibious conditions, reducing fatigue during extended missions.', type: 'footwear' },
 
   // Body Armor
   { name: 'Flak Jacket', cost: 120, defense: 2, description: 'Entry-level protective vest designed primarily to shield against shrapnel and fragments from explosions, using layered nylon or ballistic nylon. It offers limited ballistic resistance and is not intended for direct bullet impacts, making it suitable for basic fragmentation defense.', type: 'armor' },
@@ -22,11 +23,21 @@ const armorTemplates = [
   { name: 'Ballistic goggles', cost: 170, defense: 4, description: 'Basic protective eyewear designed to shield against fragments, shrapnel, and small projectiles. They meet military standards for impact resistance and integrate with helmets for essential eye safety in combat environments.', type: 'headwear' },
   { name: 'Tactical Mask', cost: 430, defense: 8, description: 'Mid-level headgear providing ballistic protection against fragments and low-velocity impacts, with features like anti-fog lenses and modular accessories. It offers full coverage for improved defense in military and law enforcement operations.', type: 'headwear' },
   { name: 'GTEK FLEX Ballistic Helmet', cost: 1150, defense: 12, description: 'A versatile combat helmet that balances weight with reliable protection. The FLEX is designed to stop handgun rounds and shrapnel while providing "flex" mounting points for night vision goggles (NVG) and communication headsets. It represents a significant step up in survivability for frontline infantry.', type: 'headwear' },
-  { name: 'Ops-Core RF1 Helmet', cost: 1000, defense: 15, description: 'Advanced high-cut ballistic helmet with hybrid composite shell for protection against 7.62mm rifle rounds and fragments. Lightweight (around 3.5 lbs) with EPP liner for comfort, it\'s designed for extreme conditions and accessory integration.', type: 'headwear' },
+  { name: 'Ops-Core RF1 Helmet', cost: 1600, defense: 15, description: 'Advanced high-cut ballistic helmet with hybrid composite shell for protection against 7.62mm rifle rounds and fragments. Lightweight (around 3.5 lbs) with EPP liner for comfort, it\'s designed for extreme conditions and accessory integration.', type: 'headwear' },
 ];
 
+// ==================== STORE INVENTORY ====================
+// Gear listed here stays in armorTemplates (so it keeps working when a player
+// has it) but is never shown in, or sold by, the store.
+const NOT_SOLD_IN_STORE = new Set([
+  'Powa Zephyt GTX',
+  'Solomon Mission 4D',
+  'Ops-Core RF1 Helmet',
+]);
+const storeArmor = armorTemplates.filter(a => !NOT_SOLD_IN_STORE.has(a.name));
+
 function handleRequestArmor(socket) {
-  socket.emit('armor-list', armorTemplates);
+  socket.emit('armor-list', storeArmor);
 }
 
 async function handlePurchaseArmor(db, socket, data) {
@@ -54,7 +65,8 @@ async function handlePurchaseArmor(db, socket, data) {
       const validatedItems = [];
 
       for (const item of data.items) {
-        const template = armorTemplates.find(a => a.name === item.name);
+        // Only gear the store actually sells can be bought.
+        const template = storeArmor.find(a => a.name === item.name);
         if (!template ||
             template.cost !== item.cost ||
             template.defense !== item.defense ||
@@ -122,6 +134,7 @@ async function handlePurchaseArmor(db, socket, data) {
 
 module.exports = {
   armorTemplates,
+  storeArmor,
   handleRequestArmor,
   handlePurchaseArmor,
 };

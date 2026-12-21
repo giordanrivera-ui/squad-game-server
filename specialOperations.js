@@ -2,6 +2,7 @@ const admin = require('firebase-admin');
 const crypto = require('crypto');
 const { getRankTitle, prepareForClient, addExperienceAndGrantPoints } = require('./utils.js');
 const { weaponTemplates } = require('./weapons.js');
+const { armorTemplates } = require('./armor.js');
 const { markPlayerAsDead } = require('./combat.js');
 
 // ====================== SPECIAL OPERATIONS MODULE ======================
@@ -621,83 +622,119 @@ async function handleCancelSpecialOp(db, socket, deps = {}) {
   const email = socket.data.email;
   if (!email) return;
 
-  // Fetch the player who is trying to cancel
-  const callerDocRef = db.collection('players').doc(email);
-  const callerDoc = await callerDocRef.get();
-  if (!callerDoc.exists) return;
+  const callerRef = db.collection('players').doc(email);
+  let result;
 
-  let callerData = callerDoc.data();
+  // One transaction: clear the party from every member and hand every assigned
+  // weapon back to whoever supplied it. Running twice can't return a weapon
+  // twice, because the second run finds no party.
+  try {
+    result = await db.runTransaction(async (transaction) => {
+      // ---------- Reads ----------
+      const callerDoc = await transaction.get(callerRef);
+      if (!callerDoc.exists) throw new Error('PLAYER_NOT_FOUND');
+      const callerData = callerDoc.data();
 
-  const party = callerData.activeSpecialOperationParty;
-  if (!party) return;   // not in any operation
+      const party = callerData.activeSpecialOperationParty;
+      if (!party) throw new Error('NO_ACTIVE_OP');
+      if (party.leaderEmail !== email) throw new Error('NOT_LEADER');
 
-  // ==================== NEW: ONLY LEADER CAN CANCEL ====================
-  if (party.leaderEmail !== email) {
-    socket.emit('error', { 
-      message: '❌ Only the Operation Leader can cancel this special operation.' 
+      const memberEmails = [...new Set(Object.values(party.positions || {})
+        .filter(m => m && m.email)
+        .map(m => m.email))];
+
+      const returns = collectWeaponReturns(party, Object.keys(party.positions || {}));
+
+      const docs = new Map([[email, callerDoc]]);
+      for (const playerEmail of new Set([...memberEmails, ...returns.keys()])) {
+        if (docs.has(playerEmail)) continue;
+        docs.set(playerEmail, await transaction.get(db.collection('players').doc(playerEmail)));
+      }
+
+      // ---------- Writes ----------
+      const changed = new Map(); // email -> fresh data, for players who got a weapon back
+      for (const [playerEmail, doc] of docs) {
+        if (!doc.exists) continue;
+        const update = {};
+        if (memberEmails.includes(playerEmail)) {
+          update.activeSpecialOperation = null;
+          update.activeSpecialOperationParty = admin.firestore.FieldValue.delete();
+        }
+        if (returns.has(playerEmail)) {
+          const data = doc.data();
+          const inventory = Array.isArray(data.inventory) ? data.inventory : [];
+          update.inventory = inventory.concat(returns.get(playerEmail));
+          const fresh = { ...data, ...update };
+          delete fresh.activeSpecialOperationParty;
+          if (memberEmails.includes(playerEmail)) fresh.activeSpecialOperationParty = null;
+          changed.set(playerEmail, fresh);
+        }
+        if (Object.keys(update).length) transaction.update(doc.ref || db.collection('players').doc(playerEmail), update);
+      }
+
+      return { party, callerData, memberEmails, changed, returnedCount: [...returns.values()].reduce((n, w) => n + w.length, 0) };
     });
-    console.log(`[SPECIAL-OP] Non-leader ${callerData.displayName || email} tried to cancel — blocked`);
+  } catch (err) {
+    if (err.message === 'NOT_LEADER') {
+      socket.emit('error', { message: '❌ Only the Operation Leader can cancel this special operation.' });
+      console.log(`[SPECIAL-OP] Non-leader ${socket.data.displayName || email} tried to cancel — blocked`);
+    } else if (err.message !== 'PLAYER_NOT_FOUND' && err.message !== 'NO_ACTIVE_OP') {
+      console.error('[SPECIAL-OP] Cancel failed:', err);
+      socket.emit('error', { message: 'Could not cancel the operation. Please try again.' });
+    }
     return;
   }
-  // ===================================================================
 
+  const { party, callerData, memberEmails, changed, returnedCount } = result;
   const leaderName = callerData.displayName || 'The leader';
   const cancelText = `${leaderName} has cancelled the operation.`;
 
-  console.log(`[SPECIAL-OP] ${leaderName} cancelled "${party.operation || 'operation'}"`);
-
-  // Collect all member emails (including leader)
-  const memberEmails = Object.values(party.positions || {})
-    .filter(m => m && m.email)
-    .map(m => m.email);
-
-  // === BATCH CLEAR FOR EVERY MEMBER ===
-  const batch = db.batch();
-  for (const memberEmail of memberEmails) {
-    const memberRef = db.collection('players').doc(memberEmail);
-    batch.update(memberRef, {
-      activeSpecialOperation: null,
-      activeSpecialOperationParty: admin.firestore.FieldValue.delete()
-    });
-  }
-  await batch.commit();
-
-  party.overallPower = calculatePartyOverallPower(party);
-
-  // Send the cancellation message to all online members
   if (onlineSockets) {
-    Object.values(party.positions || {}).forEach((member) => {
-      if (!member?.displayName) return;
-
-      const memberSocket = onlineSockets.get(member.displayName);
-      if (memberSocket) {
-        memberSocket.emit('private-message', {
-          from: leaderName,
-          msg: cancelText,
-          id: `cancel-${Date.now()}`,
-          isSystemCancel: true
-        });
-      }
-    });
-  }
-
-  // === LIVE UI UPDATE FOR ALL ONLINE MEMBERS ===
-  if (onlineSockets) {
+    // Cancellation message + cleared party UI for every online member.
     Object.values(party.positions || {}).forEach((member) => {
       if (!member?.displayName) return;
       const memberSocket = onlineSockets.get(member.displayName);
-      if (memberSocket) {
+      if (!memberSocket) return;
+      memberSocket.emit('private-message', {
+        from: leaderName,
+        msg: cancelText,
+        id: `cancel-${Date.now()}`,
+        isSystemCancel: true
+      });
+      if (!changed.has(member.email)) {
         memberSocket.emit('update-stats', {
           activeSpecialOperation: null,
           activeSpecialOperationParty: null
         });
-
-        memberSocket.emit('special-op-party-update', { party: null });
       }
+      memberSocket.emit('special-op-party-update', { party: null });
     });
+
+    // Full fresh stats for everyone who got a weapon back.
+    for (const fresh of changed.values()) {
+      const ownerSocket = onlineSockets.get(fresh.displayName);
+      if (ownerSocket) ownerSocket.emit('update-stats', prepareForClient(fresh));
+    }
   }
 
-  console.log(`[SPECIAL-OP] Cleared special operation for all ${memberEmails.length} party members`);
+  console.log(`[SPECIAL-OP] ${leaderName} cancelled "${party.operation || 'operation'}" — cleared ${memberEmails.length} members, returned ${returnedCount} weapon(s)`);
+}
+
+// Weapons assigned to the given positions, grouped by who gets them back:
+// whoever supplied them (older parties without suppliedBy fall back to the leader).
+// Returns Map(email -> [weapon, ...]) with suppliedBy stripped off.
+function collectWeaponReturns(party, positionNames) {
+  const returns = new Map();
+  for (const position of positionNames) {
+    const weapon = party?.positions?.[position]?.weapon;
+    if (!weapon) continue;
+    const { suppliedBy, ...returned } = weapon;
+    const ownerEmail = suppliedBy || party.leaderEmail;
+    if (!ownerEmail) continue;
+    if (!returns.has(ownerEmail)) returns.set(ownerEmail, []);
+    returns.get(ownerEmail).push(returned);
+  }
+  return returns;
 }
 
 // ==================== ASSIGN SPECIAL-OP WEAPON (UPDATED - STORES WEAPON IN PARTY) ====================
@@ -890,78 +927,116 @@ async function handleLeaveSpecialOp(db, socket, deps = {}) {
 
   if (!email) return;
 
-  const playerDocRef = db.collection('players').doc(email);
-  const playerDoc = await playerDocRef.get();
-  if (!playerDoc.exists) return;
+  const leaverRef = db.collection('players').doc(email);
+  let result;
 
-  let playerData = playerDoc.data();
-  const party = playerData.activeSpecialOperationParty;
+  // One transaction: remove the leaver from every member's copy of the party
+  // and hand the weapon at their position back to whoever supplied it. The
+  // leader's copy (the one Execute and Cancel use) loses the weapon in the same
+  // write, so it can never be returned twice.
+  try {
+    result = await db.runTransaction(async (transaction) => {
+      // ---------- Reads ----------
+      const leaverDoc = await transaction.get(leaverRef);
+      if (!leaverDoc.exists) throw new Error('PLAYER_NOT_FOUND');
+      const leaverParty = leaverDoc.data().activeSpecialOperationParty;
+      if (!leaverParty) throw new Error('NO_ACTIVE_OP');
+      if (leaverParty.leaderEmail === email) throw new Error('IS_LEADER');
 
-  if (!party) {
-    socket.emit('error', { message: 'You are not in any special operation.' });
+      // The leader's copy is the authoritative one.
+      const leaderRef = db.collection('players').doc(leaverParty.leaderEmail);
+      const leaderDoc = await transaction.get(leaderRef);
+      const leaderParty = leaderDoc.exists ? leaderDoc.data().activeSpecialOperationParty : null;
+      const party = (leaderParty && leaderParty.operation === leaverParty.operation)
+        ? leaderParty
+        : leaverParty;
+
+      let positionToRemove = null;
+      for (const [pos, occupant] of Object.entries(party.positions || {})) {
+        if (occupant && occupant.email === email) { positionToRemove = pos; break; }
+      }
+
+      const returns = positionToRemove ? collectWeaponReturns(party, [positionToRemove]) : new Map();
+      if (positionToRemove) party.positions[positionToRemove] = null;
+      party.overallPower = calculatePartyOverallPower(party);
+
+      const remainingEmails = [...new Set(Object.values(party.positions || {})
+        .filter(m => m && m.email)
+        .map(m => m.email))];
+
+      const docs = new Map([[email, leaverDoc], [leaverParty.leaderEmail, leaderDoc]]);
+      for (const playerEmail of new Set([...remainingEmails, ...returns.keys()])) {
+        if (docs.has(playerEmail)) continue;
+        docs.set(playerEmail, await transaction.get(db.collection('players').doc(playerEmail)));
+      }
+
+      // ---------- Writes ----------
+      const changed = new Map(); // email -> fresh data, for players who got a weapon back
+      for (const [playerEmail, doc] of docs) {
+        if (!doc.exists) continue;
+        const data = doc.data();
+        const update = {};
+        if (playerEmail === email) {
+          update.activeSpecialOperation = admin.firestore.FieldValue.delete();
+          update.activeSpecialOperationParty = admin.firestore.FieldValue.delete();
+        } else if (remainingEmails.includes(playerEmail)) {
+          update.activeSpecialOperationParty = party;
+        }
+        if (returns.has(playerEmail)) {
+          const inventory = Array.isArray(data.inventory) ? data.inventory : [];
+          update.inventory = inventory.concat(returns.get(playerEmail));
+          const fresh = { ...data, inventory: update.inventory };
+          if (playerEmail === email) {
+            fresh.activeSpecialOperation = null;
+            fresh.activeSpecialOperationParty = null;
+          } else if (update.activeSpecialOperationParty) {
+            fresh.activeSpecialOperationParty = party;
+          }
+          changed.set(playerEmail, fresh);
+        }
+        if (Object.keys(update).length) transaction.update(db.collection('players').doc(playerEmail), update);
+      }
+
+      return { party, positionToRemove, changed, returnedCount: [...returns.values()].reduce((n, w) => n + w.length, 0) };
+    });
+  } catch (err) {
+    if (err.message === 'NO_ACTIVE_OP') {
+      socket.emit('error', { message: 'You are not in any special operation.' });
+    } else if (err.message === 'IS_LEADER') {
+      socket.emit('error', { message: '❌ Leaders must use "Cancel Operation".' });
+    } else if (err.message !== 'PLAYER_NOT_FOUND') {
+      console.error('[SPECIAL-OP] Leave failed:', err);
+      socket.emit('error', { message: 'Could not leave the operation. Please try again.' });
+    }
     return;
   }
 
-  // Safety: leaders must use Cancel instead
-  if (party.leaderEmail === email) {
-    socket.emit('error', { message: '❌ Leaders must use "Cancel Operation".' });
-    return;
-  }
+  const { party, positionToRemove, changed, returnedCount } = result;
 
-  // Find which position this player occupies
-  let positionToRemove = null;
-  for (const [pos, occupant] of Object.entries(party.positions || {})) {
-    if (occupant && occupant.email === email) {
-      positionToRemove = pos;
-      break;
-    }
-  }
-  if (!positionToRemove) return;
-
-  // Remove player from party
-  party.positions[positionToRemove] = null;
-
-  // Clear the leaver completely
-  await playerDocRef.update({
-    activeSpecialOperation: admin.firestore.FieldValue.delete(),
-    activeSpecialOperationParty: admin.firestore.FieldValue.delete()
-  });
-
-  party.overallPower = calculatePartyOverallPower(party);
-
-  // Update remaining members with the new (smaller) party
-  const remainingEmails = Object.values(party.positions)
-    .filter(m => m && m.email)
-    .map(m => m.email);
-
-  if (remainingEmails.length > 0) {
-    const batch = db.batch();
-    for (const remEmail of remainingEmails) {
-      const ref = db.collection('players').doc(remEmail);
-      batch.update(ref, { activeSpecialOperationParty: party });
-    }
-    await batch.commit();
-  }
-
-  // Broadcast updated party to everyone still in the party
   if (onlineSockets) {
-    Object.values(party.positions).forEach((member) => {
+    // Updated party for everyone still in it.
+    Object.values(party.positions || {}).forEach((member) => {
       if (!member?.displayName) return;
       const memberSocket = onlineSockets.get(member.displayName);
-      if (memberSocket) {
-        memberSocket.emit('special-op-party-update', { party });
-      }
+      if (memberSocket) memberSocket.emit('special-op-party-update', { party });
     });
+
+    // Full fresh stats for anyone who got a weapon back (other than the leaver,
+    // who is handled below).
+    for (const [playerEmail, fresh] of changed) {
+      if (playerEmail === email) continue;
+      const ownerSocket = onlineSockets.get(fresh.displayName);
+      if (ownerSocket) ownerSocket.emit('update-stats', prepareForClient(fresh));
+    }
   }
 
   // Clear UI for the player who just left
   socket.emit('special-op-party-update', { party: null });
-  socket.emit('update-stats', {
-    activeSpecialOperation: null,
-    activeSpecialOperationParty: null
-  });
+  socket.emit('update-stats', changed.has(email)
+    ? prepareForClient(changed.get(email))
+    : { activeSpecialOperation: null, activeSpecialOperationParty: null });
 
-  console.log(`[SPECIAL-OP] ${displayName} left the operation (removed from ${positionToRemove})`);
+  console.log(`[SPECIAL-OP] ${displayName} left the operation (removed from ${positionToRemove || 'no position'}) — returned ${returnedCount} weapon(s)`);
 }
 
 // ==================== SPECIAL OP SUCCESS CHANCES ====================
@@ -970,11 +1045,11 @@ async function handleLeaveSpecialOp(db, socket, deps = {}) {
 const SPECIAL_OP_SUCCESS_TIERS = {
   "Raid cartel supply line": {
     minPower: [600, 900, 1200, 1500, 1800, 2100],
-    chances:  [40,  55,  70,   82,   92,   95,   100]
+    chances:  [42,  55,  70,   82,   92,   95,   100]
   },
   "Bank Heist": {
     minPower: [1000, 1400, 1800, 2200, 2600, 3000, 3400],
-    chances:  [30,   55,   65,   75,   85,   90,   94,   95]
+    chances:  [36,   56,   67,   78,   88,   92,   95,   97]
   },
   "Siege military base": {
     minPower: [1600, 2100, 2600, 3100, 3600, 4100, 4600],
@@ -997,17 +1072,46 @@ function getSpecialOpSuccessChance(operation, overallPower) {
 // The tier is the highest one whose minPower the crew reaches (crews above the
 // last tier use the last tier; crews below the first get no guns).
 // Dice below oneAt: no guns. oneAt or more: 1 gun. twoAt or more: 2 guns.
-// threeAt or more: 3 guns (capped at the crew size).
+// threeAt or more: 3 guns. fourAt or more (optional): 4 guns.
+// The count is capped at the crew size.
 //
-// Each stolen gun then rolls its own type from weaponOdds (highest tier whose
-// minPower the crew reaches; percentages must add up to 100). A crew below the
-// first weaponOdds tier always gets defaultWeapon.
+// Each stolen item then rolls its own type from weaponOdds (highest tier whose
+// minPower the crew reaches). The numbers are shares, not strict percentages:
+// an item's chance is its number divided by the total of its row, so a row
+// that adds up to 100 reads directly as percentages. Items can be weapons
+// (weapons.js) or gear such as boots (armor.js). A crew below the first
+// weaponOdds tier always gets defaultWeapon.
+//
+// HOW TO TUNE: change the numbers in a row. To make the Solomon Mission 4D
+// rarer or more common, lower or raise its number and take the difference
+// from (or give it to) the guns in that row so the row still adds up to 100.
 // ==================== SPECIAL OP EXPERIENCE ====================
 // Experience every crew member gets when the op succeeds (nothing on failure).
 // Ops not listed here give no experience.
 const SPECIAL_OP_XP_REWARD = {
-  "Raid cartel supply line": 400
+  "Raid cartel supply line": 400,
+  "Bank Heist": 550
 };
+
+// ==================== SPECIAL OP MONEY ====================
+// Cash stolen when the op succeeds (nothing on failure): a random total between
+// min and max (inclusive), split equally between the crew. The total is rounded
+// down to a multiple of the crew size so every member gets the same amount.
+// Ops not listed here give no money.
+const SPECIAL_OP_MONEY_REWARD = {
+  "Raid cartel supply line": { min: 900, max: 1500 },
+  "Bank Heist": { min: 2400, max: 4000 }
+};
+
+// Rolls the cash for a successful op. Returns { total, share } or null.
+function rollSpecialOpMoney(operation, crewSize) {
+  const range = SPECIAL_OP_MONEY_REWARD[operation];
+  if (!range || !(crewSize > 0)) return null;
+  const rolled = range.min + Math.floor(Math.random() * (range.max - range.min + 1));
+  const share = Math.floor(rolled / crewSize);
+  if (share <= 0) return null;
+  return { total: share * crewSize, share };
+}
 
 // ==================== SPECIAL OP BROKEN BONES ====================
 // Chance (0-1) that each crew member breaks a bone when the op is executed,
@@ -1016,7 +1120,8 @@ const SPECIAL_OP_XP_REWARD = {
 // not rolled again. Ops not listed here never break bones.
 const SPECIAL_OP_HIGH_STRENGTH = 20;
 const SPECIAL_OP_BROKEN_BONE_CHANCE = {
-  "Raid cartel supply line": { normal: 0.18, highStrength: 0.15 }
+  "Raid cartel supply line": { normal: 0.18, highStrength: 0.15 },
+  "Bank Heist": { normal: 0.22, highStrength: 0.18 }
 };
 
 // ==================== SPECIAL OP DAMAGE ====================
@@ -1025,17 +1130,20 @@ const SPECIAL_OP_BROKEN_BONE_CHANCE = {
 // of their headwear, armor and footwear is taken off the roll (never below 0),
 // the same as in regular ops. A player whose health reaches 0 dies, the same as
 // in regular ops. Ops not listed here deal no damage.
+// footwearMin: equipped footwear (by name) that lowers the bottom of the range.
 const SPECIAL_OP_DAMAGE = {
-  "Raid cartel supply line": { min: 65, max: 99 }
+  "Raid cartel supply line": { min: 65, max: 99, footwearMin: { 'Apex Recon': 58 } },
+  "Bank Heist": { min: 70, max: 99, footwearMin: { 'Apex Recon': 65 } }
 };
 
 const SPECIAL_OP_WEAPON_LOOT = {
   "Raid cartel supply line": {
     defaultWeapon: 'M16A4', // 1550-1599
     weaponOdds: [
-      { minPower: 1600, weapons: [['M16A4', 70], ['XM7', 20], ['Remington SPC', 10]] }, // 1600-1799
-      { minPower: 1800, weapons: [['M16A4', 50], ['XM7', 30], ['Remington SPC', 20]] }, // 1800-1949
-      { minPower: 1950, weapons: [['M16A4', 35], ['XM7', 35], ['Remington SPC', 30]] }  // 1950 and above
+      { minPower: 0,    weapons: [['M16A4', 80],    ['Solomon Mission 4D', 20]] },                                         // 1550-1599
+      { minPower: 1600, weapons: [['M16A4', 58],  ['XM7', 17],    ['Remington SPC', 8], ['Solomon Mission 4D', 17]] }, // 1600-1799
+      { minPower: 1800, weapons: [['M16A4', 41],  ['XM7', 25],  ['Remington SPC', 19],  ['Solomon Mission 4D', 15]] }, // 1800-1949
+      { minPower: 1950, weapons: [['M16A4', 30], ['XM7', 33], ['Remington SPC', 27], ['Solomon Mission 4D', 10]] }  // 1950 and above
     ],
     tiers: [
       { minPower: 1550, oneAt: 60, twoAt: 80, threeAt: 90 }, // 1550-1749
@@ -1043,6 +1151,21 @@ const SPECIAL_OP_WEAPON_LOOT = {
       { minPower: 1800, oneAt: 40, twoAt: 55, threeAt: 80 }, // 1800-1849
       { minPower: 1850, oneAt: 30, twoAt: 50, threeAt: 75 }, // 1850-1899
       { minPower: 1900, oneAt: 20, twoAt: 40, threeAt: 65 }  // 1900-1949 (and above)
+    ]
+  },
+  "Bank Heist": {
+    defaultWeapon: 'M16A4',
+    weaponOdds: [
+      { minPower: 2400, weapons: [['M16A4', 38], ['XM7', 25], ['Remington SPC', 15], ['M24 Sniper', 5],  ['Ops-Core RF1 Helmet', 17]] }, // 2400-2599
+      { minPower: 2600, weapons: [['M16A4', 30], ['XM7', 27], ['Remington SPC', 20], ['M24 Sniper', 8],  ['Ops-Core RF1 Helmet', 15]] }, // 2600-2799
+      { minPower: 2800, weapons: [['M16A4', 22], ['XM7', 27], ['Remington SPC', 24], ['M24 Sniper', 12], ['Ops-Core RF1 Helmet', 15]] }, // 2800-2999
+      { minPower: 3000, weapons: [['M16A4', 12], ['XM7', 26], ['Remington SPC', 28], ['M24 Sniper', 19], ['Ops-Core RF1 Helmet', 15]] }  // 3000 and above
+    ],
+    tiers: [
+      { minPower: 2400, oneAt: 60, twoAt: 80, threeAt: 90, fourAt: 97 }, // 2400-2599
+      { minPower: 2600, oneAt: 45, twoAt: 65, threeAt: 82, fourAt: 94 }, // 2600-2799
+      { minPower: 2800, oneAt: 35, twoAt: 55, threeAt: 75, fourAt: 90 }, // 2800-2999
+      { minPower: 3000, oneAt: 25, twoAt: 45, threeAt: 65, fourAt: 85 }  // 3000 and above
     ]
   }
 };
@@ -1068,15 +1191,16 @@ function rollSpecialOpWeaponLoot(operation, overallPower, crewSize) {
 
   const roll = Math.floor(Math.random() * 100) + 1; // 1-100
   let count = 0;
-  if (roll >= tier.threeAt) count = 3;
+  if (tier.fourAt != null && roll >= tier.fourAt) count = 4;
+  else if (roll >= tier.threeAt) count = 3;
   else if (roll >= tier.twoAt) count = 2;
   else if (roll >= tier.oneAt) count = 1;
 
   return { roll, count: Math.min(count, crewSize) };
 }
 
-// Picks which gun one crew member steals, based on crew power.
-// Returns the weapon template (or null if the name isn't in weaponTemplates).
+// Picks which item one crew member steals, based on crew power.
+// Returns the weapon or gear template (or null if the name is in neither list).
 function pickSpecialOpLootWeapon(operation, overallPower) {
   const loot = SPECIAL_OP_WEAPON_LOOT[operation];
   if (!loot) return null;
@@ -1095,7 +1219,9 @@ function pickSpecialOpLootWeapon(operation, overallPower) {
     }
   }
 
-  return weaponTemplates.find(w => w.name === name) || null;
+  return weaponTemplates.find(w => w.name === name)
+    || armorTemplates.find(a => a.name === name)
+    || null;
 }
 
 // Picks `count` different crew members at random (Fisher-Yates shuffle).
@@ -1179,8 +1305,13 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
             // Each winner rolls their own gun type.
             const weapon = pickSpecialOpLootWeapon(party.operation, overallPower);
             if (!weapon) continue;
-            addToInventory(winner.email, { ...weapon, value: weapon.cost || 0 });
-            items.push({ recipient: winner.displayName, weapon: { name: weapon.name, power: weapon.power } });
+            // Gear (boots etc.) gets full durability, the same as when bought.
+            const isGear = armorTemplates.some(a => a.name === weapon.name);
+            const item = isGear
+              ? { ...weapon, value: weapon.cost || 0, durability: 100 }
+              : { ...weapon, value: weapon.cost || 0 };
+            addToInventory(winner.email, item);
+            items.push({ recipient: winner.displayName, weapon: { name: weapon.name, power: weapon.power ?? null, defense: weapon.defense ?? null } });
           }
           loot = { roll: rolled.roll, items };
         }
@@ -1188,6 +1319,19 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
 
       // Experience for every crew member on a successful op.
       const xpReward = success ? (SPECIAL_OP_XP_REWARD[party.operation] || 0) : 0;
+
+      // Cash for a successful op, split equally between the crew.
+      const money = success ? rollSpecialOpMoney(party.operation, crew.length) : null;
+      const moneyShare = money ? money.share : 0;
+      const moneyDescription = `Special Operation: ${party.operation} (crew share)`;
+      const logMoney = (ref, balanceAfter) => {
+        transaction.set(ref.collection('transactions').doc(), {
+          amount: moneyShare,
+          description: moneyDescription,
+          balanceAfter: Math.round(balanceAfter),
+          timestamp: admin.firestore.FieldValue.serverTimestamp()
+        });
+      };
 
       // Broken bone chance for every crew member (success or failure).
       const boneOdds = SPECIAL_OP_BROKEN_BONE_CHANCE[party.operation] || null;
@@ -1209,7 +1353,9 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       const deaths = [];      // { email, displayName } of crew who died
       const applyDamage = (playerData, playerEmail, displayName) => {
         if (!damageRange || playerData.dead) return false;
-        const rawDamage = damageRange.min + Math.floor(Math.random() * (damageRange.max - damageRange.min + 1));
+        const footwearName = playerData.footwear?.name;
+        const min = damageRange.footwearMin?.[footwearName] ?? damageRange.min;
+        const rawDamage = min + Math.floor(Math.random() * (damageRange.max - min + 1));
         const defense = getTotalDefense(playerData);
         const damage = Math.max(0, rawDamage - defense);
         const healthBefore = Number.isFinite(Number(playerData.health)) ? Math.max(0, Number(playerData.health)) : 100;
@@ -1231,7 +1377,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       // broken bone or damage), before any writes.
       const otherDocs = new Map();
       const docsToRead = new Set(inventoryAdds.keys());
-      if (xpReward > 0 || boneChance > 0 || damageRange) crew.forEach(c => docsToRead.add(c.email));
+      if (xpReward > 0 || moneyShare > 0 || boneChance > 0 || damageRange) crew.forEach(c => docsToRead.add(c.email));
       for (const playerEmail of docsToRead) {
         if (playerEmail === email) continue;
         const ref = db.collection('players').doc(playerEmail);
@@ -1249,6 +1395,10 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       leaderData.specialOpCooldownAdUsed = false; // new cooldown, new ad allowed
       delete leaderData.activeSpecialOperationParty;
       if (xpReward > 0) await addExperienceAndGrantPoints(leaderRef, leaderData, xpReward);
+      if (moneyShare > 0 && crew.some(c => c.email === email)) {
+        leaderData.balance = (Number(leaderData.balance) || 0) + moneyShare;
+        logMoney(leaderRef, leaderData.balance);
+      }
       if (crew.some(c => c.email === email)) {
         const leaderName = crew.find(c => c.email === email).displayName;
         // A player who dies doesn't also roll for a broken bone.
@@ -1287,6 +1437,10 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
               update.unallocatedAttributePoints = data.unallocatedAttributePoints;
             }
           }
+          if (moneyShare > 0 && crewEmails.has(playerEmail)) {
+            update.balance = (Number(data.balance) || 0) + moneyShare;
+            logMoney(entry.ref, update.balance);
+          }
           if (crewEmails.has(playerEmail)) {
             const name = crew.find(c => c.email === playerEmail).displayName;
             const died = applyDamage(data, playerEmail, name);
@@ -1303,7 +1457,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
         transaction.update(db.collection('players').doc(playerEmail), update);
       }
 
-      return { party, overallPower, successChance, success, loot, xpReward, brokenBones, damageTaken, deaths, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
+      return { party, overallPower, successChance, success, loot, xpReward, money, brokenBones, damageTaken, deaths, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
     });
   } catch (err) {
     const messages = {
@@ -1321,7 +1475,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
     return;
   }
 
-  const { party, overallPower, successChance, success, loot, xpReward, brokenBones, damageTaken, deaths, leaderData, cooldownUntil, refreshEmails } = result;
+  const { party, overallPower, successChance, success, loot, xpReward, money, brokenBones, damageTaken, deaths, leaderData, cooldownUntil, refreshEmails } = result;
 
   // Sockets of crew members, looked up by email before anyone who died is
   // removed from the online list (their displayName is cleared on death).
@@ -1343,6 +1497,9 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
     successChance,
     // Experience each crew member received (0 on failure).
     xpReward,
+    // Cash stolen in total, and each crew member's equal share (0 on failure).
+    moneyStolen: money ? money.total : 0,
+    moneyShare: money ? money.share : 0,
     // Crew members who broke a bone during this op.
     brokenBones,
     // Damage each crew member took after armor: [{ name, damage, rawDamage, defense, died }].
@@ -1401,6 +1558,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
 
   const lootText = loot ? ` — loot roll ${loot.roll}: ${loot.items.length ? loot.items.map(i => `${i.weapon.name} to ${i.recipient}`).join(', ') : 'no guns'}` : '';
   const xpText = (xpReward > 0 ? ` — +${xpReward} XP each` : '')
+    + (money ? ` — $${money.total} stolen ($${money.share} each)` : '')
     + (brokenBones.length ? ` — broken bones: ${brokenBones.join(', ')}` : '')
     + (damageTaken.length ? ` — damage: ${damageTaken.map(d => `${d.name} ${d.damage}${d.died ? ' (killed)' : ''}`).join(', ')}` : '');
   console.log(`[SPECIAL-OP] ${party.leaderName || email} executed "${party.operation}" — power ${overallPower}, chance ${successChance}%, ${success ? 'SUCCESS' : 'FAILED'}${xpText}${lootText}`);
@@ -1417,6 +1575,7 @@ module.exports = {
   handleVerifiedSpecialOpAd,
   handleUnverifiedSpecialOpAd,
   getSpecialOpSuccessChance,
+  rollSpecialOpMoney,
   rollSpecialOpWeaponLoot,
   pickSpecialOpLootWeapon,
   handleExecuteSpecialOp,

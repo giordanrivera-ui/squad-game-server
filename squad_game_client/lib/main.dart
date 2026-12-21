@@ -1094,6 +1094,7 @@ Builder(
         overallPower: (data['overallPower'] as num?)?.toInt() ?? 0,
         successChance: (data['successChance'] as num?)?.toInt() ?? 0,
         moneyStolen: (data['moneyStolen'] as num?)?.toInt() ?? 0,
+        moneyShare: (data['moneyShare'] as num?)?.toInt() ?? 0,
         xpReward: (data['xpReward'] as num?)?.toInt() ?? 0,
         brokenBones: (data['brokenBones'] as List?)?.map((name) => name.toString()).toList() ?? const [],
         damageTaken: (data['damageTaken'] as List?)?.whereType<Map>().map(SpecialOpDamage.fromMap).toList() ?? const [],
