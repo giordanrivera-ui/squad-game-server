@@ -31,7 +31,7 @@ const { startHospitalMaintenanceChecker, ENHANCED_STAMINA_RESEARCH, ENHANCED_CON
   handleSetSelectedEpinephrineQuality, registerHospitalHandlers,initializeHospitalSystem,getAllHospitalOwnership,
   catchUpHospitalMaintenanceForOwner} = require('./hospital.js');
 const { hospitalCounts } = require('./hospital_constants.js');
-const { handleInitiateSpecialOp, handleExecuteSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy, handleSpecialOpAdStart, handleVerifiedSpecialOpAd, handleUnverifiedSpecialOpAd } = require('./specialOperations.js');
+const { handleInitiateSpecialOp, handleExecuteSpecialOp, handleCancelSpecialOp, handleAssignSpecialWeapon, handleAcceptSpecialOpInvite, handleDeclineSpecialOpInvite, syncPartyMemberRank, handleLeaveSpecialOp, syncPartyMemberMarksmanship, syncPartyTeamSynergy, handleSpecialOpAdStart, handleVerifiedSpecialOpAd, handleUnverifiedSpecialOpAd } = require('./specialOperations.js');
 const { verifySsvQuery } = require('./adVerification.js');
 const { SELL_BAN_AD_PURPOSE, handleSellBanAdStart, handleVerifiedSellBanAd, handleUnverifiedSellBanAd } = require('./sellBanAd.js');
 const { handleRequestCourses, handlePurchaseCourse, startCourseEffectScheduler, handleCourseCompleted, catchUpCourseEffectsOnConnect, registerCourseHandlers } = require('./courses.js');
@@ -876,6 +876,14 @@ io.on('connection', (socket) => {
 
   socket.on('accept-special-op-invite', async (data) => {
     await handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets });
+  });
+
+  socket.on('decline-special-op-invite', async (data) => {
+    try {
+      await handleDeclineSpecialOpInvite(db, socket, data);
+    } catch (err) {
+      console.error('[SPECIAL-OP] Decline failed:', err);
+    }
   });
 
   socket.on('request-prison-list', () => {

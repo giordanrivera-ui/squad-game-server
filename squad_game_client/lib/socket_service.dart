@@ -710,6 +710,17 @@ socket?.on(SocketEvents.updateStats, (data) {
     }
   }
 
+  // Special op invite: remember the player's answer ('accepted' / 'declined')
+  // on the invite message itself, so the card keeps showing it after a restart.
+  void setInviteResponse(Map<String, dynamic> item, String response) {
+    final data = item['data'] as Map<String, dynamic>;
+    final msg = data['msg'];
+    if (msg is! Map) return;
+    data['msg'] = {...Map<String, dynamic>.from(msg), 'response': response};
+    inboxNotifier.value = List<Map<String, dynamic>>.from(inboxNotifier.value);
+    _saveMessagesToFirestore();
+  }
+
   // Delete message
   Future<void> deleteMessage(String id) async {
     inboxNotifier.value = inboxNotifier.value

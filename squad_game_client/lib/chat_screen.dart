@@ -28,10 +28,25 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  void _handleDecline(Map<String, dynamic> inviteData) {
+  void _handleAccept(Map<String, dynamic> item, Map<String, dynamic> invite) {
+    SocketService().setInviteResponse(item, 'accepted');
+    SocketService().socket?.emit('accept-special-op-invite', {
+      'leaderName': invite['leader'],
+      'position': invite['position'],
+      'operation': invite['operation'],
+    });
+    // The server's answer (joined, or refused e.g. on cooldown)
+    // is shown as a snackbar by the main screen.
+    Navigator.pop(context); // close chat
+  }
+
+  void _handleDecline(Map<String, dynamic> item, Map<String, dynamic> inviteData) {
     final String leaderName = inviteData['leader'] ?? 'the leader';
     final String declineMsg = "${SocketService().statsNotifier.value['displayName'] ?? 'A player'} has declined the invitation.";
 
+    SocketService().setInviteResponse(item, 'declined');
+    // Cancels the invite on the server: joining now needs a new invite.
+    SocketService().socket?.emit('decline-special-op-invite', {'leaderName': leaderName});
     SocketService().sendPrivateMessage(leaderName, declineMsg);
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -106,23 +121,27 @@ if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
             style: const TextStyle(fontSize: 18, color: Colors.orange, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 16),
+          if (isFromMe)
+            Text(
+              'Invitation sent to ${invite['target'] ?? widget.partner}.',
+              style: TextStyle(fontSize: 15, fontStyle: FontStyle.italic, color: Colors.grey[800]),
+            )
+          else if (invite['response'] == 'accepted')
+            Text(
+              '✅ You accepted this invitation.',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.green[800]),
+            )
+          else if (invite['response'] == 'declined')
+            Text(
+              '❌ You declined this invitation.',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.red[800]),
+            )
+          else
           Row(
             children: [
               Expanded(
                 child: ElevatedButton(
-                  onPressed: () {
-                    // SEND ACCEPT TO SERVER
-                    SocketService().socket?.emit('accept-special-op-invite', {
-                      'leaderName': invite['leader'],
-                      'leaderEmail': invite['leaderEmail'],   // optional but useful
-                      'position': invite['position'],
-                      'operation': invite['operation'],
-                    });
-
-                    // The server's answer (joined, or refused e.g. on cooldown)
-                    // is shown as a snackbar by the main screen.
-                    Navigator.pop(context); // close chat
-                  },
+                  onPressed: () => _handleAccept(item, invite),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.green, 
                     padding: const EdgeInsets.symmetric(vertical: 14),
@@ -133,7 +152,7 @@ if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
               const SizedBox(width: 12),
               Expanded(
                 child: ElevatedButton(
-                  onPressed: () => _handleDecline(invite),
+                  onPressed: () => _handleDecline(item, invite),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.red, 
                     padding: const EdgeInsets.symmetric(vertical: 14),

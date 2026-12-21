@@ -570,6 +570,25 @@ async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) 
   console.log(`[SPECIAL-OP] ${joinerName} joined ${operation} as ${position}`);
 }
 
+// ==================== DECLINE INVITE HANDLER ====================
+// Declining cancels the invite on the server, so the player can only join this
+// operation if the leader invites them again and they accept that new invite.
+async function handleDeclineSpecialOpInvite(db, socket, data) {
+  const joinerEmail = socket.data.email;
+  const leaderName = data?.leaderName;
+  if (!joinerEmail || typeof leaderName !== 'string' || !leaderName) return;
+
+  const leaderQuery = await db.collection('players')
+    .where('displayName', '==', leaderName)
+    .limit(1)
+    .get();
+  if (!leaderQuery.empty) {
+    const leaderEmail = leaderQuery.docs[0].id;
+    await db.collection('specialOpInvites').doc(specialOpInviteId(leaderEmail, joinerEmail)).delete();
+  }
+  socket.emit('special-op-decline-result', { success: true, leaderName });
+}
+
 // ==================== LIVE MARKSMANSHIP SYNC FOR PARTY (NEW) ====================
 async function syncPartyMemberMarksmanship(db, playerEmail, newMarksmanship, { onlineSockets }) {
   try {
@@ -1656,6 +1675,7 @@ module.exports = {
   handleCancelSpecialOp,
   handleAssignSpecialWeapon,
   handleAcceptSpecialOpInvite,
+  handleDeclineSpecialOpInvite,
   recordSpecialOpInvite,
   syncPartyMemberRank,
   handleLeaveSpecialOp,
