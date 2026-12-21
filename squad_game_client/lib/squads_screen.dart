@@ -196,6 +196,117 @@ class _SquadsScreenState extends State<SquadsScreen> {
     if (ok == true) _emit('squad-promote', {'memberName': memberName});
   }
 
+  Future<void> _deposit() async {
+    final int balance = ((SocketService().statsNotifier.value['balance'] as num?) ?? 0).floor();
+    final int? amount = await _askAmount(
+      title: 'Deposit to Squad Bank',
+      availableLabel: 'Your balance',
+      available: balance,
+      allLabel: 'Deposit everything',
+      tooMuch: "You don't have that much money",
+      note: 'Only the Squad Leader can withdraw money from the squad bank.',
+      confirm: 'Deposit',
+    );
+    if (amount != null) _emit('squad-deposit', {'amount': amount});
+  }
+
+  Future<void> _withdraw() async {
+    final int bank = ((_mySquad?['bank'] as num?) ?? 0).floor();
+    final int? amount = await _askAmount(
+      title: 'Withdraw from Squad Bank',
+      availableLabel: 'Squad bank',
+      available: bank,
+      allLabel: 'Withdraw everything',
+      tooMuch: "The squad bank doesn't have that much",
+      note: 'The money goes into your own balance.',
+      confirm: 'Withdraw',
+    );
+    if (amount != null) _emit('squad-withdraw', {'amount': amount});
+  }
+
+  Future<int?> _askAmount({
+    required String title,
+    required String availableLabel,
+    required int available,
+    required String allLabel,
+    required String tooMuch,
+    required String note,
+    required String confirm,
+  }) async {
+    final int balance = available;
+    final money = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
+    final controller = TextEditingController();
+    final int? amount = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final int? value = int.tryParse(controller.text.replaceAll(',', '').trim());
+          final String? error = controller.text.isEmpty
+              ? null
+              : (value == null || value < 1)
+                  ? 'Enter a whole amount of at least \$1'
+                  : value > balance
+                      ? tooMuch
+                      : null;
+          final bool valid = value != null && value >= 1 && value <= balance;
+          return AlertDialog(
+            title: Text(title),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('$availableLabel: ${money.format(balance)}'),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(labelText: 'Amount', prefixText: '\$ ', errorText: error),
+                  onChanged: (_) => setDialogState(() {}),
+                ),
+                const SizedBox(height: 4),
+                TextButton(
+                  onPressed: balance > 0
+                      ? () => setDialogState(() => controller.text = balance.toString())
+                      : null,
+                  child: Text(allLabel),
+                ),
+                Text(note, style: const TextStyle(fontSize: 12, color: Colors.black54)),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: valid ? () => Navigator.pop(ctx, value) : null,
+                child: Text(confirm),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    return amount;
+  }
+
+  Future<void> _kick(String memberName) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Kick $memberName?'),
+        content: Text('$memberName will be removed from ${_mySquad?['name']} and will need a new invitation to rejoin.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red[700], foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Kick'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) _emit('squad-kick', {'memberName': memberName});
+  }
+
   Future<void> _leave() async {
     final role = _mySquad?['myRole'];
     final hasAssistant = _mySquad?['assistantName'] != null;
@@ -428,6 +539,30 @@ class _SquadsScreenState extends State<SquadsScreen> {
                 _infoRow(Icons.military_tech, 'Squad Leader', s['leaderName'] ?? '—'),
                 _infoRow(Icons.shield, 'Assistant Squad Leader', s['assistantName'] ?? 'None'),
                 _infoRow(Icons.account_balance, 'Squad Bank', bank),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: _busy ? null : _deposit,
+                        icon: const Icon(Icons.savings, size: 18),
+                        label: const Text('Deposit'),
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green[700], foregroundColor: Colors.white),
+                      ),
+                    ),
+                    if (role == 'leader') ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: _busy || ((s['bank'] as num?) ?? 0) < 1 ? null : _withdraw,
+                          icon: const Icon(Icons.payments, size: 18),
+                          label: const Text('Withdraw'),
+                          style: ElevatedButton.styleFrom(backgroundColor: Colors.orange[800], foregroundColor: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ],
             )),
             const SizedBox(height: 12),
@@ -456,7 +591,7 @@ class _SquadsScreenState extends State<SquadsScreen> {
                   style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 6),
-                for (final m in members) _memberRow(m, canPromote: role == 'leader'),
+                for (final m in members) _memberRow(m, isLeader: role == 'leader'),
               ],
             )),
             const SizedBox(height: 18),
@@ -512,7 +647,7 @@ class _SquadsScreenState extends State<SquadsScreen> {
         style: ElevatedButton.styleFrom(backgroundColor: Colors.blueGrey[700], foregroundColor: Colors.white),
       );
 
-  Widget _memberRow(Map<String, dynamic> m, {required bool canPromote}) {
+  Widget _memberRow(Map<String, dynamic> m, {required bool isLeader}) {
     final String role = (m['role'] ?? 'member').toString();
     final String name = (m['displayName'] ?? '').toString();
     final (String? badge, Color badgeColor) = switch (role) {
@@ -533,12 +668,19 @@ class _SquadsScreenState extends State<SquadsScreen> {
               decoration: BoxDecoration(color: badgeColor, borderRadius: BorderRadius.circular(8)),
               child: Text(badge, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
             ),
-          if (canPromote && role == 'member')
+          if (isLeader && role == 'member')
             TextButton.icon(
               onPressed: _busy ? null : () => _promote(name),
               icon: const Icon(Icons.arrow_upward, size: 16),
               label: const Text('Promote'),
               style: TextButton.styleFrom(foregroundColor: Colors.lightBlue[200]),
+            ),
+          if (isLeader && role != 'leader')
+            TextButton.icon(
+              onPressed: _busy ? null : () => _kick(name),
+              icon: const Icon(Icons.person_remove, size: 16),
+              label: const Text('Kick'),
+              style: TextButton.styleFrom(foregroundColor: Colors.red[300]),
             ),
         ],
       ),

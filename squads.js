@@ -6,7 +6,10 @@
  *   a vacant squad and becomes its Squad Leader.
  * - The Squad Leader and the Assistant Squad Leader can rename the squad, change
  *   its tagline and invite players (the invite is sent as a private message).
- * - The Squad Leader can promote a member to Assistant Squad Leader.
+ * - The Squad Leader can promote a member to Assistant Squad Leader, and can
+ *   kick any member (including the assistant) out of the squad.
+ * - Any member can deposit their own money into the squad bank; only the Squad
+ *   Leader can withdraw from it (into their own balance).
  * - Any member can leave. If the leader leaves, the assistant takes over; if there
  *   is no assistant, the squad disbands and becomes vacant again.
  *
@@ -15,6 +18,8 @@
  * Player doc: squadId (the squad they belong to, or null)
  * Invites:   squadInvites/<squadId>|<inviteeEmail>
  */
+
+const { logTransaction, prepareForClient } = require('./utils.js');
 
 const SQUAD_IDS = ['squad1', 'squad2', 'squad3', 'squad4', 'squad5'];
 const MAX_SQUAD_MEMBERS = 20;          // including the leader
@@ -173,6 +178,75 @@ async function promoteToAssistant(db, email, memberName) {
   return `${memberName} is now the Assistant Squad Leader.`;
 }
 
+async function kickMember(db, email, memberName) {
+  await db.runTransaction(async (t) => {
+    const pDoc = await t.get(db.collection('players').doc(email));
+    const squadId = pDoc.exists ? pDoc.data().squadId : null;
+    if (!isSquadId(squadId)) throw new SquadError('You are not in a squad.');
+    const s = readSquad(await t.get(squadRef(db, squadId)), squadId);
+    if (roleOf(s, email) !== 'leader') throw new SquadError('Only the Squad Leader can kick members.');
+    const member = (s.members || []).find(m => m.displayName === memberName);
+    if (!member) throw new SquadError('That player is not in your squad.');
+    if (member.email === email) throw new SquadError('You cannot kick yourself. Use Leave Squad instead.');
+
+    const update = { ...s, members: s.members.filter(m => m.email !== member.email) };
+    if (member.email === s.assistantEmail) { update.assistantEmail = null; update.assistantName = null; }
+    t.set(squadRef(db, squadId), update);
+    t.update(db.collection('players').doc(member.email), { squadId: null });
+  });
+  return `${memberName} was kicked from the squad.`;
+}
+
+// Moves money from the player's balance into their squad's bank (one transaction).
+// Returns { message, player } with the player's updated data.
+async function depositToSquadBank(db, socket, email, amount) {
+  if (!Number.isSafeInteger(amount) || amount < 1) throw new SquadError('Enter a whole dollar amount of at least $1.');
+  const playerRef = db.collection('players').doc(email);
+  let player, squadName;
+  await db.runTransaction(async (t) => {
+    const pDoc = await t.get(playerRef);
+    if (!pDoc.exists) throw new SquadError('Your player profile was not found.');
+    const p = pDoc.data();
+    if (!isSquadId(p.squadId)) throw new SquadError('You are not in a squad.');
+    const s = readSquad(await t.get(squadRef(db, p.squadId)), p.squadId);
+    if (!roleOf(s, email)) throw new SquadError('You are not in a squad.');
+    if ((p.balance || 0) < amount) throw new SquadError("You don't have that much money.");
+
+    squadName = s.name;
+    await logTransaction(socket, -amount, `Squad Bank Deposit (${s.name})`, p, playerRef, t);
+    p.balance = (p.balance || 0) - amount;
+    t.update(playerRef, { balance: p.balance });
+    t.set(squadRef(db, p.squadId), { ...s, bank: (s.bank || 0) + amount });
+    player = p;
+  });
+  return { message: `Deposited $${amount.toLocaleString('en-US')} into the ${squadName} bank.`, player, amount, squadName };
+}
+
+// Squad Leader only: moves money from the squad bank into the leader's balance.
+// Returns { message, player, amount, squadName } with the leader's updated data.
+async function withdrawFromSquadBank(db, socket, email, amount) {
+  if (!Number.isSafeInteger(amount) || amount < 1) throw new SquadError('Enter a whole dollar amount of at least $1.');
+  const playerRef = db.collection('players').doc(email);
+  let player, squadName;
+  await db.runTransaction(async (t) => {
+    const pDoc = await t.get(playerRef);
+    if (!pDoc.exists) throw new SquadError('Your player profile was not found.');
+    const p = pDoc.data();
+    if (!isSquadId(p.squadId)) throw new SquadError('You are not in a squad.');
+    const s = readSquad(await t.get(squadRef(db, p.squadId)), p.squadId);
+    if (roleOf(s, email) !== 'leader') throw new SquadError('Only the Squad Leader can withdraw from the squad bank.');
+    if ((s.bank || 0) < amount) throw new SquadError("The squad bank doesn't have that much money.");
+
+    squadName = s.name;
+    await logTransaction(socket, amount, `Squad Bank Withdrawal (${s.name})`, p, playerRef, t);
+    p.balance = (p.balance || 0) + amount;
+    t.update(playerRef, { balance: p.balance });
+    t.set(squadRef(db, p.squadId), { ...s, bank: (s.bank || 0) - amount });
+    player = p;
+  });
+  return { message: `Withdrew $${amount.toLocaleString('en-US')} from the ${squadName} bank.`, player, amount, squadName };
+}
+
 async function leaveSquad(db, email) {
   let message = 'You left the squad.';
   await db.runTransaction(async (t) => {
@@ -275,7 +349,9 @@ function registerSquadHandlers(io, socket, { db }) {
     const email = socket.data.email;
     if (!email) return;
     try {
-      const message = await fn(email, socket.data.displayName, data || {});
+      const result = await fn(email, socket.data.displayName, data || {});
+      const message = typeof result === 'string' ? result : result.message;
+      if (typeof result === 'object' && typeof result.after === 'function') result.after();
       socket.emit('squad-result', { action, success: true, message, squadId: data?.squadId });
       io.emit('squads-changed');
     } catch (err) {
@@ -294,7 +370,26 @@ function registerSquadHandlers(io, socket, { db }) {
   socket.on('squad-claim', run('claim', (email, name, d) => claimSquad(db, email, name, d.squadId)));
   socket.on('squad-update', run('update', (email, name, d) => updateSquadDetails(db, email, { name: d.name, tagline: d.tagline })));
   socket.on('squad-promote', run('promote', (email, name, d) => promoteToAssistant(db, email, d.memberName)));
+  socket.on('squad-kick', run('kick', (email, name, d) => kickMember(db, email, d.memberName)));
   socket.on('squad-leave', run('leave', (email) => leaveSquad(db, email)));
+  // Deposit / withdraw: the app also gets the new balance and a transaction entry.
+  const bankAction = (fn, sign, label) => async (email, name, d) => {
+    const r = await fn(db, socket, email, Number(d.amount));
+    return {
+      message: r.message,
+      after: () => {
+        socket.emit('update-stats', prepareForClient(r.player));
+        socket.emit('new-transaction', {
+          amount: sign * r.amount,
+          description: `${label} (${r.squadName})`,
+          balanceAfter: Math.round(r.player.balance),
+          timestamp: Date.now(),
+        });
+      },
+    };
+  };
+  socket.on('squad-deposit', run('deposit', bankAction(depositToSquadBank, -1, 'Squad Bank Deposit')));
+  socket.on('squad-withdraw', run('withdraw', bankAction(withdrawFromSquadBank, 1, 'Squad Bank Withdrawal')));
   socket.on('squad-accept-invite', run('accept', (email, name, d) => acceptSquadInvite(db, email, name, d.squadId)));
   socket.on('squad-decline-invite', run('decline', (email, name, d) => declineSquadInvite(db, email, d.squadId)));
 }
@@ -307,6 +402,9 @@ module.exports = {
   claimSquad,
   updateSquadDetails,
   promoteToAssistant,
+  kickMember,
+  depositToSquadBank,
+  withdrawFromSquadBank,
   leaveSquad,
   recordSquadInvite,
   acceptSquadInvite,
