@@ -1,85 +1,130 @@
 const { prepareForClient } = require('./utils');
+const { weaponTemplates } = require('./weapons');
+const { armorTemplates } = require('./armor');
+const { vehicleTemplates } = require('./vehicles');
 
-function registerSellHandlers(socket, { db, logTransaction }) {
-  
-  socket.on('sell-items', async (data) => {
-    const email = socket.data.email;
-    if (!email || !Array.isArray(data.items) || typeof data.totalSellValue !== 'number' || ![60, 80, 100].includes(data.rate)) return;
+// ==================== SELLING ====================
+// The server decides everything about a sale:
+// - every item must actually be in the player's inventory (on the server),
+// - each item's price comes from the server's own item lists, never from the app,
+// - the payout is worked out here; the total the app shows is ignored.
+// Items not in those lists (e.g. consumables) sell for $0, as before.
 
-    const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
+const MAX_ITEMS_PER_SALE = 200;
 
-    let p = doc.data();
+// Rate → chance the sale goes through, and the ban if it doesn't.
+const SELL_RATES = {
+  60: { successChance: 1.0, banMs: 0 },
+  80: { successChance: 0.45, banMs: 3 * 60 * 60 * 1000 },  // 3 hours
+  100: { successChance: 0.12, banMs: 8 * 60 * 60 * 1000 }, // 8 hours
+};
 
-    // Check if banned from selling
-    if (Date.now() < (p.sellBanEndTime || 0)) {
-      socket.emit('sell-result', { success: false, message: 'You are banned from selling. Try later.' });
-      return;
+const PRICE_BY_NAME = new Map(
+  [...weaponTemplates, ...armorTemplates, ...vehicleTemplates].map(t => [t.name, Math.max(0, Math.floor(t.cost || 0))])
+);
+
+// Base (100%) price of an item, from the server's item lists.
+function basePrice(item) {
+  return PRICE_BY_NAME.get(item?.name) ?? 0;
+}
+
+// Same item? Name and type must match; for items with a quality (consumables),
+// the quality must match too.
+function sameItem(owned, requested) {
+  if (!owned || !requested) return false;
+  if (owned.name !== requested.name || owned.type !== requested.type) return false;
+  if (owned.quality != null || requested.quality != null) return owned.quality === requested.quality;
+  return true;
+}
+
+class SellError extends Error {}
+
+// Works out a sale against the player's real inventory.
+// Returns { remaining, sold, payout } or throws SellError.
+function planSale(inventory, requestedItems, rate, now = Date.now()) {
+  const remaining = [...(inventory || [])];
+  const sold = [];
+  let payout = 0;
+  for (const requested of requestedItems) {
+    const index = remaining.findIndex(owned => sameItem(owned, requested));
+    if (index === -1) throw new SellError('Some of those items are no longer in your inventory.');
+    const owned = remaining[index];
+    if (owned.frozenUntil && owned.frozenUntil > now) {
+      throw new SellError('You cannot sell items stolen from a recent crime yet.');
     }
+    payout += Math.floor(basePrice(owned) * (rate / 100));
+    sold.push(owned);
+    remaining.splice(index, 1);
+  }
+  return { remaining, sold, payout };
+}
 
-    // Validate total sell value at rate (anti-cheat)
-    let calculatedValue = 0;
-    const rateFactor = data.rate / 100;
-    for (const item of data.items) {
-      if (typeof item.cost === 'number') {
-        calculatedValue += Math.floor(item.cost * rateFactor);
-      }
-    }
-    if (calculatedValue !== data.totalSellValue) return;
+async function sellItems(db, socket, email, data, { logTransaction, random = Math.random } = {}) {
+  const rate = data?.rate;
+  const items = data?.items;
+  if (!SELL_RATES[rate] || ![60, 80, 100].includes(rate)) throw new SellError('Invalid sell rate.');
+  if (!Array.isArray(items) || items.length === 0) throw new SellError('No items selected.');
+  if (items.length > MAX_ITEMS_PER_SALE) throw new SellError(`You can sell at most ${MAX_ITEMS_PER_SALE} items at once.`);
 
-    // Determine success chance and ban duration based on rate
-    let successChance = 1.0;
-    let banMs = 0;
+  const docRef = db.collection('players').doc(email);
+  return db.runTransaction(async (t) => {
+    const doc = await t.get(docRef);
+    if (!doc.exists) throw new SellError('Your player profile was not found.');
+    const p = doc.data();
 
-    if (data.rate === 80) {
-      successChance = 0.45;
-      banMs = 3 * 60 * 60 * 1000; // 3 hours
-    } else if (data.rate === 100) {
-      successChance = 0.12;
-      banMs = 8 * 60 * 60 * 1000; // 8 hours
-    }
+    if (Date.now() < (p.sellBanEndTime || 0)) throw new SellError('You are banned from selling. Try later.');
 
-    const isSuccess = Math.random() < successChance;
+    // Check every item before rolling, so a bad request never causes a ban.
+    const { remaining, payout } = planSale(p.inventory, items, rate);
 
-    // Failed sale → apply ban
-    if (!isSuccess && banMs > 0) {
+    const { successChance, banMs } = SELL_RATES[rate];
+    if (random() >= successChance && banMs > 0) {
       p.sellBanEndTime = Date.now() + banMs;
-      await docRef.set(p);
-      socket.emit('sell-result', {
+      t.update(docRef, { sellBanEndTime: p.sellBanEndTime });
+      return {
         success: false,
         message: `Sale failed! Banned from selling for ${banMs / (60 * 60 * 1000)} hours.`,
-      });
-      socket.emit('update-stats', prepareForClient(p));
-      return;
+        player: p,
+      };
     }
 
-    // Successful sale: remove items from inventory
-    for (const soldItem of data.items) {
-      if (soldItem.frozenUntil && soldItem.frozenUntil > Date.now()) {
-        socket.emit('sell-result', { 
-          success: false, 
-          message: 'You cannot sell items stolen from a recent crime yet.' 
-        });
-        return;
-      }
-
-      const index = p.inventory.findIndex(
-        (i) => i.name === soldItem.name && i.type === soldItem.type && i.power === soldItem.power
-      );
-      if (index !== -1) {
-        p.inventory.splice(index, 1);
-      }
-    }
-
-    // Log transaction and update balance
-    await logTransaction(socket, data.totalSellValue, 'Items Sold', p, docRef);
-    p.balance += data.totalSellValue;
-
-    await docRef.set(p);
-    socket.emit('sell-result', { success: true, message: 'Items sold!' });
-    socket.emit('update-stats', prepareForClient(p));
+    if (logTransaction) await logTransaction(socket, payout, 'Items Sold', p, docRef, t);
+    p.inventory = remaining;
+    p.balance = (p.balance || 0) + payout;
+    t.update(docRef, { inventory: p.inventory, balance: p.balance });
+    return {
+      success: true,
+      message: `Items sold for $${payout.toLocaleString('en-US')}!`,
+      player: p,
+      payout,
+    };
   });
 }
 
-module.exports = { registerSellHandlers };
+function registerSellHandlers(socket, { db, logTransaction }) {
+  socket.on('sell-items', async (data) => {
+    const email = socket.data.email;
+    if (!email) return;
+    try {
+      const result = await sellItems(db, socket, email, data, { logTransaction });
+      socket.emit('sell-result', { success: result.success, message: result.message });
+      socket.emit('update-stats', prepareForClient(result.player));
+      if (result.success) {
+        socket.emit('new-transaction', {
+          amount: result.payout,
+          description: 'Items Sold',
+          balanceAfter: Math.round(result.player.balance),
+          timestamp: Date.now(),
+        });
+      }
+    } catch (err) {
+      if (!(err instanceof SellError)) console.error('[SELL] Sale failed:', err);
+      socket.emit('sell-result', {
+        success: false,
+        message: err instanceof SellError ? err.message : 'Could not complete the sale. Please try again.',
+      });
+    }
+  });
+}
+
+module.exports = { registerSellHandlers, sellItems, planSale, basePrice, SellError, SELL_RATES };
