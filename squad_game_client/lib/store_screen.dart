@@ -29,7 +29,7 @@ class StoreScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final categories = [
+    final List<Map<String, Object>> categories = [
       {
         'title': 'Weapons',
         'image': 'assets/store_weapons.jpg',
@@ -132,60 +132,58 @@ class StoreScreen extends StatelessWidget {
                 top: false,
                 child: Container(
                   color: Colors.black.withOpacity(0.2),
-                  child: GridView.builder(
-                    padding: const EdgeInsets.all(16),
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      childAspectRatio: 4 / 3,
-                      crossAxisSpacing: 16,
-                      mainAxisSpacing: 16,
-                    ),
-                    itemCount: categories.length,
-                    itemBuilder: (context, index) {
-                      final category = categories[index];
+                  // The grid always fills the space below the heading, on any screen size:
+                  // the tiles stretch to fit instead of scrolling or leaving empty space.
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      const double gap = 24;
+                      final double w = constraints.maxWidth - gap * 2;
+                      final double h = constraints.maxHeight - gap * 2;
 
-                      return GestureDetector(
-                        onTap: category['onTap'] as VoidCallback,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(16),
-                            image: DecorationImage(
-                              image: AssetImage(category['image'] as String),
-                              fit: BoxFit.cover,
-                              colorFilter: ColorFilter.mode(
-                                Colors.black.withOpacity(0.45),
-                                BlendMode.darken,
-                              ),
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.3),
-                                blurRadius: 8,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
-                          ),
-                          child: Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(12.0),
-                              child: Text(
-                                category['title'] as String,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  shadows: [
-                                    Shadow(
-                                      blurRadius: 4,
-                                      color: Colors.black,
-                                      offset: Offset(1, 1),
-                                    ),
+                      // Pick the column count (2 or 4) whose tiles come closest to a 4:3 shape:
+                      // a 2 x 2 grid on phones and tablets, one row of 4 on very wide screens.
+                      int columns = 2;
+                      double bestScore = double.infinity;
+                      for (final c in [2, 4]) {
+                        if (categories.length % c != 0) continue;
+                        final rows = categories.length ~/ c;
+                        final tileW = (w - gap * (c - 1)) / c;
+                        final tileH = (h - gap * (rows - 1)) / rows;
+                        if (tileW <= 0 || tileH <= 0) continue;
+                        final score = ((tileW / tileH) / (4 / 3)).abs();
+                        final distance = score >= 1 ? score : 1 / score;
+                        if (distance < bestScore) {
+                          bestScore = distance;
+                          columns = c;
+                        }
+                      }
+                      final rows = (categories.length / columns).ceil();
+                      final tileW = (w - gap * (columns - 1)) / columns;
+                      final tileH = (h - gap * (rows - 1)) / rows;
+                      final double fontSize = (tileW < tileH ? tileW : tileH).clamp(80.0, 400.0) * 0.12;
+
+                      return Padding(
+                        padding: const EdgeInsets.all(gap),
+                        child: Column(
+                          children: [
+                            for (int r = 0; r < rows; r++) ...[
+                              if (r > 0) const SizedBox(height: gap),
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    for (int c = 0; c < columns; c++) ...[
+                                      if (c > 0) const SizedBox(width: gap),
+                                      Expanded(
+                                        child: r * columns + c < categories.length
+                                            ? _buildCategoryTile(categories[r * columns + c], fontSize)
+                                            : const SizedBox.shrink(),
+                                      ),
+                                    ],
                                   ],
                                 ),
-                                textAlign: TextAlign.center,
                               ),
-                            ),
-                          ),
+                            ],
+                          ],
                         ),
                       );
                     },
@@ -194,6 +192,53 @@ class StoreScreen extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCategoryTile(Map<String, Object> category, double fontSize) {
+    return GestureDetector(
+      onTap: category['onTap'] as VoidCallback,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          image: DecorationImage(
+            image: AssetImage(category['image'] as String),
+            fit: BoxFit.cover,
+            colorFilter: ColorFilter.mode(
+              Colors.black.withOpacity(0.45),
+              BlendMode.darken,
+            ),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.3),
+              blurRadius: 8,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: Text(
+              category['title'] as String,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: fontSize,
+                fontWeight: FontWeight.bold,
+                shadows: const [
+                  Shadow(
+                    blurRadius: 4,
+                    color: Colors.black,
+                    offset: Offset(1, 1),
+                  ),
+                ],
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ),
         ),
       ),
     );

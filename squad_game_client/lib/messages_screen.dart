@@ -232,6 +232,8 @@ class MessagesScreen extends StatelessWidget {
       } else if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
         lastPreview =
             "🎟️ Invited you to ${_getOperationShortName(rawMsg['operation'])} as ${rawMsg['position']}";
+      } else if (rawMsg is Map && rawMsg['type'] == 'squad_invite') {
+        lastPreview = "🛡️ Squad invitation: ${rawMsg['squadName'] ?? 'Squad'}";
       } else {
         lastPreview = "Special message";
       }

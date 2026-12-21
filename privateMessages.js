@@ -6,6 +6,7 @@
  */
 
 const { getSpecialOpCooldownRemaining, formatCooldown, recordSpecialOpInvite } = require('./specialOperations.js');
+const { recordSquadInvite } = require('./squads.js');
 
 module.exports = function registerPrivateMessaging(io, socket, deps) {
   const { db, admin, onlineSockets } = deps;
@@ -40,6 +41,9 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
         .get();
 
       if (querySnapshot.empty) {
+        if (data.type === 'squad_invite') {
+          socket.emit('squad-invite-result', { success: false, target: data.to, message: `Player ${data.to} was not found.` });
+        }
         if (data.type === 'special_invite') {
           socket.emit('special-invite-result', { success: false, target: data.to, message: `Player ${data.to} was not found.` });
         }
@@ -84,6 +88,30 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
           leader: from,
           position: data.position,
           operation: check.operation,
+          target: data.to,
+        };
+        baseMsg.msg = messageContent;
+      }
+
+      // Squad invites: the server checks the sender can invite and records the
+      // invite; joining needs this record. The card shows the server's values.
+      if (data.type === 'squad_invite') {
+        const inviterDoc = await db.collection('players').doc(socket.data.email).get();
+        const check = await recordSquadInvite(db, {
+          inviterEmail: socket.data.email,
+          inviterData: inviterDoc.exists ? inviterDoc.data() : null,
+          inviteeEmail: toEmail,
+          inviteeData: recipientData,
+        });
+        if (!check.ok) {
+          socket.emit('squad-invite-result', { success: false, target: data.to, message: check.message });
+          return;
+        }
+        messageContent = {
+          type: 'squad_invite',
+          from,
+          squadId: check.squadId,
+          squadName: check.squadName,
           target: data.to,
         };
         baseMsg.msg = messageContent;
@@ -155,11 +183,17 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
       if (data.type === 'special_invite') {
         socket.emit('special-invite-result', { success: true, target: data.to });
       }
+      if (data.type === 'squad_invite') {
+        socket.emit('squad-invite-result', { success: true, target: data.to });
+      }
 
     } catch (err) {
       console.error('private-message error:', err);
       if (data.type === 'special_invite') {
         socket.emit('special-invite-result', { success: false, target: data.to, message: 'Could not send the invitation. Please try again.' });
+      }
+      if (data.type === 'squad_invite') {
+        socket.emit('squad-invite-result', { success: false, target: data.to, message: 'Could not send the invitation. Please try again.' });
       }
       // Optional: emit an error back to the sender
       // socket.emit('error', { type: 'private-message', message: 'Failed to send message' });

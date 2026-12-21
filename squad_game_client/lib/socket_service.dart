@@ -566,6 +566,12 @@ socket?.on(SocketEvents.updateStats, (data) {
       }
     });
 
+    socket?.on('squad-result', (data) {
+      if (data is Map && data['action'] == 'accept') {
+        _finishPendingSquadAccept(data['success'] == true);
+      }
+    });
+
     socket?.on('special-op-join-result', (data) {
       if (data is Map && data['success'] == true && data['party'] != null) {
         final partyData = Map<String, dynamic>.from(data['party']);
@@ -578,8 +584,10 @@ socket?.on(SocketEvents.updateStats, (data) {
         statsNotifier.value = currentStats;
 
         print('✅ Special op join confirmed — party UI updated live');
+        _finishPendingAccept(true);
         specialOpJoinNoticeNotifier.value = {'success': true, 'message': '✅ Joined the Special Operation!'};
       } else if (data is Map && data['success'] == false) {
+        _finishPendingAccept(false);
         specialOpJoinNoticeNotifier.value = {
           'success': false,
           'message': data['message']?.toString() ?? 'Could not join the special operation.',
@@ -712,13 +720,84 @@ socket?.on(SocketEvents.updateStats, (data) {
 
   // Special op invite: remember the player's answer ('accepted' / 'declined')
   // on the invite message itself, so the card keeps showing it after a restart.
-  void setInviteResponse(Map<String, dynamic> item, String response) {
+  // A null response clears it (the Accept/Decline buttons come back).
+  void setInviteResponse(Map<String, dynamic> item, String? response, {bool save = true}) {
     final data = item['data'] as Map<String, dynamic>;
     final msg = data['msg'];
     if (msg is! Map) return;
-    data['msg'] = {...Map<String, dynamic>.from(msg), 'response': response};
+    final updated = Map<String, dynamic>.from(msg);
+    if (response == null) {
+      updated.remove('response');
+    } else {
+      updated['response'] = response;
+    }
+    data['msg'] = updated;
     inboxNotifier.value = List<Map<String, dynamic>>.from(inboxNotifier.value);
-    _saveMessagesToFirestore();
+    if (save) _saveMessagesToFirestore();
+  }
+
+  // The invite message whose Accept is waiting for the server's answer.
+  Map<String, dynamic>? _pendingAcceptItem;
+  Timer? _pendingAcceptTimer;
+
+  bool isAcceptPending(Map<String, dynamic> item) => identical(_pendingAcceptItem, item);
+
+  // Accept an invite. The card shows "Joining…" until the server answers; it is
+  // only marked accepted if the join succeeds, otherwise the buttons come back.
+  void acceptSpecialInvite(Map<String, dynamic> item, Map<String, dynamic> invite) {
+    if (_pendingAcceptItem != null) return; // one join at a time
+    _pendingAcceptItem = item;
+    setInviteResponse(item, 'joining', save: false);
+    socket?.emit('accept-special-op-invite', {
+      'leaderName': invite['leader'],
+      'position': invite['position'],
+      'operation': invite['operation'],
+    });
+    // No answer (e.g. connection lost): give the buttons back.
+    _pendingAcceptTimer?.cancel();
+    _pendingAcceptTimer = Timer(const Duration(seconds: 15), () => _finishPendingAccept(false));
+  }
+
+  // ---- Squad invites: same idea, marked accepted only once the server confirms. ----
+  Map<String, dynamic>? _pendingSquadAcceptItem;
+  Timer? _pendingSquadAcceptTimer;
+
+  bool isSquadAcceptPending(Map<String, dynamic> item) => identical(_pendingSquadAcceptItem, item);
+
+  void acceptSquadInvite(Map<String, dynamic> item, Map<String, dynamic> invite) {
+    if (_pendingSquadAcceptItem != null) return;
+    _pendingSquadAcceptItem = item;
+    setInviteResponse(item, 'joining', save: false);
+    socket?.emit('squad-accept-invite', {'squadId': invite['squadId']});
+    _pendingSquadAcceptTimer?.cancel();
+    _pendingSquadAcceptTimer = Timer(const Duration(seconds: 15), () => _finishPendingSquadAccept(false));
+  }
+
+  void declineSquadInvite(Map<String, dynamic> item, Map<String, dynamic> invite) {
+    setInviteResponse(item, 'declined');
+    socket?.emit('squad-decline-invite', {'squadId': invite['squadId']});
+    final String from = invite['from']?.toString() ?? '';
+    if (from.isNotEmpty) {
+      sendPrivateMessage(from, "${statsNotifier.value['displayName'] ?? 'A player'} has declined the squad invitation.");
+    }
+  }
+
+  void _finishPendingSquadAccept(bool joined) {
+    _pendingSquadAcceptTimer?.cancel();
+    _pendingSquadAcceptTimer = null;
+    final item = _pendingSquadAcceptItem;
+    _pendingSquadAcceptItem = null;
+    if (item == null) return;
+    setInviteResponse(item, joined ? 'accepted' : null);
+  }
+
+  void _finishPendingAccept(bool joined) {
+    _pendingAcceptTimer?.cancel();
+    _pendingAcceptTimer = null;
+    final item = _pendingAcceptItem;
+    _pendingAcceptItem = null;
+    if (item == null) return;
+    setInviteResponse(item, joined ? 'accepted' : null);
   }
 
   // Delete message

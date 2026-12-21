@@ -1,0 +1,315 @@
+// squads.js
+/**
+ * Squads: five fixed squads (squad1 … squad5), stored in squads/<id>.
+ *
+ * - A squad with no leader is VACANT. Any player who is not in a squad can claim
+ *   a vacant squad and becomes its Squad Leader.
+ * - The Squad Leader and the Assistant Squad Leader can rename the squad, change
+ *   its tagline and invite players (the invite is sent as a private message).
+ * - The Squad Leader can promote a member to Assistant Squad Leader.
+ * - Any member can leave. If the leader leaves, the assistant takes over; if there
+ *   is no assistant, the squad disbands and becomes vacant again.
+ *
+ * Squad doc: { name, tagline, leaderEmail, leaderName, assistantEmail, assistantName,
+ *              bank, members: [{ email, displayName }], createdAt }
+ * Player doc: squadId (the squad they belong to, or null)
+ * Invites:   squadInvites/<squadId>|<inviteeEmail>
+ */
+
+const SQUAD_IDS = ['squad1', 'squad2', 'squad3', 'squad4', 'squad5'];
+const MAX_SQUAD_MEMBERS = 20;          // including the leader
+const SQUAD_NAME_MIN = 3;
+const SQUAD_NAME_MAX = 24;
+const SQUAD_TAGLINE_MAX = 60;
+
+function defaultSquad(squadId) {
+  const n = SQUAD_IDS.indexOf(squadId) + 1;
+  return {
+    name: `Squad ${n}`,
+    tagline: '',
+    leaderEmail: null,
+    leaderName: null,
+    assistantEmail: null,
+    assistantName: null,
+    bank: 0,
+    members: [],
+    createdAt: null,
+  };
+}
+
+const squadRef = (db, squadId) => db.collection('squads').doc(squadId);
+const inviteId = (squadId, email) => `${squadId}|${email}`;
+const readSquad = (doc, squadId) => (doc.exists ? { ...defaultSquad(squadId), ...doc.data() } : defaultSquad(squadId));
+const isSquadId = (id) => typeof id === 'string' && SQUAD_IDS.includes(id);
+
+// The player's role in a squad: 'leader', 'assistant', 'member' or null.
+function roleOf(squad, email) {
+  if (!email || !squad) return null;
+  if (squad.leaderEmail === email) return 'leader';
+  if (squad.assistantEmail === email) return 'assistant';
+  return (squad.members || []).some(m => m.email === email) ? 'member' : null;
+}
+const canManage = (role) => role === 'leader' || role === 'assistant';
+
+class SquadError extends Error {}
+
+// What every player may see about a squad (no email addresses).
+function publicSquad(squadId, s) {
+  return {
+    id: squadId,
+    name: s.name,
+    tagline: s.tagline || '',
+    leaderName: s.leaderName || null,
+    vacant: !s.leaderEmail,
+    memberCount: (s.members || []).length,
+  };
+}
+
+// What members see about their own squad.
+function memberSquad(squadId, s, viewerEmail) {
+  return {
+    ...publicSquad(squadId, s),
+    assistantName: s.assistantName || null,
+    bank: s.bank || 0,
+    myRole: roleOf(s, viewerEmail),
+    members: (s.members || []).map(m => ({
+      displayName: m.displayName,
+      role: m.email === s.leaderEmail ? 'leader' : m.email === s.assistantEmail ? 'assistant' : 'member',
+    })),
+  };
+}
+
+async function findPlayerByName(db, displayName) {
+  if (typeof displayName !== 'string' || !displayName) return null;
+  const q = await db.collection('players').where('displayName', '==', displayName).limit(1).get();
+  return q.empty ? null : { email: q.docs[0].id, data: q.docs[0].data() };
+}
+
+// ==================== READ ====================
+async function getSquadsView(db, email) {
+  const docs = await Promise.all(SQUAD_IDS.map(id => squadRef(db, id).get()));
+  const squads = SQUAD_IDS.map((id, i) => [id, readSquad(docs[i], id)]);
+  const mine = squads.find(([, s]) => roleOf(s, email));
+  return {
+    squads: squads.map(([id, s]) => publicSquad(id, s)),
+    mySquad: mine ? memberSquad(mine[0], mine[1], email) : null,
+    limits: { maxMembers: MAX_SQUAD_MEMBERS, nameMin: SQUAD_NAME_MIN, nameMax: SQUAD_NAME_MAX, taglineMax: SQUAD_TAGLINE_MAX },
+  };
+}
+
+// ==================== ACTIONS (each one transaction) ====================
+async function claimSquad(db, email, displayName, squadId) {
+  if (!isSquadId(squadId)) throw new SquadError('That squad does not exist.');
+  const playerRef = db.collection('players').doc(email);
+  await db.runTransaction(async (t) => {
+    const sDoc = await t.get(squadRef(db, squadId));
+    const pDoc = await t.get(playerRef);
+    if (!pDoc.exists) throw new SquadError('Your player profile was not found.');
+    if (pDoc.data().squadId) throw new SquadError('You are already in a squad. Leave it before claiming another.');
+    const s = readSquad(sDoc, squadId);
+    if (s.leaderEmail) throw new SquadError(`${s.name} already has a Squad Leader.`);
+
+    t.set(squadRef(db, squadId), {
+      ...s,
+      leaderEmail: email,
+      leaderName: displayName,
+      assistantEmail: null,
+      assistantName: null,
+      members: [{ email, displayName }],
+      createdAt: Date.now(),
+    });
+    t.update(playerRef, { squadId });
+  });
+  return 'You are now the Squad Leader!';
+}
+
+async function updateSquadDetails(db, email, { name, tagline }) {
+  await db.runTransaction(async (t) => {
+    const pDoc = await t.get(db.collection('players').doc(email));
+    const squadId = pDoc.exists ? pDoc.data().squadId : null;
+    if (!isSquadId(squadId)) throw new SquadError('You are not in a squad.');
+    const sDoc = await t.get(squadRef(db, squadId));
+    const s = readSquad(sDoc, squadId);
+    if (!canManage(roleOf(s, email))) throw new SquadError('Only the Squad Leader and Assistant Squad Leader can do that.');
+
+    const update = {};
+    if (name !== undefined) {
+      const clean = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
+      if (clean.length < SQUAD_NAME_MIN || clean.length > SQUAD_NAME_MAX) {
+        throw new SquadError(`Squad names must be ${SQUAD_NAME_MIN}–${SQUAD_NAME_MAX} characters.`);
+      }
+      // Names must be unique among the squads.
+      for (const otherId of SQUAD_IDS) {
+        if (otherId === squadId) continue;
+        const other = readSquad(await t.get(squadRef(db, otherId)), otherId);
+        if (other.name.toLowerCase() === clean.toLowerCase()) throw new SquadError('Another squad already uses that name.');
+      }
+      update.name = clean;
+    }
+    if (tagline !== undefined) {
+      const clean = typeof tagline === 'string' ? tagline.trim().replace(/\s+/g, ' ') : '';
+      if (clean.length > SQUAD_TAGLINE_MAX) throw new SquadError(`Taglines can be at most ${SQUAD_TAGLINE_MAX} characters.`);
+      update.tagline = clean;
+    }
+    if (Object.keys(update).length === 0) throw new SquadError('Nothing to change.');
+    t.set(squadRef(db, squadId), { ...s, ...update });
+  });
+  return 'Squad updated.';
+}
+
+async function promoteToAssistant(db, email, memberName) {
+  await db.runTransaction(async (t) => {
+    const pDoc = await t.get(db.collection('players').doc(email));
+    const squadId = pDoc.exists ? pDoc.data().squadId : null;
+    if (!isSquadId(squadId)) throw new SquadError('You are not in a squad.');
+    const s = readSquad(await t.get(squadRef(db, squadId)), squadId);
+    if (roleOf(s, email) !== 'leader') throw new SquadError('Only the Squad Leader can promote members.');
+    const member = (s.members || []).find(m => m.displayName === memberName);
+    if (!member) throw new SquadError('That player is not in your squad.');
+    if (member.email === email) throw new SquadError('You are already the Squad Leader.');
+    if (member.email === s.assistantEmail) throw new SquadError(`${memberName} is already the Assistant Squad Leader.`);
+    t.set(squadRef(db, squadId), { ...s, assistantEmail: member.email, assistantName: member.displayName });
+  });
+  return `${memberName} is now the Assistant Squad Leader.`;
+}
+
+async function leaveSquad(db, email) {
+  let message = 'You left the squad.';
+  await db.runTransaction(async (t) => {
+    const playerRef = db.collection('players').doc(email);
+    const pDoc = await t.get(playerRef);
+    const squadId = pDoc.exists ? pDoc.data().squadId : null;
+    if (!isSquadId(squadId)) throw new SquadError('You are not in a squad.');
+    const s = readSquad(await t.get(squadRef(db, squadId)), squadId);
+    const role = roleOf(s, email);
+    const remaining = (s.members || []).filter(m => m.email !== email);
+
+    if (role === 'leader' && !s.assistantEmail) {
+      // No one to take over: the squad disbands and becomes vacant again.
+      for (const m of remaining) t.update(db.collection('players').doc(m.email), { squadId: null });
+      t.set(squadRef(db, squadId), { ...defaultSquad(squadId), bank: s.bank || 0 });
+      message = 'You left the squad. With no Assistant Squad Leader to take over, the squad has disbanded and is vacant.';
+    } else if (role === 'leader') {
+      // The assistant becomes the new Squad Leader.
+      t.set(squadRef(db, squadId), {
+        ...s,
+        leaderEmail: s.assistantEmail,
+        leaderName: s.assistantName,
+        assistantEmail: null,
+        assistantName: null,
+        members: remaining,
+      });
+      message = `You left the squad. ${s.assistantName} is now the Squad Leader.`;
+    } else {
+      const update = { ...s, members: remaining };
+      if (role === 'assistant') { update.assistantEmail = null; update.assistantName = null; }
+      t.set(squadRef(db, squadId), update);
+    }
+    t.update(playerRef, { squadId: null });
+  });
+  return message;
+}
+
+// Checks an invite before the private message is sent, and records it.
+// Returns { ok: true, squadId, squadName } or { ok: false, message }.
+async function recordSquadInvite(db, { inviterEmail, inviterData, inviteeEmail, inviteeData }) {
+  const squadId = inviterData?.squadId;
+  if (!isSquadId(squadId)) return { ok: false, message: 'You are not in a squad.' };
+  const s = readSquad(await squadRef(db, squadId).get(), squadId);
+  if (!canManage(roleOf(s, inviterEmail))) return { ok: false, message: 'Only the Squad Leader and Assistant Squad Leader can invite players.' };
+  if (inviteeEmail === inviterEmail) return { ok: false, message: 'You cannot invite yourself.' };
+  if (inviteeData?.squadId) return { ok: false, message: `${inviteeData.displayName || 'That player'} is already in a squad.` };
+  if ((s.members || []).length >= MAX_SQUAD_MEMBERS) return { ok: false, message: `Your squad is full (${MAX_SQUAD_MEMBERS} members).` };
+
+  await db.collection('squadInvites').doc(inviteId(squadId, inviteeEmail)).set({
+    squadId,
+    inviteeEmail,
+    inviterEmail,
+    squadCreatedAt: s.createdAt ?? null, // invites stop working if the squad disbands
+    createdAt: Date.now(),
+  });
+  return { ok: true, squadId, squadName: s.name };
+}
+
+async function acceptSquadInvite(db, email, displayName, squadId) {
+  if (!isSquadId(squadId)) throw new SquadError('That squad does not exist.');
+  const playerRef = db.collection('players').doc(email);
+  const invRef = db.collection('squadInvites').doc(inviteId(squadId, email));
+  let squadName = '';
+  await db.runTransaction(async (t) => {
+    const sDoc = await t.get(squadRef(db, squadId));
+    const pDoc = await t.get(playerRef);
+    const iDoc = await t.get(invRef);
+    if (!pDoc.exists) throw new SquadError('Your player profile was not found.');
+    const s = readSquad(sDoc, squadId);
+    squadName = s.name;
+    const inv = iDoc.exists ? iDoc.data() : null;
+    if (!s.leaderEmail || !inv || (inv.squadCreatedAt ?? null) !== (s.createdAt ?? null)) {
+      throw new SquadError('This invite is no longer valid. Ask the squad to invite you again.');
+    }
+    if (pDoc.data().squadId) throw new SquadError('You are already in a squad.');
+    if ((s.members || []).length >= MAX_SQUAD_MEMBERS) throw new SquadError(`${s.name} is full.`);
+
+    t.set(squadRef(db, squadId), { ...s, members: [...(s.members || []), { email, displayName }] });
+    t.update(playerRef, { squadId });
+    t.delete(invRef);
+  });
+  return `You joined ${squadName}!`;
+}
+
+async function declineSquadInvite(db, email, squadId) {
+  if (!isSquadId(squadId)) throw new SquadError('That squad does not exist.');
+  await db.collection('squadInvites').doc(inviteId(squadId, email)).delete();
+  return 'You declined the invitation.';
+}
+
+// ==================== SOCKET HANDLERS ====================
+function registerSquadHandlers(io, socket, { db }) {
+  const sendView = async (s = socket) => {
+    if (!s.data.email) return;
+    s.emit('squads-data', await getSquadsView(db, s.data.email));
+  };
+
+  // Runs an action, reports the result, and tells everyone the squads changed.
+  const run = (action, fn) => async (data) => {
+    const email = socket.data.email;
+    if (!email) return;
+    try {
+      const message = await fn(email, socket.data.displayName, data || {});
+      socket.emit('squad-result', { action, success: true, message, squadId: data?.squadId });
+      io.emit('squads-changed');
+    } catch (err) {
+      if (!(err instanceof SquadError)) console.error(`[SQUADS] ${action} failed:`, err);
+      socket.emit('squad-result', {
+        action,
+        success: false,
+        message: err instanceof SquadError ? err.message : 'Something went wrong. Please try again.',
+        squadId: data?.squadId,
+      });
+    }
+    await sendView().catch(() => {});
+  };
+
+  socket.on('squads-request', () => sendView().catch(err => console.error('[SQUADS] view failed:', err)));
+  socket.on('squad-claim', run('claim', (email, name, d) => claimSquad(db, email, name, d.squadId)));
+  socket.on('squad-update', run('update', (email, name, d) => updateSquadDetails(db, email, { name: d.name, tagline: d.tagline })));
+  socket.on('squad-promote', run('promote', (email, name, d) => promoteToAssistant(db, email, d.memberName)));
+  socket.on('squad-leave', run('leave', (email) => leaveSquad(db, email)));
+  socket.on('squad-accept-invite', run('accept', (email, name, d) => acceptSquadInvite(db, email, name, d.squadId)));
+  socket.on('squad-decline-invite', run('decline', (email, name, d) => declineSquadInvite(db, email, d.squadId)));
+}
+
+module.exports = {
+  SQUAD_IDS,
+  MAX_SQUAD_MEMBERS,
+  SquadError,
+  getSquadsView,
+  claimSquad,
+  updateSquadDetails,
+  promoteToAssistant,
+  leaveSquad,
+  recordSquadInvite,
+  acceptSquadInvite,
+  declineSquadInvite,
+  registerSquadHandlers,
+};

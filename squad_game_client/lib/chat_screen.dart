@@ -16,27 +16,102 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    SocketService().socket?.on('squad-result', _onSquadResult);
     // NEW: Mark conversation as read when opening
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SocketService().markAsRead(partner: widget.partner);
     });
   }
 
+  // Result of accepting a squad invite from this chat.
+  void _onSquadResult(dynamic data) {
+    if (!mounted || data is! Map || data['action'] != 'accept') return;
+    final bool ok = data['success'] == true;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(data['message']?.toString() ?? (ok ? 'Joined the squad!' : 'Could not join the squad.')),
+      backgroundColor: ok ? Colors.green[700] : Colors.red[700],
+    ));
+  }
+
+  Widget _squadInviteCard(Map<String, dynamic> item, Map<String, dynamic> invite, bool isFromMe) {
+    final String response = (invite['response'] ?? '').toString();
+    final socketService = SocketService();
+    Widget status(String text, Color color) =>
+        Text(text, style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color));
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(16),
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.blue[50],
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.blue, width: 2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isFromMe
+                ? 'You invited ${invite['target'] ?? widget.partner} to join your squad:'
+                : '${invite['from'] ?? widget.partner} has invited you to join the squad:',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            invite['squadName']?.toString() ?? 'Squad',
+            style: TextStyle(fontSize: 18, color: Colors.blue[800], fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 16),
+          if (isFromMe)
+            Text('Invitation sent.', style: TextStyle(fontSize: 15, fontStyle: FontStyle.italic, color: Colors.grey[800]))
+          else if (response == 'accepted')
+            status('✅ You accepted this invitation.', Colors.green[800]!)
+          else if (response == 'declined')
+            status('❌ You declined this invitation.', Colors.red[800]!)
+          else if (response == 'joining' && socketService.isSquadAcceptPending(item))
+            status('⏳ Joining the squad…', Colors.blue[900]!)
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () => socketService.acceptSquadInvite(item, invite),
+                    style: ElevatedButton.styleFrom(backgroundColor: Colors.green, padding: const EdgeInsets.symmetric(vertical: 14)),
+                    child: const Text('Accept', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      socketService.declineSquadInvite(item, invite);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('You declined the squad invitation.'), backgroundColor: Colors.red),
+                      );
+                    },
+                    style: ElevatedButton.styleFrom(backgroundColor: Colors.red, padding: const EdgeInsets.symmetric(vertical: 14)),
+                    child: const Text('Decline', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   void dispose() {
+    SocketService().socket?.off('squad-result', _onSquadResult);
     _inputController.dispose();
     super.dispose();
   }
 
   void _handleAccept(Map<String, dynamic> item, Map<String, dynamic> invite) {
-    SocketService().setInviteResponse(item, 'accepted');
-    SocketService().socket?.emit('accept-special-op-invite', {
-      'leaderName': invite['leader'],
-      'position': invite['position'],
-      'operation': invite['operation'],
-    });
-    // The server's answer (joined, or refused e.g. on cooldown)
-    // is shown as a snackbar by the main screen.
+    // Marked accepted only once the server confirms the join; if it refuses,
+    // the buttons come back. The server's answer is shown by the main screen.
+    SocketService().acceptSpecialInvite(item, invite);
     Navigator.pop(context); // close chat
   }
 
@@ -93,6 +168,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final rawMsg = data['msg'];
     final bool isFromMe = data['isFromMe'] ?? false;
 
+    // ==================== SQUAD INVITATION CARD ====================
+    if (rawMsg is Map && rawMsg['type'] == 'squad_invite') {
+      return _squadInviteCard(item, Map<String, dynamic>.from(rawMsg), isFromMe);
+    }
+
     // ==================== SPECIAL INVITATION CARD ====================
 if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
   final invite = rawMsg as Map<String, dynamic>;
@@ -130,6 +210,11 @@ if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
             Text(
               '✅ You accepted this invitation.',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.green[800]),
+            )
+          else if (invite['response'] == 'joining' && SocketService().isAcceptPending(item))
+            Text(
+              '⏳ Joining the operation…',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.orange[900]),
             )
           else if (invite['response'] == 'declined')
             Text(

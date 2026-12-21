@@ -41,6 +41,7 @@ const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetM
 const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
 const { registerSellHandlers } = require('./sell.js');
+const { registerSquadHandlers } = require('./squads.js');
 const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
 const { startHitExpiry, scheduleHitExpiry } = require('./hitlistExpiry');
@@ -759,6 +760,7 @@ io.on('connection', (socket) => {
   socket.on('sell-ban-ad-unverified-complete', (data) => handleUnverifiedSellBanAd(db, socket, data));
   registerDeliverJusticeHandlers(socket, { db, onlineSockets, crimeWitnessOpportunities, lootDecisionWindows, clearCrimeFreezeForPlayer, logTransaction });
   registerPrivateMessaging(io, socket, { db, admin, onlineSockets});
+  registerSquadHandlers(io, socket, { db });
   registerCourseHandlers(socket, { db, onlineSockets, syncPartyTeamSynergy });
 
   // ====================== KILL ATTEMPT ======================
