@@ -282,13 +282,35 @@ class _ProfileScreenState extends State<ProfileScreen> {
           onMenuPressed: widget.onMenuPressed,
         ),
 
-        // ==================== CONTENT ====================
+        // ==================== TABS ====================
         Expanded(
-          child: SafeArea(
+          child: DefaultTabController(
+            length: 3,
+            child: Column(
+              children: [
+                Container(
+                  color: Colors.black.withValues(alpha: 0.25),
+                  child: const TabBar(
+                    labelColor: Colors.orange,
+                    unselectedLabelColor: Colors.grey,
+                    indicatorColor: Colors.orange,
+                    tabs: [
+                      Tab(text: 'Profile'),
+                      Tab(text: 'Inventory'),
+                      Tab(text: 'Achievements'),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: TabBarView(
+                    children: [
+          // ==================== PROFILE TAB ====================
+          SafeArea(
             top: false,
             child: Container(
               color: Colors.black.withOpacity(0.2),
               child: SingleChildScrollView(
+                key: const PageStorageKey('profile-tab'),
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   children: [
@@ -553,28 +575,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ),
 
-            const SizedBox(height: 30),
-
-            ElevatedButton(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => InventoryPage(
-                      initialInventory: widget.stats['inventory'] ?? [],
-                      initialStats: widget.stats,
-                      initialTime: '',),
-                  ),
-                );
-              },
-              child: const Text('View Full Inventory'),
-            ),
           ],
         ),
       ),
     ),
   ),
-        )
+
+                      // ==================== INVENTORY TAB ====================
+                      InventoryPage(
+                        initialInventory: widget.stats['inventory'] ?? [],
+                        initialStats: widget.stats,
+                        initialTime: widget.time,
+                        embedded: true,
+                      ),
+
+                      // ==================== ACHIEVEMENTS TAB ====================
+                      Container(
+                        color: Colors.black.withValues(alpha: 0.2),
+                        alignment: Alignment.center,
+                        child: const Text(
+                          'No achievements yet.',
+                          style: TextStyle(color: Colors.white70, fontSize: 16),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ],
     ),
   )

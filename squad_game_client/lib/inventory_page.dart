@@ -17,18 +17,27 @@ class InventoryPage extends StatefulWidget {
   final Map<String, dynamic> initialStats;
   final String initialTime;
 
+  // True when shown as a tab inside another screen (the profile screen), which
+  // already has its own header and background.
+  final bool embedded;
+
   const InventoryPage({
     super.key,
     required this.initialInventory,
     required this.initialStats,
     required this.initialTime,
+    this.embedded = false,
   });
 
   @override
   State<InventoryPage> createState() => _InventoryPageState();
 }
 
-class _InventoryPageState extends State<InventoryPage> {
+class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveClientMixin {
+  // As a tab, keep the selected items while the player looks at another tab.
+  @override
+  bool get wantKeepAlive => widget.embedded;
+
   // Share of an item's cost shown as its sell value (the "safe" rate).
   static const double _displayRate = 0.6;
 
@@ -1008,7 +1017,9 @@ class _InventoryPageState extends State<InventoryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final keys = grouped.keys.toList();
+    super.build(context);
+
+    if (widget.embedded) return _buildContent();
 
     return Scaffold(
       appBar: StatusAppBar(
@@ -1025,69 +1036,76 @@ class _InventoryPageState extends State<InventoryPage> {
             fit: BoxFit.cover,
           ),
         ),
-        child: Column(
-          children: [
-            // Heading, styled like the operations screen's.
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(14, 20, 14, 10),
-              child: Column(
-                children: [
-                  Text(
-                    'Inventory',
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.bebasNeue(
-                      fontSize: 38,
-                      fontWeight: FontWeight.bold,
-                      color: const Color.fromARGB(211, 255, 255, 255),
-                      letterSpacing: 1.8,
-                    ),
-                  ),
-                  if (grouped.isNotEmpty)
-                    const Text(
-                      'Tap an item for details · Long-press to select items to sell',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 12, color: Colors.white70),
-                    ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: Container(
-                color: Colors.black.withValues(alpha: 0.25),
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: grouped.isEmpty
-                          ? const Center(
-                              child: Text(
-                                'Your inventory is empty.',
-                                style: TextStyle(color: Colors.white70, fontSize: 16),
-                              ),
-                            )
-                          : GridView.builder(
-                              padding: const EdgeInsets.all(12),
-                              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                                maxCrossAxisExtent: 130,
-                                mainAxisSpacing: 10,
-                                crossAxisSpacing: 10,
-                                childAspectRatio: 1,
-                              ),
-                              itemCount: keys.length,
-                              itemBuilder: (context, index) => _buildTile(keys[index], grouped[keys[index]]!),
-                            ),
-                    ),
-                  ],
+        child: _buildContent(),
+      ),
+    );
+  }
+
+  // Heading, item grid and bottom bar.
+  Widget _buildContent() {
+    final keys = grouped.keys.toList();
+
+    return Column(
+      children: [
+        // Heading, styled like the operations screen's.
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(14, 20, 14, 10),
+          child: Column(
+            children: [
+              Text(
+                'Inventory',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.bebasNeue(
+                  fontSize: 38,
+                  fontWeight: FontWeight.bold,
+                  color: const Color.fromARGB(211, 255, 255, 255),
+                  letterSpacing: 1.8,
                 ),
               ),
-            ),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 200),
-              child: _buildBottomBar(),
-            ),
-          ],
+              if (grouped.isNotEmpty)
+                const Text(
+                  'Tap an item for details · Long-press to select items to sell',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: Colors.white70),
+                ),
+            ],
+          ),
         ),
-      ),
+        Expanded(
+          child: Container(
+            color: Colors.black.withValues(alpha: 0.25),
+            child: Column(
+              children: [
+                Expanded(
+                  child: grouped.isEmpty
+                      ? const Center(
+                          child: Text(
+                            'Your inventory is empty.',
+                            style: TextStyle(color: Colors.white70, fontSize: 16),
+                          ),
+                        )
+                      : GridView.builder(
+                          padding: const EdgeInsets.all(12),
+                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 130,
+                            mainAxisSpacing: 10,
+                            crossAxisSpacing: 10,
+                            childAspectRatio: 1,
+                          ),
+                          itemCount: keys.length,
+                          itemBuilder: (context, index) => _buildTile(keys[index], grouped[keys[index]]!),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          child: _buildBottomBar(),
+        ),
+      ],
     );
   }
 }

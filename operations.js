@@ -601,7 +601,7 @@ opportunities.set(p.displayName, opportunityObj);
     // 50% chance a successful mid/high op requires a decision before the reward is shown
     const requiresDecision = !outcome.isCaught
       && (level === 'mid' || level === 'high')
-      && Math.random() < 0.5;
+      && Math.random() < 1;
 
     // Server-authoritative decision prompt (currently only for Attack military barracks)
     let decisionPrompt = null;
