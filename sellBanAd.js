@@ -45,7 +45,7 @@ async function handleSellBanAdStart(db, socket) {
   if (!doc.exists) return;
 
   if (getSellBanRemaining(doc.data()) <= 0) {
-    socket.emit('sell-ban-ad-result', { success: false, message: 'You are not banned from selling.' });
+    socket.emit('sell-ban-ad-result', { success: false, message: 'You already have customers. You can sell now.' });
     return;
   }
 
@@ -97,7 +97,7 @@ async function handleVerifiedSellBanAd(db, params, { findSocketByEmail = () => n
       let reason = null;
       if (session.used) reason = 'ad session already used';
       else if (now > session.expiresAt) reason = 'ad session expired';
-      else if (getSellBanRemaining(p, now) <= 0) reason = 'not banned from selling';
+      else if (getSellBanRemaining(p, now) <= 0) reason = 'you already have customers';
 
       // ---------- Writes ----------
       // Record every verified reward so Google's retries can never apply twice.
@@ -130,8 +130,8 @@ async function handleVerifiedSellBanAd(db, params, { findSocketByEmail = () => n
         success: true,
         sellBanEndTime: result.until,
         message: result.until === 0
-          ? 'Ad verified — your sell ban is over! You can sell again.'
-          : `Ad verified — ${formatRemaining(result.until - Date.now())} left on your sell ban.`,
+          ? 'Ad verified — you found new customers! You can sell again.'
+          : `Ad verified — ${formatRemaining(result.until - Date.now())} left until you find new customers.`,
       });
     } else {
       socket.emit('sell-ban-ad-result', { success: false, message: `Ad reward not applied (${result.reason}).` });

@@ -74,7 +74,7 @@ async function sellItems(db, socket, email, data, { logTransaction, random = Mat
     if (!doc.exists) throw new SellError('Your player profile was not found.');
     const p = doc.data();
 
-    if (Date.now() < (p.sellBanEndTime || 0)) throw new SellError('You are banned from selling. Try later.');
+    if (Date.now() < (p.sellBanEndTime || 0)) throw new SellError('You are still looking for new customers. Try again later.');
 
     // Check every item before rolling, so a bad request never causes a ban.
     const { remaining, payout } = planSale(p.inventory, items, rate);
@@ -85,7 +85,8 @@ async function sellItems(db, socket, email, data, { logTransaction, random = Mat
       t.update(docRef, { sellBanEndTime: p.sellBanEndTime });
       return {
         success: false,
-        message: `Sale failed! Banned from selling for ${banMs / (60 * 60 * 1000)} hours.`,
+        noBuyer: true,
+        message: `No buyers at that price! It will take ${banMs / (60 * 60 * 1000)} hours to find new customers.`,
         player: p,
       };
     }
@@ -109,7 +110,8 @@ function registerSellHandlers(socket, { db, logTransaction }) {
     if (!email) return;
     try {
       const result = await sellItems(db, socket, email, data, { logTransaction });
-      socket.emit('sell-result', { success: result.success, message: result.message });
+      // noBuyer tells the app this was a lost gamble, not a refused sale.
+      socket.emit('sell-result', { success: result.success, noBuyer: !!result.noBuyer, message: result.message });
       socket.emit('update-stats', prepareForClient(result.player));
       if (result.success) {
         socket.emit('new-transaction', {

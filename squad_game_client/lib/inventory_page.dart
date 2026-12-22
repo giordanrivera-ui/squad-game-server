@@ -105,17 +105,17 @@ class _InventoryPageState extends State<InventoryPage> {
     }
   }
 
+  // Only refused sales need a message. A completed sale shows in the balance and
+  // inventory, and a sale with no buyer shows the customer countdown.
   void _handleSellResult(dynamic data) {
-    if (data is Map && mounted) {
-      final bool success = data['success'] ?? false;
-      final String msg = data['message'] ?? (success ? 'Items sold!' : 'Sale failed.');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          backgroundColor: success ? Colors.green : Colors.red,
-        ),
-      );
-    }
+    if (data is! Map || !mounted) return;
+    if (data['success'] == true || data['noBuyer'] == true) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(data['message'] ?? 'Could not complete the sale. Please try again.'),
+        backgroundColor: Colors.red,
+      ),
+    );
   }
 
   // ==================== SELL BAN ====================
@@ -182,7 +182,7 @@ class _InventoryPageState extends State<InventoryPage> {
         if (!earned) {
           setState(() => _isWatchingAd = false);
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('The ad must be watched to the end to reduce your sell ban.')),
+            const SnackBar(content: Text('The ad must be watched to the end to find customers sooner.')),
           );
           return;
         }
@@ -201,7 +201,7 @@ class _InventoryPageState extends State<InventoryPage> {
           });
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Ad verification is taking longer than usual. Your sell ban will update once it is confirmed.'),
+              content: Text('Ad verification is taking longer than usual. Your customer search will update once it is confirmed.'),
             ),
           );
         });
@@ -342,7 +342,7 @@ class _InventoryPageState extends State<InventoryPage> {
     if (_isBanned) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('You are banned from selling for ${_formatBanTime(_banRemainingSeconds)}.'),
+          content: Text('You are looking for new customers. ${_formatBanTime(_banRemainingSeconds)} left.'),
           backgroundColor: Colors.red,
         ),
       );
@@ -389,8 +389,8 @@ class _InventoryPageState extends State<InventoryPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'The more you ask for, the more likely the sale fails. '
-                'If it fails, you keep your items but are banned from selling for a while.',
+                'The more you ask for, the harder it is to find a buyer. '
+                'If nobody buys, you keep your items but need time to find new customers before you can sell again.',
               ),
               const SizedBox(height: 16),
               for (final option in _sellOptions) ...[
@@ -413,9 +413,9 @@ class _InventoryPageState extends State<InventoryPage> {
   // The prices a player can ask for. The chances and bans are decided by the
   // server: keep these texts in step with SELL_RATES in sell.js.
   static const List<({int rate, String risk, String detail, Color color})> _sellOptions = [
-    (rate: 60, risk: 'Safe', detail: 'Always sells', color: Color(0xFF2E7D32)),
-    (rate: 80, risk: 'Medium Risk', detail: '55% chance of failing • 3-hour ban', color: Color(0xFFB45309)),
-    (rate: 100, risk: 'High Risk', detail: '88% chance of failing • 8-hour ban', color: Color(0xFFB71C1C)),
+    (rate: 60, risk: 'Safe', detail: 'Buyer guaranteed', color: Color(0xFF2E7D32)),
+    (rate: 80, risk: 'Medium Risk', detail: '55% chance of no buyer\n3 hours to find new customers', color: Color(0xFFB45309)),
+    (rate: 100, risk: 'High Risk', detail: '88% chance of no buyer\n8 hours to find new customers', color: Color(0xFFB71C1C)),
   ];
 
   // What the items pay at this rate, rounded down per item like the server does.
@@ -461,12 +461,7 @@ class _InventoryPageState extends State<InventoryPage> {
   void _confirmSell(BuildContext ctx, List<Map<String, dynamic>> toSell, int rate) {
     Navigator.pop(ctx);
 
-    final value = _saleValue(toSell, rate);
-    SocketService().sellItems(toSell, value, rate);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Trying to sell for ${_formatMoney(value)}...')),
-    );
+    SocketService().sellItems(toSell, _saleValue(toSell, rate), rate);
 
     setState(() => _selected.clear());
   }
@@ -632,7 +627,7 @@ class _InventoryPageState extends State<InventoryPage> {
                               },
                         icon: Icon(isSelected ? Icons.remove_shopping_cart : Icons.sell),
                         label: Text(_isBanned
-                            ? 'Banned from selling'
+                            ? 'Finding customers'
                             : isSelected
                                 ? 'Remove from sale'
                                 : 'Select to sell'),
@@ -946,7 +941,7 @@ class _InventoryPageState extends State<InventoryPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'Banned from selling for ${_formatBanTime(_banRemainingSeconds)}',
+                'Finding new customers: ${_formatBanTime(_banRemainingSeconds)} left',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.red),
               ),
