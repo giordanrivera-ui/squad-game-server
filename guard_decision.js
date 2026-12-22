@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const { logTransaction, prepareForClient } = require('./utils');
+const { logTransaction, prepareForClient, RANK, getRankIndex } = require('./utils');
 const { markPlayerAsDead } = require('./combat.js');
 const { weaponTemplates } = require('./weapons.js');
 
@@ -9,12 +9,18 @@ const { weaponTemplates } = require('./weapons.js');
 // guard holds, and the gun the player wins.
 //   fightDamage: health lost when a fight is lost [min, max] (armor doesn't help)
 //   runChance:   chance (0-1) to get away unhurt, before stealth
+//   lowRankFight: fight chance is multiplied by this for low ranks (optional)
 const GUARDS = {
   'Remington R1 Enhanced': { fightDamage: [15, 30], runChance: 0.70 },
   'Mossberg 590 Shotgun':  { fightDamage: [30, 45], runChance: 0.80 },
+  'H&K UMP5':              { fightDamage: [40, 55], runChance: 0.60, lowRankFight: 0.7 },
 };
-// Fight chance = player's power / (player's power + the gun's power).
-const MIN_FIGHT_CHANCE = 0.05;
+// Ranks below this one count as low rank.
+const LOW_RANK_BELOW = RANK['Corporal'];
+// Fight chance = boosted power / (boosted power + the gun's power), where boosted
+// power = player's power x FIGHT_POWER_BOOST. Raise the boost for easier fights.
+const FIGHT_POWER_BOOST = 2;
+const MIN_FIGHT_CHANCE = 0.10;
 const MAX_FIGHT_CHANCE = 0.95;
 // Each point of stealth adds this much to the run chance.
 const RUN_CHANCE_PER_STEALTH = 0.01;
@@ -38,9 +44,15 @@ const waiting = new Map();
 
 const randomBetween = ([min, max]) => Math.floor(Math.random() * (max - min + 1)) + min;
 
-function getFightChance(overallPower, gunPower) {
-  const power = Math.max(0, Number(overallPower) || 0);
-  return Math.min(MAX_FIGHT_CHANCE, Math.max(MIN_FIGHT_CHANCE, power / (power + gunPower)));
+function isLowRank(experience) {
+  return getRankIndex(experience) < LOW_RANK_BELOW;
+}
+
+function getFightChance(overallPower, guardGun, lowRank = false) {
+  const gunPower = weaponTemplates.find(w => w.name === guardGun).power;
+  const power = Math.max(0, Number(overallPower) || 0) * FIGHT_POWER_BOOST;
+  const chance = Math.min(MAX_FIGHT_CHANCE, Math.max(MIN_FIGHT_CHANCE, power / (power + gunPower)));
+  return lowRank ? chance * (GUARDS[guardGun].lowRankFight ?? 1) : chance;
 }
 
 function getRunChance(guardGun, stealth) {
@@ -49,11 +61,12 @@ function getRunChance(guardGun, stealth) {
 }
 
 // What gets saved on the player until they choose.
-function createPendingDecision(operation, guardGun, displayName, outcome) {
+function createPendingDecision(operation, guardGun, lowRank, displayName, outcome) {
   return {
     id: crypto.randomUUID(),
     operation,
     guardGun,
+    lowRank,   // rank when the guard appeared, so it matches the prompt
     displayName,
     money: outcome.money,
     extraMessage: outcome.message,   // broken bone text, if any
@@ -75,7 +88,7 @@ function applyChoice(p, pending, choice) {
   let message;
 
   if (choice === 'fight') {
-    if (Math.random() < getFightChance(p.overallPower, gun.power)) {
+    if (Math.random() < getFightChance(p.overallPower, pending.guardGun, pending.lowRank)) {
       stolenWeapon = { ...gun, value: gun.cost || 0 };
       message = `You overpowered the guard, took his ${gun.name} and escaped with $${money}!`;
     } else {
@@ -218,6 +231,7 @@ async function recoverGuardDecision(db, socket, email, playerData, deps) {
 module.exports = {
   DECISION_MS,
   DECISION_OPTIONS,
+  isLowRank,
   getFightChance,
   getRunChance,
   createPendingDecision,

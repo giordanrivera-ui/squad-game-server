@@ -6,7 +6,7 @@ const { getPrisonChance } = require('./operations_prison_chance');
 const { calculateBulletSteal } = require('./operations_bullets');
 const { handleBrokenBone } = require('./operations_broken_bones');
 const { applySuccessLoot } = require('./operations_success_loot');
-const { DECISION_MS, DECISION_OPTIONS, createPendingDecision, startGuardDecision, recoverGuardDecision } = require('./guard_decision');
+const { DECISION_MS, DECISION_OPTIONS, isLowRank, createPendingDecision, startGuardDecision, recoverGuardDecision } = require('./guard_decision');
 
 const lowLevelOps = ["Mug a passerby", "Loot a grocery store", "Rob a bank", "Loot weapons store"];
 const midLevelOps = ["Attack military barracks", "Storm a laboratory", "Attack central issue facility"];
@@ -412,14 +412,24 @@ async function handleExecuteOperation(db, socket, data, deps) {
     // Server-authoritative decision prompt (currently only for Attack military barracks)
     let decisionPrompt = null;
     let guardGun = null;   // set = the player picks Fight or Run (see guard_decision.js)
+    const lowRank = isLowRank(initialP.experience);   // below Corporal
     if (decisionRolled && operation === "Attack military barracks") {
+      // Running totals: each chance is the gap from the number before it.
+      // The Corolla takes whatever is left up to 1.
+      const [mossbergTotal, remingtonTotal, ump5Total] = lowRank
+        ? [0.33, 0.66, 0.82]    // Mossberg 33%, Remington 33%, UMP5 16%, Corolla 18%
+        : [0.30, 0.60, 0.82];   // Mossberg 30%, Remington 30%, UMP5 22%, Corolla 18%
       const roll = Math.random();
-      if (roll < 0.35) {
+      if (roll < mossbergTotal) {
         guardGun = 'Mossberg 590 Shotgun';
         decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with a Mossberg 590 Shotgun";
-      } else if (roll < 0.70) {
+      } else if (roll < remingtonTotal) {
         guardGun = 'Remington R1 Enhanced';
         decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with a Remington R1 Enhanced";
+      } else if (roll < ump5Total) {
+        guardGun = 'H&K UMP5';
+        decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with an H&K UMP5";
+        if (lowRank) decisionPrompt += ". He looks far more experienced than you.";
       } else {
         decisionPrompt = "You notice a Corolla with the keys in the drivers seat.";
       }
@@ -473,7 +483,7 @@ async function handleExecuteOperation(db, socket, data, deps) {
 
       // The cash waits until the player has chosen Fight or Run
       const pendingDecision = (guardGun && !outcome.isCaught && !outcome.shouldDie)
-        ? createPendingDecision(operation, guardGun, p.displayName, outcome)
+        ? createPendingDecision(operation, guardGun, lowRank, p.displayName, outcome)
         : null;
       if (pendingDecision) {
         p.pendingOpDecision = pendingDecision;
