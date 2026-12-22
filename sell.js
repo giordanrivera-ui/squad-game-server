@@ -13,6 +13,8 @@ const { vehicleTemplates } = require('./vehicles');
 const MAX_ITEMS_PER_SALE = 200;
 
 // Rate → chance the sale goes through, and the ban if it doesn't.
+// The app shows these to the player: if you change them, also update
+// _sellOptions in squad_game_client/lib/inventory_page.dart.
 const SELL_RATES = {
   60: { successChance: 1.0, banMs: 0 },
   80: { successChance: 0.45, banMs: 3 * 60 * 60 * 1000 },  // 3 hours

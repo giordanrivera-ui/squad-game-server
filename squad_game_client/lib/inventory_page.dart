@@ -382,21 +382,77 @@ class _InventoryPageState extends State<InventoryPage> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Sell at What Rate?'),
-        content: const Text('Higher rate = higher risk of failure and ban.'),
+        title: const Text('Choose Your Price'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'The more you ask for, the more likely the sale fails. '
+                'If it fails, you keep your items but are banned from selling for a while.',
+              ),
+              const SizedBox(height: 16),
+              for (final option in _sellOptions) ...[
+                _sellOptionButton(ctx, toSell, option),
+                const SizedBox(height: 10),
+              ],
+            ],
+          ),
+        ),
         actions: [
           TextButton(
-            onPressed: () => _confirmSell(ctx, toSell, 60),
-            child: const Text('60% (Safe)'),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
           ),
-          TextButton(
-            onPressed: () => _confirmSell(ctx, toSell, 80),
-            child: const Text('80% (Medium Risk)'),
+        ],
+      ),
+    );
+  }
+
+  // The prices a player can ask for. The chances and bans are decided by the
+  // server: keep these texts in step with SELL_RATES in sell.js.
+  static const List<({int rate, String risk, String detail, Color color})> _sellOptions = [
+    (rate: 60, risk: 'Safe', detail: 'Always sells', color: Color(0xFF2E7D32)),
+    (rate: 80, risk: 'Medium Risk', detail: '55% chance of failing • 3-hour ban', color: Color(0xFFB45309)),
+    (rate: 100, risk: 'High Risk', detail: '88% chance of failing • 8-hour ban', color: Color(0xFFB71C1C)),
+  ];
+
+  // What the items pay at this rate, rounded down per item like the server does.
+  int _saleValue(List<Map<String, dynamic>> toSell, int rate) {
+    int total = 0;
+    for (final item in toSell) {
+      final cost = (item['cost'] as num?)?.toInt() ?? 0;
+      total += (cost * (rate / 100)).floor();
+    }
+    return total;
+  }
+
+  String _formatMoney(int amount) =>
+      '\$${amount.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',')}';
+
+  Widget _sellOptionButton(
+    BuildContext ctx,
+    List<Map<String, dynamic>> toSell,
+    ({int rate, String risk, String detail, Color color}) option,
+  ) {
+    return ElevatedButton(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: option.color,
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      onPressed: () => _confirmSell(ctx, toSell, option.rate),
+      child: Column(
+        children: [
+          Text(
+            _formatMoney(_saleValue(toSell, option.rate)),
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
           ),
-          TextButton(
-            onPressed: () => _confirmSell(ctx, toSell, 100),
-            child: const Text('100% (High Risk)'),
-          ),
+          const SizedBox(height: 2),
+          Text(option.risk, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          Text(option.detail, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12)),
         ],
       ),
     );
@@ -405,15 +461,12 @@ class _InventoryPageState extends State<InventoryPage> {
   void _confirmSell(BuildContext ctx, List<Map<String, dynamic>> toSell, int rate) {
     Navigator.pop(ctx);
 
-    int adjustedValue = 0;
-    for (var item in toSell) {
-      final cost = (item['cost'] as num?)?.toInt() ?? 0;
-      adjustedValue += (cost * (rate / 100)).floor();
-    }
+    final value = _saleValue(toSell, rate);
+    SocketService().sellItems(toSell, value, rate);
 
-    SocketService().sellItems(toSell, adjustedValue, rate);
-
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Selling at $rate%...')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Trying to sell for ${_formatMoney(value)}...')),
+    );
 
     setState(() => _selected.clear());
   }
