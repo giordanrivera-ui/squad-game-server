@@ -6,6 +6,7 @@ const { getPrisonChance } = require('./operations_prison_chance');
 const { calculateBulletSteal } = require('./operations_bullets');
 const { handleBrokenBone } = require('./operations_broken_bones');
 const { applySuccessLoot } = require('./operations_success_loot');
+const { DECISION_MS, DECISION_OPTIONS, createPendingDecision, startGuardDecision, recoverGuardDecision } = require('./guard_decision');
 
 const lowLevelOps = ["Mug a passerby", "Loot a grocery store", "Rob a bank", "Loot weapons store"];
 const midLevelOps = ["Attack military barracks", "Storm a laboratory", "Attack central issue facility"];
@@ -56,7 +57,9 @@ function getPrisonSentenceMs(operation) {
   return PRISON_MS_BY_OPERATION[operation] ?? DEFAULT_PRISON_MS;
 }
 
-function resolveOperation(p, operation, level, exp) {
+// guardGun: set when a guard catches the player. The guard's gun then replaces the
+// usual weapon drop, and the reward text is written once the player has chosen.
+function resolveOperation(p, operation, level, exp, guardGun = null) {
 
   if (!p || typeof p !== 'object') {
     return { money: 0, rawDamage: 0, expGain: 0, message: "Error calculating outcome", isCaught: true };
@@ -222,11 +225,15 @@ function resolveOperation(p, operation, level, exp) {
     actualDamage = Math.max(0, rawDamage - totalDefense);
 
     // Weapons and epinephrine stealing
-    const lootResult = applySuccessLoot(p, operation, exp, message);
-    message = lootResult.message;
-    stolenWeapon = lootResult.stolenWeapon;
-    epinephrine = lootResult.epinephrine;
-    bpc157 = lootResult.bpc157;
+    if (guardGun) {
+      message = "";
+    } else {
+      const lootResult = applySuccessLoot(p, operation, exp, message);
+      message = lootResult.message;
+      stolenWeapon = lootResult.stolenWeapon;
+      epinephrine = lootResult.epinephrine;
+      bpc157 = lootResult.bpc157;
+    }
 
     // Bullet Stealing
     const bulletResult = calculateBulletSteal(level, message);
@@ -241,6 +248,7 @@ function resolveOperation(p, operation, level, exp) {
     // Death Check
     if (p.health - actualDamage <= 0) {
       shouldDie = true;
+      if (guardGun) message = `You attacked the military barracks and got $${money}!` + message;
       oldDisplayName = p.displayName;
     }
   }
@@ -391,6 +399,32 @@ async function handleExecuteOperation(db, socket, data, deps) {
       }
     }
 
+    const guardDeps = { io, onlineSockets, removeFromOnlineList };
+
+    // A guard decision left over from a server restart is settled first
+    await recoverGuardDecision(db, socket, email, initialP, guardDeps);
+
+    // ==================== DECISION ROLL (OUTSIDE TX - STABLE ACROSS RETRIES) ====================
+    // Chance (0-1) that a successful mid/high op requires a decision before the reward is shown
+    const decisionRolled = (level === 'mid' || level === 'high')
+      && Math.random() < 1;
+
+    // Server-authoritative decision prompt (currently only for Attack military barracks)
+    let decisionPrompt = null;
+    let guardGun = null;   // set = the player picks Fight or Run (see guard_decision.js)
+    if (decisionRolled && operation === "Attack military barracks") {
+      const roll = Math.random();
+      if (roll < 0.35) {
+        guardGun = 'Mossberg 590 Shotgun';
+        decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with a Mossberg 590 Shotgun";
+      } else if (roll < 0.70) {
+        guardGun = 'Remington R1 Enhanced';
+        decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with a Remington R1 Enhanced";
+      } else {
+        decisionPrompt = "You notice a Corolla with the keys in the drivers seat.";
+      }
+    }
+
     // STEP B: Run everything inside a single atomic transaction ============================================
     const txResult = await db.runTransaction(async (transaction) => {
       const freshSnap = await transaction.get(docRef);
@@ -435,7 +469,17 @@ async function handleExecuteOperation(db, socket, data, deps) {
       }
 
       // Call the extracted function (pure)
-      const outcome = resolveOperation(p, operation, level, exp);
+      const outcome = resolveOperation(p, operation, level, exp, guardGun);
+
+      // The cash waits until the player has chosen Fight or Run
+      const pendingDecision = (guardGun && !outcome.isCaught && !outcome.shouldDie)
+        ? createPendingDecision(operation, guardGun, p.displayName, outcome)
+        : null;
+      if (pendingDecision) {
+        p.pendingOpDecision = pendingDecision;
+        outcome.money = 0;
+        outcome.message = decisionPrompt;
+      }
 
       // Apply the outcome inside the transaction
       if (outcome.isCaught) {
@@ -500,6 +544,7 @@ async function handleExecuteOperation(db, socket, data, deps) {
       return {
         p,
         outcome,
+        pendingDecision,
         prisonEndTime: p.prisonEndTime || 0,
         diedThisOperation: outcome.shouldDie,
         oldDisplayName: outcome.oldDisplayName,
@@ -513,7 +558,7 @@ async function handleExecuteOperation(db, socket, data, deps) {
 
     // STEP C: Things that happen AFTER successful transaction (only on commit) ============================================
     const { 
-      p, outcome, prisonEndTime, diedThisOperation, oldDisplayName, oldBalance,
+      p, outcome, pendingDecision, prisonEndTime, diedThisOperation, oldDisplayName, oldBalance,
       freezeTargetName: txFreezeTarget, actualFrozenAmount, crimeTextForAlert: txCrimeText
     } = txResult;
 
@@ -598,22 +643,11 @@ opportunities.set(p.displayName, opportunityObj);
       await logTransaction(socket, outcome.money, operation, p, docRef);
     }
 
-    // 50% chance a successful mid/high op requires a decision before the reward is shown
-    const requiresDecision = !outcome.isCaught
-      && (level === 'mid' || level === 'high')
-      && Math.random() < 1;
+    // Getting caught or dying never leads to a decision
+    const requiresDecision = decisionRolled && !outcome.isCaught && !outcome.shouldDie;
 
-    // Server-authoritative decision prompt (currently only for Attack military barracks)
-    let decisionPrompt = null;
-    if (requiresDecision && operation === "Attack military barracks") {
-      const roll = Math.random();
-      if (roll < 0.35) {
-        decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with a Mossberg 590 Shotgun";
-      } else if (roll < 0.70) {
-        decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with a Remington R1 Enhanced";
-      } else {
-        decisionPrompt = "You notice a Corolla with the keys in the drivers seat.";
-      }
+    if (pendingDecision) {
+      startGuardDecision(db, socket, email, pendingDecision, guardDeps);
     }
 
     socket.emit('operation-result', {
@@ -630,7 +664,11 @@ opportunities.set(p.displayName, opportunityObj);
       bpc157: outcome.bpc157,
       bulletsStolen: outcome.bulletsStolen,
       requiresDecision,
-      decisionPrompt
+      decisionPrompt: requiresDecision ? decisionPrompt : null,
+      // Only for Fight / Run: the app answers with 'operation-decision'
+      decisionId: pendingDecision ? pendingDecision.id : null,
+      decisionOptions: pendingDecision ? DECISION_OPTIONS : null,
+      decisionMs: pendingDecision ? DECISION_MS : 0
     });
 
     socket.emit('update-stats', prepareForClient(p));

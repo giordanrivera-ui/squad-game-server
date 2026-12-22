@@ -23,6 +23,7 @@ const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, hand
   claimIntervalMs } = require('./properties');
 const { handleKillAttempt, markPlayerAsDead } = require('./combat.js');
 const { handleExecuteOperation } = require('./operations.js');
+const { handleGuardDecision, recoverGuardDecision } = require('./guard_decision.js');
 const { handleRequestBondMarket, handleRefreshBondMarket, handleBuyBond, startBondScheduler, rebuildBondScheduler, processOverdueForPlayer } = require('./bonds.js');
 const { weaponTemplates, handleRequestWeapons, handlePurchaseWeapons } = require('./weapons.js');
 const { vehicleTemplates, handleRequestVehicles, handlePurchaseVehicles } = require('./vehicles.js');
@@ -564,6 +565,13 @@ io.on('connection', (socket) => {
       });
     }
 
+    // Settle a Fight / Run decision left behind by a server restart
+    try {
+      await recoverGuardDecision(db, socket, email, playerData, { io, onlineSockets, removeFromOnlineList });
+    } catch (err) {
+      console.error('[GUARD] Connect catch-up failed:', err.message || err);
+    }
+
     await processOverduePropertiesForPlayer(db, email, onlineSockets);
 
     try {
@@ -852,6 +860,9 @@ io.on('connection', (socket) => {
       removeFromOnlineList
     });
   });
+
+  // Fight or Run, after a guard catches the player during an operation
+  socket.on('operation-decision', (data) => handleGuardDecision(db, socket, data, { io, onlineSockets, removeFromOnlineList }));
 
   // ==================== INITIATE SPECIAL OPERATION (now modular) ====================
   socket.on('initiate-special-op', async (data) => { await handleInitiateSpecialOp(db, socket, data, logTransaction); });

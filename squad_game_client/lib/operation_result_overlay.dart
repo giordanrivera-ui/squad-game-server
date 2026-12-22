@@ -12,6 +12,7 @@ class OperationResultOverlay extends StatefulWidget {
   final Map<String, dynamic>? epinephrine;
   final Map<String, dynamic>? bpc157;
   final int bulletsStolen;
+  final bool failed; // lost a fight with a guard: red, and no cash line
   final VoidCallback onDismiss;
 
   const OperationResultOverlay({
@@ -25,6 +26,7 @@ class OperationResultOverlay extends StatefulWidget {
     this.epinephrine,
     this.bpc157,
     this.bulletsStolen = 0,
+    this.failed = false,
     required this.onDismiss,
   });
 
@@ -58,7 +60,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
 
     _controller.forward();
 
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < (widget.failed ? 0 : 40); i++) {
       _particles.add(Particle());
     }
 
@@ -152,6 +154,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
 
   @override
   Widget build(BuildContext context) {
+    final Color accent = widget.failed ? const Color(0xFFE53935) : const Color(0xFF4CAF50);
     final bool hasStolenWeapon = widget.stolenWeapon != null;
     final bool hasEpinephrine = widget.epinephrine != null;
     final bool hasBpc157 = widget.bpc157 != null;
@@ -177,12 +180,12 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                     margin: const EdgeInsets.symmetric(horizontal: 24),
                     padding: const EdgeInsets.all(28),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF1A2E1F),
+                      color: widget.failed ? const Color(0xFF2E1A1A) : const Color(0xFF1A2E1F),
                       borderRadius: BorderRadius.circular(24),
-                      border: Border.all(color: const Color(0xFF4CAF50), width: 4),
+                      border: Border.all(color: accent, width: 4),
                       boxShadow: [
                         BoxShadow(
-                          color: const Color(0xFF4CAF50).withOpacity(0.5),
+                          color: accent.withOpacity(0.5),
                           blurRadius: 40,
                           spreadRadius: 10,
                         ),
@@ -191,18 +194,20 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.check_circle_rounded, size: 90, color: Color(0xFF4CAF50)),
+                        Icon(widget.failed ? Icons.cancel_rounded : Icons.check_circle_rounded, size: 90, color: accent),
                         const SizedBox(height: 16),
                         Text(
                           widget.operation,
                           style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white),
                           textAlign: TextAlign.center,
                         ),
-                        const SizedBox(height: 12),
-                        Text(
-                          '+ \$${widget.money}',
-                          style: const TextStyle(fontSize: 42, fontWeight: FontWeight.bold, color: Color(0xFF4CAF50)),
-                        ),
+                        if (!widget.failed) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            '+ \$${widget.money}',
+                            style: const TextStyle(fontSize: 42, fontWeight: FontWeight.bold, color: Color(0xFF4CAF50)),
+                          ),
+                        ],
                         const SizedBox(height: 20),
 
                         // Main message

@@ -89,6 +89,7 @@ class _OperationsScreenState extends State<OperationsScreen>
         stolenWeapon: data['stolenWeapon'],
         epinephrine: data['epinephrine'],
         bulletsStolen: data['bulletsStolen'] ?? 0,
+        failed: data['failed'] == true,
         onDismiss: () {
           _operationResultOverlay?.remove();
           _operationResultOverlay = null;
@@ -106,19 +107,36 @@ class _OperationsScreenState extends State<OperationsScreen>
     final bool success = data['isCaught'] != true;
     final map = Map<String, dynamic>.from(data as Map);
 
+    // A new result replaces any decision still on screen
+    _operationDecisionOverlay?.remove();
+    _operationDecisionOverlay = null;
+
     if (success) {
       final bool requiresDecision = map['requiresDecision'] == true;
 
       if (requiresDecision) {
-        _operationDecisionOverlay?.remove();
+        // Fight / Run: the server sends the real result after the choice
+        final String? decisionId = map['decisionId'] as String?;
+
         _operationDecisionOverlay = OverlayEntry(
           builder: (context) => OperationDecisionOverlay(
             prompt: map['decisionPrompt'] as String?,
+            options: decisionId == null
+                ? null
+                : (map['decisionOptions'] as List?)
+                    ?.map((o) => Map<String, dynamic>.from(o as Map))
+                    .toList(),
+            decisionMs: (map['decisionMs'] as num?)?.toInt() ?? 0,
+            onChoose: (choice) {
+              if (decisionId != null) {
+                SocketService().sendOperationDecision(decisionId, choice);
+              }
+            },
             onDismiss: () {
               _operationDecisionOverlay?.remove();
               _operationDecisionOverlay = null;
               // Either shape chosen — show the normal reward as usual
-              _showOperationResult(map);
+              if (decisionId == null) _showOperationResult(map);
             },
           ),
         );

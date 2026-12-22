@@ -929,6 +929,14 @@ socket?.on(SocketEvents.updateStats, (data) {
     });
   }
 
+  /// Fight or Run, after a guard catches the player during an operation.
+  void sendOperationDecision(String decisionId, String choice) {
+    socket?.emit('operation-decision', {
+      'decisionId': decisionId,
+      'choice': choice,
+    });
+  }
+
   void assignToFleet(Map<String, dynamic> vehicle) {
     socket?.emit('assign-to-fleet', vehicle);
   }
