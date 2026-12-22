@@ -39,6 +39,7 @@ class Human {
   // ==================== FIRESTORE HELPER ====================
   toFirestore() {
     return {
+        name: this.name,
         health: this.health,
         hunger: this.hunger,
         balance: this.balance,

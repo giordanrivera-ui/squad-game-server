@@ -1116,7 +1116,9 @@ async function initializeHumans() {
 
     if (doc.exists) {
       const data = doc.data();
-      const peter = new Human(data);
+      // Always set the name: records saved before it was stored don't have one,
+      // and his routine looks him up by it.
+      const peter = new Human({ ...data, name: 'Peter the Beggar' });
 
       peter.vicinity = [];
 
@@ -1163,7 +1165,7 @@ async function initializeHumans() {
 
 initializeHumans();
 
-// Periodic backup save for Peter every 5 minutes (name is never re-written)
+// Periodic backup save for Peter every 5 minutes (also adds his name to older records)
 setInterval(async () => {
   const peter = humans.get('Peter the Beggar');
   if (!peter) return;
@@ -1172,6 +1174,7 @@ setInterval(async () => {
 
   try {
     await db.collection('humans').doc(docId).set({
+      name: peter.name,
       hunger: peter.hunger,
       lastHungerUpdate: Date.now(),
       updatedAt: Date.now()
