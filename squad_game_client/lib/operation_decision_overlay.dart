@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'vehicle_image.dart';
 
 /// Overlay that presents two large choice squares.
-/// With [options] (Fight / Run) each square is labelled, a countdown runs, and
-/// the overlay stays up until the server's result arrives.
+/// With [options] (Fight / Run, or Search / Steal) each square is labelled, a
+/// countdown runs, and the overlay stays up until the server's result arrives.
+/// With [vehicleImage] a big picture is shown and the choices are stacked.
 /// Without [options] the squares are blank and either tap closes the overlay.
 class OperationDecisionOverlay extends StatefulWidget {
   final VoidCallback onDismiss;
@@ -14,6 +16,9 @@ class OperationDecisionOverlay extends StatefulWidget {
   /// Two choices from the server: {id, label, detail}.
   final List<Map<String, dynamic>>? options;
   final int decisionMs;
+
+  /// Name of the vehicle to show a picture of (e.g. "Motorcycle").
+  final String? vehicleImage;
   final ValueChanged<String>? onChoose;
 
   const OperationDecisionOverlay({
@@ -24,6 +29,7 @@ class OperationDecisionOverlay extends StatefulWidget {
     this.prompt,
     this.options,
     this.decisionMs = 0,
+    this.vehicleImage,
     this.onChoose,
   });
 
@@ -102,40 +108,54 @@ class _OperationDecisionOverlayState extends State<OperationDecisionOverlay>
     widget.onDismiss();
   }
 
+  // Icon, color and border color of each choice, by its id from the server
+  static const _styles = <String, (IconData, Color, Color)>{
+    'fight': (Icons.sports_mma, Color(0xFF8E2A2A), Color(0xFFE57373)),
+    'run': (Icons.directions_run, Color(0xFF2E7D32), Color(0xFF66BB6A)),
+    'search': (Icons.search, Color(0xFF2E7D32), Color(0xFF66BB6A)),
+    'steal': (Icons.two_wheeler, Color(0xFF8E2A2A), Color(0xFFE57373)),
+  };
+
   List<Widget> _buildOptions() {
+    // What the server does if the player doesn't answer in time
+    final searches = widget.options!.any((o) => o['id'] == 'search');
+    final stacked = widget.vehicleImage != null;
     final String status;
     if (_chosen != null) {
       status = 'Waiting to see what happens...';
     } else if (_secondsLeft > 0) {
-      status = 'You will run in $_secondsLeft';
+      status = searches ? 'You will search it in $_secondsLeft' : 'You will run in $_secondsLeft';
     } else {
-      status = 'Out of time. You run!';
+      status = searches ? 'Out of time. You search it!' : 'Out of time. You run!';
     }
 
     Widget card(Map<String, dynamic> option) {
       final id = option['id'] as String;
-      final isFight = id == 'fight';
-      return Expanded(
-        child: _OptionCard(
-          label: option['label'] as String? ?? id,
-          detail: option['detail'] as String? ?? '',
-          icon: isFight ? Icons.sports_mma : Icons.directions_run,
-          color: isFight ? const Color(0xFF8E2A2A) : const Color(0xFF2E7D32),
-          borderColor: isFight ? const Color(0xFFE57373) : const Color(0xFF66BB6A),
-          dimmed: _chosen != null ? _chosen != id : _secondsLeft == 0,
-          onTap: _canChoose ? () => _choose(id) : null,
-        ),
+      final (icon, color, borderColor) = _styles[id] ?? _styles['run']!;
+      return _OptionCard(
+        label: option['label'] as String? ?? id,
+        detail: option['detail'] as String? ?? '',
+        icon: icon,
+        color: color,
+        borderColor: borderColor,
+        wide: stacked,
+        dimmed: _chosen != null ? _chosen != id : _secondsLeft == 0,
+        onTap: _canChoose ? () => _choose(id) : null,
       );
     }
 
     return [
-      IntrinsicHeight(
+      if (stacked) ...[
+        card(widget.options![0]),
+        const SizedBox(height: 12),
+        card(widget.options![1]),
+      ] else IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            card(widget.options![0]),
+            Expanded(child: card(widget.options![0])),
             const SizedBox(width: 14),
-            card(widget.options![1]),
+            Expanded(child: card(widget.options![1])),
           ],
         ),
       ),
@@ -150,6 +170,12 @@ class _OperationDecisionOverlayState extends State<OperationDecisionOverlay>
 
   @override
   Widget build(BuildContext context) {
+    // Both buttons must be visible while the countdown runs, so the picture only
+    // gets the height they leave over. Short screens also drop the title and spacing.
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final compact = widget.vehicleImage != null && screenHeight < 740;
+    final imageHeight = (screenHeight - (compact ? 430 : 530)).clamp(100.0, 340.0);
+
     return Material(
       color: Colors.transparent,
       child: Stack(
@@ -163,8 +189,8 @@ class _OperationDecisionOverlayState extends State<OperationDecisionOverlay>
               child: FadeTransition(
                 opacity: _fadeAnimation,
                 child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+                  margin: EdgeInsets.symmetric(horizontal: compact ? 14 : 24, vertical: compact ? 8 : 24),
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 20, vertical: compact ? 14 : 28),
                   decoration: BoxDecoration(
                     color: const Color(0xFF1A2E1F),
                     borderRadius: BorderRadius.circular(24),
@@ -181,7 +207,7 @@ class _OperationDecisionOverlayState extends State<OperationDecisionOverlay>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Text(
+                        if (!compact) const Text(
                           'Choose',
                           style: TextStyle(
                             fontSize: 26,
@@ -189,6 +215,10 @@ class _OperationDecisionOverlayState extends State<OperationDecisionOverlay>
                             color: Colors.white,
                           ),
                         ),
+                        if (widget.vehicleImage != null) ...[
+                          if (!compact) const SizedBox(height: 14),
+                          VehicleImage(name: widget.vehicleImage!, maxHeight: imageHeight),
+                        ],
                         if (widget.prompt != null && widget.prompt!.isNotEmpty) ...[
                           const SizedBox(height: 16),
                           Text(
@@ -201,7 +231,7 @@ class _OperationDecisionOverlayState extends State<OperationDecisionOverlay>
                             textAlign: TextAlign.center,
                           ),
                         ],
-                        const SizedBox(height: 24),
+                        SizedBox(height: compact ? 14 : 24),
                         if (_hasOptions) ..._buildOptions() else Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -237,6 +267,7 @@ class _OptionCard extends StatelessWidget {
   final IconData icon;
   final Color color;
   final Color borderColor;
+  final bool wide; // icon beside the text instead of above it
   final bool dimmed;
   final VoidCallback? onTap;
 
@@ -246,12 +277,28 @@ class _OptionCard extends StatelessWidget {
     required this.icon,
     required this.color,
     required this.borderColor,
+    this.wide = false,
     required this.dimmed,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final align = wide ? TextAlign.left : TextAlign.center;
+    final texts = [
+      Text(
+        label,
+        style: TextStyle(fontSize: wide ? 17 : 20, fontWeight: FontWeight.bold, color: Colors.white),
+        textAlign: align,
+      ),
+      SizedBox(height: wide ? 3 : 6),
+      Text(
+        detail,
+        style: const TextStyle(fontSize: 13, color: Colors.white70, height: 1.3),
+        textAlign: align,
+      ),
+    ];
+
     return Opacity(
       opacity: dimmed ? 0.35 : 1,
       child: Material(
@@ -264,24 +311,24 @@ class _OptionCard extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
-            child: Column(
-              children: [
-                Icon(icon, size: 36, color: Colors.white),
-                const SizedBox(height: 8),
-                Text(
-                  label,
-                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  detail,
-                  style: const TextStyle(fontSize: 13, color: Colors.white70, height: 1.3),
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ),
+            padding: EdgeInsets.symmetric(horizontal: wide ? 14 : 10, vertical: wide ? 12 : 16),
+            child: wide
+                ? Row(
+                    children: [
+                      Icon(icon, size: 34, color: Colors.white),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: texts),
+                      ),
+                    ],
+                  )
+                : Column(
+                    children: [
+                      Icon(icon, size: 36, color: Colors.white),
+                      const SizedBox(height: 8),
+                      ...texts,
+                    ],
+                  ),
           ),
         ),
       ),

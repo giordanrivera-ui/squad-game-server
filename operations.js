@@ -6,7 +6,7 @@ const { getPrisonChance } = require('./operations_prison_chance');
 const { calculateBulletSteal } = require('./operations_bullets');
 const { handleBrokenBone } = require('./operations_broken_bones');
 const { applySuccessLoot } = require('./operations_success_loot');
-const { DECISION_MS, DECISION_OPTIONS, isLowRank, createPendingDecision, startGuardDecision, recoverGuardDecision } = require('./guard_decision');
+const { DECISION_MS, MOTORBIKE, decisionFor, isLowRank, createPendingDecision, createMotorbikeDecision, startGuardDecision, recoverGuardDecision } = require('./guard_decision');
 
 const lowLevelOps = ["Mug a passerby", "Loot a grocery store", "Rob a bank", "Loot weapons store"];
 const midLevelOps = ["Attack military barracks", "Storm a laboratory", "Attack central issue facility"];
@@ -59,7 +59,9 @@ function getPrisonSentenceMs(operation) {
 
 // guardGun: set when a guard catches the player. The guard's gun then replaces the
 // usual weapon drop, and the reward text is written once the player has chosen.
-function resolveOperation(p, operation, level, exp, guardGun = null) {
+// foundMotorbike: set when the player notices a motorbike. Loot, bullets, damage and
+// broken bones are then all worked out once the player has chosen.
+function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorbike = false) {
 
   if (!p || typeof p !== 'object') {
     return { money: 0, rawDamage: 0, expGain: 0, message: "Error calculating outcome", isCaught: true };
@@ -221,6 +223,15 @@ function resolveOperation(p, operation, level, exp, guardGun = null) {
   if (isCaught) {
     actualDamage = rawDamage;
     message = `You were caught! You have been sent to prison for ${getPrisonSentenceMs(operation) / 1000} seconds.`;
+  } else if (foundMotorbike) {
+    actualDamage = Math.max(0, rawDamage - totalDefense);
+    message = "";
+    // A bone that was already broken still slows the player down (never breaks a new one)
+    if (p.hasBrokenBone) {
+      const boneResult = handleBrokenBone(p, level, message);
+      message = boneResult.message;
+      boneCooldownTime = boneResult.normalCooldownStartTime;
+    }
   } else {
     actualDamage = Math.max(0, rawDamage - totalDefense);
 
@@ -412,13 +423,14 @@ async function handleExecuteOperation(db, socket, data, deps) {
     // Server-authoritative decision prompt (currently only for Attack military barracks)
     let decisionPrompt = null;
     let guardGun = null;   // set = the player picks Fight or Run (see guard_decision.js)
+    let foundMotorbike = false;   // true = the player picks Search or Steal (same file)
     const lowRank = isLowRank(initialP.experience);   // below Corporal
     if (decisionRolled && operation === "Attack military barracks") {
       // Running totals: each chance is the gap from the number before it.
-      // The Corolla takes whatever is left up to 1.
+      // The motorbike takes whatever is left up to 1.
       const [mossbergTotal, remingtonTotal, ump5Total] = lowRank
-        ? [0.33, 0.66, 0.82]    // Mossberg 33%, Remington 33%, UMP5 16%, Corolla 18%
-        : [0.30, 0.60, 0.82];   // Mossberg 30%, Remington 30%, UMP5 22%, Corolla 18%
+        ? [0.33, 0.66, 0.82]    // Mossberg 33%, Remington 33%, UMP5 16%, motorbike 18%
+        : [0.30, 0.60, 0.82];   // Mossberg 30%, Remington 30%, UMP5 22%, motorbike 18%
       const roll = Math.random();
       if (roll < mossbergTotal) {
         guardGun = 'Mossberg 590 Shotgun';
@@ -431,7 +443,8 @@ async function handleExecuteOperation(db, socket, data, deps) {
         decisionPrompt = "An armed guard catches you trying to find a weapon to steal, he is equipped with an H&K UMP5";
         if (lowRank) decisionPrompt += ". He looks far more experienced than you.";
       } else {
-        decisionPrompt = "You notice a Corolla with the keys in the drivers seat.";
+        foundMotorbike = true;
+        decisionPrompt = "You notice a motorbike with the keys still in the ignition.";
       }
     }
 
@@ -479,12 +492,21 @@ async function handleExecuteOperation(db, socket, data, deps) {
       }
 
       // Call the extracted function (pure)
-      const outcome = resolveOperation(p, operation, level, exp, guardGun);
+      const outcome = resolveOperation(p, operation, level, exp, guardGun, foundMotorbike);
 
-      // The cash waits until the player has chosen Fight or Run
-      const pendingDecision = (guardGun && !outcome.isCaught && !outcome.shouldDie)
-        ? createPendingDecision(operation, guardGun, lowRank, p.displayName, outcome)
-        : null;
+      // The reward waits until the player has chosen
+      let pendingDecision = null;
+      if (!outcome.isCaught && !outcome.shouldDie) {
+        if (guardGun) {
+          pendingDecision = createPendingDecision(operation, guardGun, lowRank, p.displayName, outcome);
+        } else if (foundMotorbike) {
+          pendingDecision = createMotorbikeDecision(operation, level, p.displayName, outcome);
+          // XP and damage depend on the choice too
+          outcome.expGain = 0;
+          outcome.rawDamage = 0;
+          outcome.actualDamage = 0;
+        }
+      }
       if (pendingDecision) {
         p.pendingOpDecision = pendingDecision;
         outcome.money = 0;
@@ -675,9 +697,10 @@ opportunities.set(p.displayName, opportunityObj);
       bulletsStolen: outcome.bulletsStolen,
       requiresDecision,
       decisionPrompt: requiresDecision ? decisionPrompt : null,
-      // Only for Fight / Run: the app answers with 'operation-decision'
+      // Only for real choices: the app answers with 'operation-decision'
       decisionId: pendingDecision ? pendingDecision.id : null,
-      decisionOptions: pendingDecision ? DECISION_OPTIONS : null,
+      decisionOptions: pendingDecision ? decisionFor(pendingDecision).options : null,
+      decisionImage: pendingDecision && foundMotorbike ? MOTORBIKE : null,
       decisionMs: pendingDecision ? DECISION_MS : 0
     });
 

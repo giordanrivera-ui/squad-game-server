@@ -87,6 +87,7 @@ class _OperationsScreenState extends State<OperationsScreen>
         actualDamage: data['actualDamage'] ?? 0,
         totalDefense: data['totalDefense'] ?? 0,
         stolenWeapon: data['stolenWeapon'],
+        stolenVehicle: data['stolenVehicle'],
         epinephrine: data['epinephrine'],
         bulletsStolen: data['bulletsStolen'] ?? 0,
         failed: data['failed'] == true,
@@ -115,7 +116,7 @@ class _OperationsScreenState extends State<OperationsScreen>
       final bool requiresDecision = map['requiresDecision'] == true;
 
       if (requiresDecision) {
-        // Fight / Run: the server sends the real result after the choice
+        // Real choices: the server sends the real result after the player picks
         final String? decisionId = map['decisionId'] as String?;
 
         _operationDecisionOverlay = OverlayEntry(
@@ -127,6 +128,7 @@ class _OperationsScreenState extends State<OperationsScreen>
                     ?.map((o) => Map<String, dynamic>.from(o as Map))
                     .toList(),
             decisionMs: (map['decisionMs'] as num?)?.toInt() ?? 0,
+            vehicleImage: map['decisionImage'] as String?,
             onChoose: (choice) {
               if (decisionId != null) {
                 SocketService().sendOperationDecision(decisionId, choice);

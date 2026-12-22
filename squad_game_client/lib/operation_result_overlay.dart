@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'dart:math';
 import 'socket_service.dart';
+import 'vehicle_image.dart';
 
 class OperationResultOverlay extends StatefulWidget {
   final String operation;
@@ -9,10 +10,11 @@ class OperationResultOverlay extends StatefulWidget {
   final int actualDamage;
   final int totalDefense;
   final Map<String, dynamic>? stolenWeapon;
+  final Map<String, dynamic>? stolenVehicle;
   final Map<String, dynamic>? epinephrine;
   final Map<String, dynamic>? bpc157;
   final int bulletsStolen;
-  final bool failed; // lost a fight with a guard: red, and no cash line
+  final bool failed; // lost a fight or failed to steal the motorbike: red, and no cash line
   final VoidCallback onDismiss;
 
   const OperationResultOverlay({
@@ -23,6 +25,7 @@ class OperationResultOverlay extends StatefulWidget {
     required this.actualDamage,
     required this.totalDefense,
     this.stolenWeapon,
+    this.stolenVehicle,
     this.epinephrine,
     this.bpc157,
     this.bulletsStolen = 0,
@@ -191,10 +194,19 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                         ),
                       ],
                     ),
-                    child: Column(
+                    child: SingleChildScrollView(child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(widget.failed ? Icons.cancel_rounded : Icons.check_circle_rounded, size: 90, color: accent),
+                        if (widget.stolenVehicle != null) ...[
+                          VehicleImage(name: widget.stolenVehicle!['name'] as String),
+                          const SizedBox(height: 12),
+                          Text(
+                            '${widget.stolenVehicle!['name']} Acquired',
+                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.amber),
+                            textAlign: TextAlign.center,
+                          ),
+                        ] else
+                          Icon(widget.failed ? Icons.cancel_rounded : Icons.check_circle_rounded, size: 90, color: accent),
                         const SizedBox(height: 16),
                         Text(
                           widget.operation,
@@ -424,7 +436,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                           ),
                         ],
                       ],
-                    ),
+                    )),
                   ),
                 ),
               ),
