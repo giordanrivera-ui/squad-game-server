@@ -407,7 +407,7 @@ async function handleExecuteOperation(db, socket, data, deps) {
     // ==================== DECISION ROLL (OUTSIDE TX - STABLE ACROSS RETRIES) ====================
     // Chance (0-1) that a successful mid/high op requires a decision before the reward is shown
     const decisionRolled = (level === 'mid' || level === 'high')
-      && Math.random() < 0.35;
+      && Math.random() < 0.3;
 
     // Server-authoritative decision prompt (currently only for Attack military barracks)
     let decisionPrompt = null;
