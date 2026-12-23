@@ -8,8 +8,134 @@
 const { getSpecialOpCooldownRemaining, formatCooldown, recordSpecialOpInvite } = require('./specialOperations.js');
 const { recordSquadInvite } = require('./squads.js');
 
+// The app may not write to Firestore (see the Firestore rules), so everything a
+// player does with their messages is saved here.
+const MAX_PUSH_TOKENS = 5; // phones per player that get notifications
+
+const isShortText = (value, max = 200) => typeof value === 'string' && value.length > 0 && value.length <= max;
+
+// The other player in a saved private message.
+const partnerOf = (m) => (m?.data?.isFromMe ? m.data.to : m?.data?.from);
+
+// Changes the player's saved messages in one step. `change` gets the list and
+// returns the new one, or the same list if nothing needs saving.
+async function updateMessages(db, email, change) {
+  const playerRef = db.collection('players').doc(email);
+  await db.runTransaction(async (transaction) => {
+    const doc = await transaction.get(playerRef);
+    const messages = doc.exists ? doc.data().messages : null;
+    if (!Array.isArray(messages)) return;
+    const updated = change(messages);
+    if (updated !== messages) transaction.update(playerRef, { messages: updated });
+  });
+}
+
+// Changes only the messages that match; everything else stays as it is.
+function mapMatching(messages, matches, change) {
+  return messages.some(matches) ? messages.map(m => (matches(m) ? change(m) : m)) : messages;
+}
+
+function removeMatching(messages, matches) {
+  return messages.some(matches) ? messages.filter(m => !matches(m)) : messages;
+}
+
+// data: { id, announcement: true/false }
+async function deleteMessage(db, admin, email, data) {
+  const id = data?.id;
+  if (!isShortText(id)) return;
+  if (data.announcement === true) {
+    // Announcements are shared by everyone, so only remember that this player deleted it.
+    await db.collection('players').doc(email).update({
+      deletedAnnouncementIds: admin.firestore.FieldValue.arrayUnion(id)
+    });
+    await updateMessages(db, email, list => removeMatching(list, m => m?.type === 'announcement' && m.id === id));
+  } else {
+    await updateMessages(db, email, list => removeMatching(list, m => m?.type === 'private' && String(m.data?.id) === id));
+  }
+}
+
+async function deleteConversation(db, email, data) {
+  const partner = data?.partner;
+  if (!isShortText(partner)) return;
+  await updateMessages(db, email, list => removeMatching(list, m => m?.type === 'private' && partnerOf(m) === partner));
+}
+
+// Keeps showing "accepted" / "declined" on an invite. This is only what the card
+// shows: joining is always checked against the server's own invite record.
+async function saveInviteResponse(db, email, data) {
+  const { id, response } = data || {};
+  if (!isShortText(id) || !['accepted', 'declined'].includes(response)) return;
+  await updateMessages(db, email, list => mapMatching(
+    list,
+    m => m?.type === 'private' && !m.data?.isFromMe && String(m.data?.id) === id
+      && ['special_invite', 'squad_invite'].includes(m.data?.msg?.type),
+    m => ({ ...m, data: { ...m.data, msg: { ...m.data.msg, response } } })
+  ));
+}
+
+// Saves the address Firebase uses to send notifications to this phone.
+async function savePushToken(db, admin, email, token) {
+  if (!isShortText(token, 4096)) return;
+
+  // One phone belongs to whoever logged in last, so another account on it
+  // stops getting its notifications there.
+  const others = await db.collection('players').where('fcmTokens', 'array-contains', token).get();
+  await Promise.all(others.docs.filter(d => d.id !== email).map(d => d.ref.update({
+    fcmTokens: admin.firestore.FieldValue.arrayRemove(token)
+  })));
+
+  const playerRef = db.collection('players').doc(email);
+  await db.runTransaction(async (transaction) => {
+    const doc = await transaction.get(playerRef);
+    if (!doc.exists) return;
+    const tokens = Array.isArray(doc.data().fcmTokens) ? doc.data().fcmTokens : [];
+    if (tokens[tokens.length - 1] === token) return;
+    transaction.update(playerRef, {
+      fcmTokens: [...tokens.filter(t => t !== token), token].slice(-MAX_PUSH_TOKENS)
+    });
+  });
+}
+
+// Remembers on the server what the player has read, so the red dot does not
+// come back in the next session.
+// data: { partner } = that chat was opened, { announcementIds } = those were seen.
+async function saveMessagesRead(db, admin, email, data) {
+  const partner = data?.partner;
+  const ids = Array.isArray(data?.announcementIds)
+    ? data.announcementIds.filter(id => typeof id === 'string' && id.length <= 200).slice(0, 500)
+    : [];
+
+  if (ids.length > 0) {
+    await db.collection('players').doc(email).update({ readAnnouncementIds: admin.firestore.FieldValue.arrayUnion(...ids) });
+  }
+
+  if (isShortText(partner)) {
+    await updateMessages(db, email, list => mapMatching(
+      list,
+      m => m?.type === 'private' && m.isRead === false && partnerOf(m) === partner,
+      m => ({ ...m, isRead: true })
+    ));
+  }
+}
+
 module.exports = function registerPrivateMessaging(io, socket, deps) {
   const { db, admin, onlineSockets } = deps;
+
+  const onSave = (event, save) => socket.on(event, async (data) => {
+    const email = socket.data.email;
+    if (!email) return;
+    try {
+      await save(email, data);
+    } catch (err) {
+      console.error(`[MESSAGES] ${event} failed:`, err);
+    }
+  });
+
+  onSave('messages-read', (email, data) => saveMessagesRead(db, admin, email, data));
+  onSave('delete-message', (email, data) => deleteMessage(db, admin, email, data));
+  onSave('delete-conversation', (email, data) => deleteConversation(db, email, data));
+  onSave('invite-response', (email, data) => saveInviteResponse(db, email, data));
+  onSave('push-token', (email, data) => savePushToken(db, admin, email, data?.token));
 
   socket.on('private-message', async (data) => {
     if (!data || typeof data.to !== 'string') return;
@@ -165,12 +291,15 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
             type: 'private',
             sender: from,
             msg: typeof data.msg === 'string' ? data.msg : JSON.stringify(messageContent),
-            id: msgId
+            id: String(msgId)
           },
           tokens: recipientData.fcmTokens
         };
 
-        await admin.messaging().sendEachForMulticast(fcmMessage);
+        // The message is already saved: a failed notification must not fail the send.
+        admin.messaging().sendEachForMulticast(fcmMessage).catch((err) => {
+          console.error('[MESSAGES] Notification failed:', err.message || err);
+        });
       }
 
       // Echo back to sender

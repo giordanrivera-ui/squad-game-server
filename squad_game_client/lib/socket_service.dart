@@ -611,7 +611,6 @@ socket?.on(SocketEvents.updateStats, (data) {
         };
 
         inboxNotifier.value = [newItem, ...inboxNotifier.value];
-        _saveMessagesToFirestore();
         _updateUnreadStatus();
       }
     });
@@ -791,11 +790,6 @@ socket?.on(SocketEvents.updateStats, (data) {
         }
       });
 
-      socket?.onReconnect((_) async {
-        print('🔄 Reconnected to server!');
-        await _emitRegister();
-      });
-
       socket?.onDisconnect((reason) {
         isConnected.value = false;
         // Not logged in any more. The library doesn't reconnect by itself when
@@ -812,6 +806,8 @@ socket?.on(SocketEvents.updateStats, (data) {
   // Load old messages from your cloud box
   Future<void> loadMessages() async {
     if (_currentEmail == null) return;
+    Set<dynamic> readAnnouncementIds = {};
+    Set<dynamic> deletedAnnouncementIds = {};
     try {
       final doc = await FirebaseFirestore.instance
           .collection('players')
@@ -820,6 +816,8 @@ socket?.on(SocketEvents.updateStats, (data) {
 
       if (doc.exists && doc.data() != null) {
         final data = doc.data()!;
+        readAnnouncementIds = List.from(data['readAnnouncementIds'] ?? []).toSet();
+        deletedAnnouncementIds = List.from(data['deletedAnnouncementIds'] ?? []).toSet();
         if (data['messages'] != null) {
           final loaded = (data['messages'] as List<dynamic>)
               .map((m) => Map<String, dynamic>.from(m as Map<dynamic, dynamic>))
@@ -841,13 +839,19 @@ socket?.on(SocketEvents.updateStats, (data) {
       for (var annDoc in annSnap.docs) {
         var item = annDoc.data();
         final id = item['id'] ?? annDoc.id; // Use doc id if no id
+        if (deletedAnnouncementIds.contains(id)) continue;
         item['id'] = id;
         item['type'] = 'announcement';
-        item['isRead'] = false; // New ones are unread
+        item['isRead'] = readAnnouncementIds.contains(id); // New ones are unread
 
         if (!inboxNotifier.value.any((m) => m['id'] == id)) {
           inboxNotifier.value.add(item);
         }
+      }
+
+      // Announcements already in the inbox: the server remembers which were read
+      for (final m in inboxNotifier.value) {
+        if (m['type'] == 'announcement' && readAnnouncementIds.contains(m['id'])) m['isRead'] = true;
       }
 
       // Sort all messages by time
@@ -877,37 +881,45 @@ socket?.on(SocketEvents.updateStats, (data) {
 
     if (inboxNotifier.value.any((m) => m['data']?['id'] == normalized['id'])) return;
 
-    final bool isFromMe = normalized['isFromMe'] == true;
+    final bool isFromMe = _isOwnMessage(normalized);
+    final bool isInOpenChat = openChatPartner != null && normalized['from'] == openChatPartner;
     final newItem = <String, dynamic>{
       'type': 'private',
       'data': normalized,
       'timestamp': DateTime.now().toIso8601String(),
       // Your own messages are never unread, nor is one you are looking at.
-      'isRead': isFromMe || (openChatPartner != null && normalized['from'] == openChatPartner),
+      'isRead': isFromMe || isInOpenChat,
     };
 
     inboxNotifier.value = [newItem, ...inboxNotifier.value];
-    _saveMessagesToFirestore();
+    if (isInOpenChat) socket?.emit('messages-read', {'partner': openChatPartner});
     _updateUnreadStatus();
   }
+
+  // Sent by this player, or a notice in their own name (a leader also gets
+  // their own "has cancelled the operation" message).
+  bool _isOwnMessage(dynamic data) =>
+      data is Map &&
+      (data['isFromMe'] == true || (data['from'] != null && data['from'] == statsNotifier.value['displayName']));
 
   // Update unread status. The player's own messages never count: older versions
   // of the app saved them as unread.
   void _updateUnreadStatus() {
     hasUnreadMessages.value = inboxNotifier.value.any((msg) {
       if (msg['isRead'] ?? true) return false;
-      final data = msg['data'];
-      return !(data is Map && data['isFromMe'] == true);
+      return !_isOwnMessage(msg['data']);
     });
   }
 
-  // Mark messages as read
+  // Mark messages as read. The server remembers it for the next session.
   void markAsRead({String? partner, bool announcements = false}) {
     bool changed = false;
+    final readAnnouncements = <String>[];
     inboxNotifier.value = inboxNotifier.value.map((item) {
       if (announcements && item['type'] == 'announcement' && !(item['isRead'] ?? true)) {
         item['isRead'] = true;
         changed = true;
+        readAnnouncements.add(item['id'].toString());
       } else if (partner != null && item['type'] == 'private') {
         final data = item['data'] as Map<String, dynamic>;
         final bool isFromMe = data['isFromMe'] ?? false;
@@ -921,7 +933,10 @@ socket?.on(SocketEvents.updateStats, (data) {
     }).toList();
 
     if (changed) {
-      _saveMessagesToFirestore();
+      socket?.emit('messages-read', {
+        if (partner != null) 'partner': partner,
+        if (readAnnouncements.isNotEmpty) 'announcementIds': readAnnouncements,
+      });
       _updateUnreadStatus();
     }
   }
@@ -941,7 +956,9 @@ socket?.on(SocketEvents.updateStats, (data) {
     }
     data['msg'] = updated;
     inboxNotifier.value = List<Map<String, dynamic>>.from(inboxNotifier.value);
-    if (save) _saveMessagesToFirestore();
+    if (save && response != null) {
+      socket?.emit('invite-response', {'id': data['id'].toString(), 'response': response});
+    }
   }
 
   // The invite message whose Accept is waiting for the server's answer.
@@ -1010,6 +1027,7 @@ socket?.on(SocketEvents.updateStats, (data) {
 
   // Delete message
   Future<void> deleteMessage(String id) async {
+    final isAnnouncement = inboxNotifier.value.any((m) => m['type'] == 'announcement' && m['id'] == id);
     inboxNotifier.value = inboxNotifier.value
         .where((item) {
           if (item['type'] == 'announcement') {
@@ -1019,7 +1037,7 @@ socket?.on(SocketEvents.updateStats, (data) {
           }
         })
         .toList();
-    await _saveMessagesToFirestore();
+    socket?.emit('delete-message', {'id': id, 'announcement': isAnnouncement});
     _updateUnreadStatus();
   }
 
@@ -1034,25 +1052,12 @@ socket?.on(SocketEvents.updateStats, (data) {
           return msgPartner != partner;
         })
         .toList();
-    await _saveMessagesToFirestore();
+    socket?.emit('delete-conversation', {'partner': partner});
     _updateUnreadStatus();
   }
 
-  Future<void> _saveMessagesToFirestore() async {
-    if (_currentEmail == null) return;
-    try {
-      final fullList = inboxNotifier.value
-          .map((m) => Map<String, dynamic>.from(m))
-          .toList();
-
-      await FirebaseFirestore.instance
-          .collection('players')
-          .doc(_currentEmail)
-          .set({'messages': fullList}, SetOptions(merge: true));
-    } catch (e) {
-      print('Error saving messages: $e');
-    }
-  }
+  // The address Firebase uses to send notifications to this phone
+  void savePushToken(String token) => socket?.emit('push-token', {'token': token});
 
   void robBank() => socket?.emit(SocketEvents.robBank);
   void sendMessage(String msg) {

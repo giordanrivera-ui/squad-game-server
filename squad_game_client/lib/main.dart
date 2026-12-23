@@ -436,6 +436,7 @@ _socketService.socket?.on('loot-decision-result', (data) {
     if (_playerLoaded || !mounted || _socketService.loginStatus.value != LoginStatus.ready) return;
     setState(() => _playerLoaded = true);
     _socketService.inGame.value = true;
+    if (isMobilePlatform) _savePushToken();
   }
 
   // From the loading screen, when the server refused the login
@@ -444,6 +445,17 @@ _socketService.socket?.on('loot-decision-result', (data) {
     _socketService.disconnect();
     await FirebaseAuth.instance.signOut();
     navigator.pushReplacement(MaterialPageRoute(builder: (_) => AuthScreen()));
+  }
+
+  // Tells the server where to send this phone's notifications. Only once logged
+  // in, because the server ignores it before that.
+  Future<void> _savePushToken() async {
+    try {
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token != null) _socketService.savePushToken(token);
+    } catch (e) {
+      print('Could not get the notification token: $e');
+    }
   }
 
   // Set up the bell for notes
@@ -521,15 +533,7 @@ _socketService.socket?.on('loot-decision-result', (data) {
 
     // Push notifications are Android/iOS only (web needs a separate setup).
     if (isMobilePlatform) {
-      // Get special key for push notes and save it
       FirebaseMessaging.instance.requestPermission();
-      FirebaseMessaging.instance.getToken().then((token) {
-        if (token != null) {
-          FirebaseFirestore.instance.collection('players').doc(user.email).update({
-            'fcmTokens': FieldValue.arrayUnion([token])
-          });
-        }
-      });
       // Join the big announcement group
       FirebaseMessaging.instance.subscribeToTopic('announcements');
     }
