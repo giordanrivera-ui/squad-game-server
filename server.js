@@ -80,6 +80,11 @@ function recalculateOverallPower(p) {
   return p;
 }
 
+// ==================== EQUIPMENT SLOTS ====================
+// The only player fields equip/unequip may change. The app sends the slot name,
+// so without this check a fake request could overwrite any field (e.g. prison time).
+const EQUIPMENT_SLOTS = ['weapon', 'headwear', 'armor', 'footwear'];
+
 // ==================== ONLINE LIST HELPER ====================
 function removeFromOnlineList(displayName) {
   if (!displayName) return;
@@ -962,63 +967,75 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
   
   socket.on('equip-armor', async (data) => { // Equip armor
     const email = socket.data.email;
-    if (!email || typeof data.slot !== 'string' || typeof data.item !== 'object') return;
+    const slot = data?.slot;
+    const item = data?.item;
+    if (!email || !EQUIPMENT_SLOTS.includes(slot) || item?.type !== slot) return;
 
     const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
+    try {
+      // In a transaction, so it can't undo something saved at the same moment
+      // (like being sent to prison).
+      const player = await db.runTransaction(async (t) => {
+        const doc = await t.get(docRef);
+        if (!doc.exists) return null;
 
-    let p = doc.data();
-    const slot = data.slot;
-    const item = data.item;
+        let p = doc.data();
 
-    if (item.type !== slot) return;
+        if (p[slot]) {
+          p.inventory.push(p[slot]);
+          p.defense -= p[slot].defense || 0;
+        }
 
-    if (p[slot] !== null) {
-      p.inventory.push(p[slot]);
-      p.defense -= p[slot].defense || 0;
+        p[slot] = item;
+        p.defense += item.defense || 0;
+
+        // Marksmanship bonus only applies to weapons
+        if (slot === 'weapon') {
+          p = recalculateOverallPower(p);
+        }
+
+        const index = p.inventory.findIndex(i => i.name === item.name && i.type === item.type);
+        if (index !== -1) {
+          p.inventory.splice(index, 1);
+        }
+
+        t.set(docRef, p);
+        return p;
+      });
+      if (player) socket.emit('update-stats', prepareForClient(player));
+    } catch (err) {
+      console.error('[EQUIP] Failed:', err);
     }
-
-    p[slot] = item;
-    p.defense += item.defense || 0;
-
-    // Marksmanship bonus only applies to weapons
-    if (slot === 'weapon') {
-      p = recalculateOverallPower(p);
-    }
-
-    const index = p.inventory.findIndex(i => i.name === item.name && i.type === item.type);
-    if (index !== -1) {
-      p.inventory.splice(index, 1);
-    }
-
-    await docRef.set(p);
-    socket.emit('update-stats', prepareForClient(p));
   });
 
   socket.on('unequip-armor', async (data) => {
     const email = socket.data.email;
-    if (!email || typeof data.slot !== 'string') return;
+    const slot = data?.slot;
+    if (!email || !EQUIPMENT_SLOTS.includes(slot)) return;
 
     const docRef = db.collection('players').doc(email);
-    const doc = await docRef.get();
-    if (!doc.exists) return;
+    try {
+      const player = await db.runTransaction(async (t) => {
+        const doc = await t.get(docRef);
+        if (!doc.exists) return null;
 
-    let p = doc.data();
-    const slot = data.slot;
-
-    if (p[slot] !== null) {
-      const equipped = p[slot];
-      p.inventory.push(equipped);
-      p.defense -= equipped.defense || 0;
-      p[slot] = null;
-      if (slot === 'weapon') {
-        p.overallPower = 0;   // Remove weapon → no bonus
-      }
+        const p = doc.data();
+        const equipped = p[slot];
+        if (equipped) {
+          p.inventory.push(equipped);
+          p.defense -= equipped.defense || 0;
+          p[slot] = null;
+          if (slot === 'weapon') {
+            p.overallPower = 0;   // Remove weapon → no bonus
+          }
+          t.set(docRef, p);
+        }
+        return p;
+      });
+      if (player) socket.emit('update-stats', prepareForClient(player));
+    } catch (err) {
+      console.error('[UNEQUIP] Failed:', err);
     }
-
-    await docRef.set(p);
-    socket.emit('update-stats', prepareForClient(p));
   });
 
   socket.on('buy-property', async (propertyName) => {await handleBuyProperty(db, socket, propertyName);});
