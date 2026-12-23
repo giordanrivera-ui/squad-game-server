@@ -2,7 +2,8 @@
 /**
  * Playing blackjack against a table owned by another player.
  *
- * - The player bets up to what the table can pay. The bet leaves their balance and
+ * - The player bets up to what the table can pay, and no more than the owner's max bet
+ *   if there is one. The bet leaves their balance and
  *   the table sets the same amount aside, so the owner can't withdraw it mid-game.
  * - Win: the player gets double the bet. Tie: the bet back. Loss: the table keeps it.
  * - A player whose win leaves the table with nothing becomes its owner.
@@ -105,6 +106,7 @@ function settle(game, { outcome, reason }, p, table, email, present) {
       table.ownerEmail = email;
       table.ownerName = p.displayName;
       table.claimedAt = Date.now();
+      table.maxBet = null; // the old owner's limit
     }
   }
   return { outcome, reason, payout, becameOwner };
@@ -134,6 +136,9 @@ async function startGame(db, email, { location, amount } = {}, locations) {
     if (p.location !== location) throw new BlackjackError(`You are no longer in ${location}.`);
     if (!table?.ownerEmail) throw new BlackjackError('This table has no owner to play against.');
     if (table.ownerEmail === email) throw new BlackjackError('You cannot play at your own table.');
+    if (table.maxBet && amount > table.maxBet) {
+      throw new BlackjackError(`The highest bet allowed at this table is $${table.maxBet.toLocaleString('en-US')}.`);
+    }
     if (amount > (table.balance || 0)) throw new BlackjackError("The table doesn't have enough money for that bet.");
     if (amount > getAvailableBalance(p)) throw new BlackjackError("You don't have that much money available.");
 

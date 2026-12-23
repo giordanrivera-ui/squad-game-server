@@ -8,6 +8,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'socket_service.dart';
 import 'constants.dart';
 import 'loading_screen.dart';
+import 'reconnect_cover.dart';
 import 'dart:async';
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'rescue_celebration_overlay.dart';
@@ -96,12 +97,26 @@ Future<void> _initMobileOnlyServices() async {
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 }
 
+final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
+// From the reconnect cover, when the server refused the login
+Future<void> _loginAgainFromCover() async {
+  SocketService().disconnect();
+  await FirebaseAuth.instance.signOut();
+  _navigatorKey.currentState?.pushAndRemoveUntil(
+    MaterialPageRoute(builder: (_) => AuthScreen()),
+    (_) => false,
+  );
+}
+
 class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Squad Game',
       debugShowCheckedModeBanner: false,
+      navigatorKey: _navigatorKey,
+      builder: (_, child) => ReconnectCover(onLoginAgain: _loginAgainFromCover, child: child!),
       home: AuthWrapper(),
     );
   }
@@ -420,6 +435,7 @@ _socketService.socket?.on('loot-decision-result', (data) {
   void _onLoginStatus() {
     if (_playerLoaded || !mounted || _socketService.loginStatus.value != LoginStatus.ready) return;
     setState(() => _playerLoaded = true);
+    _socketService.inGame.value = true;
   }
 
   // From the loading screen, when the server refused the login
@@ -1528,6 +1544,7 @@ void _showPeterSighting() {
 
   @override
   void dispose() {
+    _socketService.inGame.value = false;
     _socketService.loginStatus.removeListener(_onLoginStatus);
     _socketService.needsNewName.removeListener(_handleNeedsNewName);
     cooldownTimer?.cancel();
@@ -1561,13 +1578,9 @@ void _showPeterSighting() {
     if (state == AppLifecycleState.resumed) {
       AudioService().resume();
       SocketService().claimIncome();  // Claim when app resumes
-      if (!_playerLoaded) {
-        _socketService.retryLogin(); // the app was left while still loading
-      } else if (!_socketService.isConnected.value) {
-        final user = FirebaseAuth.instance.currentUser;
-        if (user != null) {
-          _socketService.connect(user.email!, user.displayName ?? 'Anonymous');  // NEW: Reconnect if needed
-        }
+      // The app was left while still loading, or it disconnected in the background
+      if (!_playerLoaded || !_socketService.isConnected.value) {
+        _socketService.retryLogin();
       }
     } else if (state == AppLifecycleState.paused) {
       AudioService().pause();

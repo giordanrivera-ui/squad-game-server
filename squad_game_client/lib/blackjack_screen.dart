@@ -242,10 +242,35 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
     });
   }
 
+  // The owner's limit per game
+  Future<void> _setMaxBet() async {
+    final location = _table?['location'];
+    final int? current = (_table?['maxBet'] as num?)?.toInt();
+    final amount = await showDialog<int>(
+      context: context,
+      builder: (_) => _AmountDialog(
+        title: 'Set the max bet',
+        info: 'The most a player can bet in one game.\nNow: ${current == null ? 'No limit' : _money.format(current)}',
+        action: 'Save',
+        allLabel: current == null ? null : 'Remove the limit',
+        allResult: 0,
+        max: 999999999999,
+        tooMuch: 'That is too much',
+        hint: (amount) => 'You can lose up to ${_money.format(amount)} per game.',
+      ),
+    );
+    if (amount == null || !mounted) return;
+    setState(() => _busy = true);
+    SocketService().socket?.emit('blackjack-max-bet', {'location': location, 'maxBet': amount == 0 ? null : amount});
+  }
+
   Future<void> _bet() async {
     final location = _table?['location'];
     final int balance = (SocketService().statsNotifier.value['balance'] as num? ?? 0).floor();
-    final int tableMax = (_table?['balance'] as num? ?? 0).floor();
+    final int tableBalance = (_table?['balance'] as num? ?? 0).floor();
+    final int? maxBet = (_table?['maxBet'] as num?)?.toInt();
+    final bool limited = maxBet != null && maxBet < tableBalance;
+    final int tableMax = limited ? maxBet : tableBalance;
     final amount = await showDialog<int>(
       context: context,
       builder: (_) => _AmountDialog(
@@ -254,7 +279,10 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
         action: 'Confirm bet',
         allLabel: 'Bet the most I can',
         max: balance < tableMax ? balance : tableMax,
-        tooMuch: balance < tableMax ? "You don't have that much money" : "The table can't pay that much",
+        tooMuch: balance < tableMax ? "You don't have that much money"
+            : limited
+                ? "That's above this table's max bet"
+                : "The table can't pay that much",
         hint: (amount) => 'If you win, you receive ${_money.format(amount * 2)}.',
       ),
     );
@@ -340,6 +368,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
 
   Widget _buildMyTable(String location, int balance) {
     final int inPlay = (_table?['inPlay'] as num? ?? 0).floor();
+    final num? maxBet = _table?['maxBet'] as num?;
     return Column(
       children: [
         _message('You own the blackjack table in $location.'),
@@ -364,6 +393,12 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
             style: TextStyle(color: Colors.orangeAccent, fontSize: 16),
           ),
         ],
+        const SizedBox(height: 16),
+        Text(
+          'Max bet: ${maxBet == null ? 'No limit' : _money.format(maxBet)}',
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+        ),
         const SizedBox(height: 24),
         Wrap(
           spacing: 12,
@@ -372,6 +407,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
           children: [
             _button('Deposit', _busy ? null : () => _moveMoney(deposit: true), width: 150),
             _button('Withdraw', _busy || balance == 0 ? null : () => _moveMoney(deposit: false), width: 150),
+            _button('Set max bet', _busy ? null : _setMaxBet, width: 150),
           ],
         ),
       ],
@@ -631,7 +667,8 @@ class _AmountDialog extends StatefulWidget {
   final String title;
   final String info;
   final String action;
-  final String allLabel;
+  final String? allLabel; // the shortcut button under the amount; null = none
+  final int? allResult; // if set, the shortcut closes with this instead of filling in max
   final int max;
   final String tooMuch; // shown when the amount is above max
   final String Function(int amount)? hint; // shown under a valid amount
@@ -641,6 +678,7 @@ class _AmountDialog extends StatefulWidget {
     required this.info,
     required this.action,
     required this.allLabel,
+    this.allResult,
     required this.max,
     required this.tooMuch,
     this.hint,
@@ -691,10 +729,15 @@ class _AmountDialogState extends State<_AmountDialog> {
               ),
               onChanged: (_) => setState(() {}),
             ),
-            TextButton(
-              onPressed: widget.max > 0 ? () => setState(() => _controller.text = '${widget.max}') : null,
-              child: Text(widget.allLabel),
-            ),
+            if (widget.allLabel != null)
+              TextButton(
+                onPressed: widget.allResult != null
+                    ? () => Navigator.pop(context, widget.allResult)
+                    : widget.max > 0
+                        ? () => setState(() => _controller.text = '${widget.max}')
+                        : null,
+                child: Text(widget.allLabel!),
+              ),
           ],
         ),
       ),

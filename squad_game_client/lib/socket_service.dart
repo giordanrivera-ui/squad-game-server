@@ -27,7 +27,11 @@ class SocketService {
     if (loginStatus.value == LoginStatus.waiting) loginStatus.value = reason;
   }
 
-  /// Connects and logs in again from the loading screen. It keeps the same
+  // True while the game itself is open (after loading). The reconnect cover
+  // only appears then.
+  final ValueNotifier<bool> inGame = ValueNotifier(false);
+
+  /// Connects and logs in again after a lost or failed connection. It keeps the same
   /// socket, so everything already listening to it keeps working.
   void retryLogin() {
     loginStatus.value = LoginStatus.waiting;
@@ -792,8 +796,14 @@ socket?.on(SocketEvents.updateStats, (data) {
         await _emitRegister();
       });
 
-      socket?.onDisconnect((_) {
+      socket?.onDisconnect((reason) {
         isConnected.value = false;
+        // Not logged in any more. The library doesn't reconnect by itself when
+        // the server closed the connection, so the cover has to retry then.
+        if (loginStatus.value == LoginStatus.ready) {
+          loginStatus.value =
+              reason == 'io server disconnect' ? LoginStatus.unreachable : LoginStatus.waiting;
+        }
         devUnlocked.value = false;
         print('❌ Disconnected from server');
       });

@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient } = require('./utils');
+const { getAvailableBalance, cleanupExpiredCrimeFreeze, hasAdvancedBookkeeping, prepareForClient } = require('./utils');
 
 // ==================== VEHICLE MASTER LIST (SERVER-AUTHORITATIVE) ====================
 const vehicleTemplates = [
@@ -23,56 +23,75 @@ function handleRequestVehicles(socket) {
 }
 
 // ==================== PURCHASE VEHICLES (SECURE SERVER VALIDATION) ====================
+// The app only says which vehicles it wants. The price and the vehicle itself
+// always come from vehicleTemplates, never from the app.
 async function handlePurchaseVehicles(db, socket, data) {
   const email = socket.data.email;
-  if (!email || !Array.isArray(data.items) || typeof data.totalCost !== 'number') {
+  if (!email || !Array.isArray(data?.items) || data.items.length === 0) {
     socket.emit('purchase-result', { success: false, message: 'Invalid request' });
     return;
   }
 
-  const docRef = db.collection('players').doc(email);
-  const doc = await docRef.get();
-  if (!doc.exists) return;
-
-  let p = doc.data();
-
-  // Clean up expired crime freeze data if needed
-  const wasCleaned = cleanupExpiredCrimeFreeze(p);
-  if (wasCleaned) {
-    await docRef.set(p);
-  }
-
-  // 1. Check balance
-  const availableBalance = getAvailableBalance(p);
-  if (availableBalance < data.totalCost) {
-    socket.emit('purchase-result', { success: false, message: 'Not enough money (some funds may be temporarily frozen)' });
-    return;
-  }
-
-  // 2. Validate every vehicle against server master list
+  const vehicles = [];
+  let totalCost = 0;
   for (const item of data.items) {
-    const template = vehicleTemplates.find(v => v.name === item.name);
-    if (!template || template.cost !== item.cost) {
+    const template = vehicleTemplates.find(v => v.name === item?.name);
+    if (!template) {
       socket.emit('purchase-result', { success: false, message: 'Invalid vehicle data' });
       return;
     }
+    totalCost += template.cost;
+    vehicles.push({ ...template, health: 100, type: 'vehicle' });
   }
 
-  // 3. Add health: 100 to every purchased vehicle
-  const vehiclesWithHealth = data.items.map(item => ({
-    ...item,
-    health: 100,           // ← NEW: Default health for every vehicle
-    type: 'vehicle'
-  }));
+  // The player saw a different price than the server's: don't charge them.
+  if (data.totalCost !== totalCost) {
+    console.warn(`[VEHICLES] Purchase refused for ${email}: app total ${data.totalCost}, real total ${totalCost}`);
+    socket.emit('purchase-result', { success: false, message: 'Invalid vehicle data' });
+    return;
+  }
 
-  await logTransaction(socket, -data.totalCost, 'Vehicles Purchased', p, docRef);
-  p.balance -= data.totalCost;
-  p.inventory = p.inventory.concat(vehiclesWithHealth);
+  const docRef = db.collection('players').doc(email);
 
-  await docRef.set(p);
-  socket.emit('update-stats', prepareForClient(p));
+  try {
+    const p = await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(docRef);
+      if (!doc.exists) throw new Error('PLAYER_NOT_FOUND');
 
-  socket.emit('purchase-result', { success: true, message: 'Vehicles purchased!' });
+      const player = doc.data();
+      cleanupExpiredCrimeFreeze(player);
+      if (getAvailableBalance(player) < totalCost) throw new Error('INSUFFICIENT_FUNDS');
+
+      player.balance -= totalCost;
+      player.inventory = (Array.isArray(player.inventory) ? player.inventory : []).concat(vehicles);
+      transaction.set(docRef, player);
+
+      transaction.set(docRef.collection('transactions').doc(), {
+        amount: -totalCost,
+        description: 'Vehicles Purchased',
+        balanceAfter: Math.round(player.balance),
+        timestamp: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return player;
+    });
+
+    socket.emit('update-stats', prepareForClient(p));
+    const txPayload = {
+      amount: -totalCost,
+      description: 'Vehicles Purchased',
+      balanceAfter: Math.round(p.balance),
+    };
+    if (hasAdvancedBookkeeping(p)) txPayload.timestamp = Date.now();
+    socket.emit('new-transaction', txPayload);
+    socket.emit('purchase-result', { success: true, message: 'Vehicles purchased!' });
+  } catch (err) {
+    if (err.message === 'INSUFFICIENT_FUNDS') {
+      socket.emit('purchase-result', { success: false, message: 'Not enough money (some funds may be temporarily frozen)' });
+    } else {
+      console.error('[VEHICLES] Purchase failed:', err);
+      socket.emit('purchase-result', { success: false, message: 'Purchase failed. Please try again.' });
+    }
+  }
 }
 
 module.exports = {

@@ -10,7 +10,10 @@
  * - Other players can play against the table (see blackjackGame.js). Whoever wins
  *   its last money becomes the owner.
  *
- * Table doc: { ownerEmail, ownerName, claimedAt, balance, reserved }
+ * - The owner can set the highest bet allowed per game. A new owner starts without one.
+ *
+ * Table doc: { ownerEmail, ownerName, claimedAt, balance, reserved, maxBet }
+ *   maxBet: the owner's limit per game; missing or null = no limit
  *   reserved: money set aside for games being played (not part of balance)
  */
 
@@ -29,8 +32,9 @@ async function getTable(db, email) {
     location,
     ownerName: table?.ownerEmail ? table.ownerName : null,
     isMine,
-    // The owner's money, and for others the most they can bet
+    // The owner's money. Others can bet up to this, or up to maxBet if that is lower.
     balance: table?.ownerEmail ? table.balance || 0 : 0,
+    maxBet: table?.ownerEmail ? table.maxBet || null : null,
     ...(isMine && { inPlay: table.reserved || 0 }),
     game: game ? gameView(game) : null, // the game this player is in the middle of
   };
@@ -84,11 +88,27 @@ async function moveTableMoney(db, socket, email, { location, action, amount } = 
   };
 }
 
+// maxBet: whole dollars, or null for no limit. Games already going are not affected.
+async function setMaxBet(db, email, { location, maxBet } = {}, locations) {
+  if (!locations.includes(location)) throw new BlackjackError('There is no blackjack table here.');
+  if (maxBet !== null && (!Number.isSafeInteger(maxBet) || maxBet < 1)) {
+    throw new BlackjackError('Enter a whole dollar amount of at least $1.');
+  }
+  await db.runTransaction(async (t) => {
+    const p = (await t.get(db.collection('players').doc(email))).data();
+    const table = (await t.get(tableRef(db, location))).data();
+    if (!p || p.dead) throw new BlackjackError('You cannot do that right now.');
+    if (table?.ownerEmail !== email) throw new BlackjackError('You do not own this table.');
+    if (p.location !== location) throw new BlackjackError(`You are no longer in ${location}.`);
+    t.update(tableRef(db, location), { maxBet });
+  });
+}
+
 // Called when a player dies.
 async function releaseTablesOf(db, email, io = null) {
   const owned = await db.collection('blackjackTables').where('ownerEmail', '==', email).get();
   for (const doc of owned.docs) {
-    await doc.ref.update({ ownerEmail: null, ownerName: null, claimedAt: null, balance: 0, reserved: 0 });
+    await doc.ref.update({ ownerEmail: null, ownerName: null, claimedAt: null, balance: 0, reserved: 0, maxBet: null });
     if (io) io.emit('blackjack-table-changed', { location: doc.id });
   }
 }
@@ -127,6 +147,17 @@ function registerBlackjackHandlers(io, socket, { db, locations }) {
     }
   });
 
+  socket.on('blackjack-max-bet', async (data) => {
+    const email = socket.data.email;
+    if (!email) return;
+    try {
+      await setMaxBet(db, email, data ?? {}, locations);
+      io.emit('blackjack-table-changed', { location: data.location }); // everyone looking at it, including the owner
+    } catch (err) {
+      await fail(err, 'Could not change the max bet. Please try again.');
+    }
+  });
+
   socket.on('blackjack-bet', async (data) => {
     const email = socket.data.email;
     if (!email) return;
@@ -162,4 +193,4 @@ function registerBlackjackHandlers(io, socket, { db, locations }) {
   });
 }
 
-module.exports = { registerBlackjackHandlers, getTable, claimTable, moveTableMoney, releaseTablesOf };
+module.exports = { registerBlackjackHandlers, getTable, claimTable, moveTableMoney, setMaxBet, releaseTablesOf };
