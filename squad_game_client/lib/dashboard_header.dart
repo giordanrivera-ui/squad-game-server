@@ -36,6 +36,11 @@ class DashboardHeader extends StatelessWidget {
     final int maxHealth = stats['maxHealth'] ?? 100;
     final double healthPercent = (currentHealth / maxHealth).clamp(0.0, 1.0);
 
+    // BPC-157: temporary extra max health
+    final int boostSeconds =
+        (((stats['maxHealthBoostEndTime'] as num? ?? 0) - SocketService().currentServerTime) / 1000).ceil();
+    final bool hasHealthBoost = boostSeconds > 0;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -194,9 +199,12 @@ class DashboardHeader extends StatelessWidget {
                   ),
 
                   // Status indicators (Stamina + Healing)
-                  if (stats['hasBrokenBone'] == true || hasEnhancedStamina || hasHealing)
-                    Padding(
+                  if (stats['hasBrokenBone'] == true || hasEnhancedStamina || hasHealing || hasHealthBoost)
+                    Flexible(
+                      child: Padding(
                       padding: const EdgeInsets.only(left: 8),
+                      child: FittedBox(
+                      fit: BoxFit.scaleDown, // all of them at once don't fit on a small phone
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -261,7 +269,34 @@ class DashboardHeader extends StatelessWidget {
                                 ],
                               ),
                             ),
+
+                          // BPC-157
+                          if (hasHealthBoost)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 8),
+                              child: Tooltip(
+                                message: 'BPC-157 active\n+${stats['maxHealthBoost']} max health',
+                                waitDuration: const Duration(milliseconds: 400),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.favorite, color: Colors.lightBlueAccent, size: 20),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '${boostSeconds ~/ 60}:${(boostSeconds % 60).toString().padLeft(2, '0')}',
+                                      style: const TextStyle(
+                                        color: Colors.lightBlueAccent,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                         ],
+                      ),
+                      ),
                       ),
                     ),
                 ],

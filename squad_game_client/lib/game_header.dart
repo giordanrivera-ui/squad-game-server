@@ -32,6 +32,10 @@ class _GameHeaderState extends State<GameHeader> {
   bool _hasHealing = false;
   String _healingTimeRemaining = '';
 
+  // BPC-157: temporary extra max health
+  int _boostSeconds = 0;
+  bool get _hasBoost => _boostSeconds > 0;
+
   @override
   void initState() {
     super.initState();
@@ -56,7 +60,9 @@ class _GameHeaderState extends State<GameHeader> {
       _updateHealingTime(healingEndTime);
     }
 
-    final shouldHaveSpecial = _hasStamina || _hasHealing;
+    _updateBoostTime();
+
+    final shouldHaveSpecial = _hasStamina || _hasHealing || _hasBoost;
 
     if (shouldHaveSpecial) {
       if (_cycleTimer == null || !_cycleTimer!.isActive) {
@@ -84,6 +90,12 @@ class _GameHeaderState extends State<GameHeader> {
     if (mounted) {
       setState(() => _staminaTimeRemaining = '$minutes:${seconds.toString().padLeft(2, '0')}');
     }
+  }
+
+  void _updateBoostTime() {
+    final end = widget.statsNotifier.value['maxHealthBoostEndTime'] as num? ?? 0;
+    final seconds = ((end - SocketService().currentServerTime) / 1000).ceil();
+    if (mounted) setState(() => _boostSeconds = seconds > 0 ? seconds : 0);
   }
 
   void _updateHealingTime(int endTime) {
@@ -124,6 +136,7 @@ class _GameHeaderState extends State<GameHeader> {
         final healingEnd = stats['healingEndTime'] as int?;
         if (healingEnd != null) _updateHealingTime(healingEnd);
       }
+      if (_hasBoost) _updateBoostTime();
     });
   }
 
@@ -145,7 +158,7 @@ class _GameHeaderState extends State<GameHeader> {
         final maxHealth = stats['maxHealth'] ?? 100;
         final bullets = stats['bullets'] ?? 0;
 
-        final bool shouldShowSpecial = (_hasStamina || _hasHealing) && _showSpecial;
+        final bool shouldShowSpecial = (_hasStamina || _hasHealing || _hasBoost) && _showSpecial;
 
         return Container(
           width: double.infinity,
@@ -220,9 +233,13 @@ class _GameHeaderState extends State<GameHeader> {
       children: [
         if (_hasHealing) ...[
           _buildHealingDisplay(),
-          if (_hasStamina) const SizedBox(width: 14),
+          if (_hasStamina || _hasBoost) const SizedBox(width: 14),
         ],
-        if (_hasStamina) _buildStaminaDisplay(),
+        if (_hasStamina) ...[
+          _buildStaminaDisplay(),
+          if (_hasBoost) const SizedBox(width: 14),
+        ],
+        if (_hasBoost) _buildBoostDisplay(),
       ],
     );
   }
@@ -234,6 +251,20 @@ class _GameHeaderState extends State<GameHeader> {
         const Icon(Icons.local_hospital, color: Colors.green, size: 20),
         const SizedBox(width: 6),
         Text(_healingTimeRemaining, style: const TextStyle(color: Colors.green, fontSize: 15, fontWeight: FontWeight.bold)),
+      ],
+    );
+  }
+
+  Widget _buildBoostDisplay() {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.favorite, color: Colors.lightBlueAccent, size: 20),
+        const SizedBox(width: 6),
+        Text(
+          '${_boostSeconds ~/ 60}:${(_boostSeconds % 60).toString().padLeft(2, '0')}',
+          style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 15, fontWeight: FontWeight.bold),
+        ),
       ],
     );
   }

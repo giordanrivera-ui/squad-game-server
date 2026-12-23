@@ -28,7 +28,8 @@ function updateMaxHealth(player) {
   const previousMax = player.maxHealth || BASE_MAX_HEALTH;
 
   const tier = MAX_HEALTH_BY_STRENGTH.find(t => strength >= t.minStrength);
-  player.maxHealth = tier ? tier.maxHealth : BASE_MAX_HEALTH;
+  player.maxHealth = (tier ? tier.maxHealth : BASE_MAX_HEALTH)
+    + (player.maxHealthBoost || 0); // temporary, from BPC-157 (use_bpc157.js)
 
   // Top up current health when max health increases
   if (player.maxHealth > previousMax) {

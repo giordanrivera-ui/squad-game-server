@@ -78,6 +78,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
     SocketService().socket?.on('time', _handleUpdateTime);
     SocketService().socket?.on('sell-result', _handleSellResult);
     SocketService().socket?.on('use-epinephrine-result', _handleUseResult);
+    SocketService().socket?.on('use-bpc157-result', _handleUseResult);
     SocketService().socket?.on('sell-ban-ad-authorized', _onBanAdAuthorized);
     SocketService().socket?.on('sell-ban-ad-result', _onBanAdResult);
   }
@@ -88,6 +89,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
     SocketService().socket?.off('time', _handleUpdateTime);
     SocketService().socket?.off('sell-result', _handleSellResult);
     SocketService().socket?.off('use-epinephrine-result', _handleUseResult);
+    SocketService().socket?.off('use-bpc157-result', _handleUseResult);
     SocketService().socket?.off('sell-ban-ad-authorized', _onBanAdAuthorized);
     SocketService().socket?.off('sell-ban-ad-result', _onBanAdResult);
     _banTimer?.cancel();
@@ -298,10 +300,15 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
 
   // ==================== GROUPING ====================
 
-  // Epinephrine solution is grouped by quality; everything else by name.
+  static const String _epinephrine = 'Epinephrine solution';
+  static const String _bpc157 = 'BPC-157';
+
+  // Items whose quality matters: each quality has its own square and picture.
+  bool _hasQualities(dynamic name) => name == _epinephrine || name == _bpc157;
+
   String _groupKeyFor(dynamic item) {
     final name = item['name'] as String;
-    if (name == 'Epinephrine solution') return '$name-Q${item['quality'] ?? 1}';
+    if (_hasQualities(name)) return '$name-Q${item['quality'] ?? 1}';
     return name;
   }
 
@@ -481,7 +488,8 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
 
   String _imagePathFor(Map<String, dynamic> item) {
     final name = item['name'] as String? ?? '';
-    if (name == 'Epinephrine solution') return 'assets/epinephrine_${item['quality'] ?? 1}.png';
+    if (name == _epinephrine) return 'assets/epinephrine_${item['quality'] ?? 1}.png';
+    if (name == _bpc157) return 'assets/bpc157_${item['quality'] ?? 1}.png';
     return 'assets/$name.jpg';
   }
 
@@ -516,7 +524,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
 
   String _displayName(Map<String, dynamic> item) {
     final name = item['name'] as String? ?? 'Unknown';
-    if (name == 'Epinephrine solution') return '$name (Q${item['quality'] ?? 1})';
+    if (_hasQualities(name)) return '$name (Q${item['quality'] ?? 1})';
     return name;
   }
 
@@ -631,14 +639,14 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
                     if (_useChance(item) != null) ...[
                       Expanded(
                         child: ElevatedButton.icon(
-                          onPressed: _isFrozen(item) || _staminaActive
+                          onPressed: _isFrozen(item) || _effectActive(item)
                               ? null
                               : () {
                                   Navigator.pop(sheetContext);
                                   _confirmUse(item);
                                 },
-                          icon: const Icon(Icons.bolt),
-                          label: Text(_staminaActive ? 'Already active' : 'Use'),
+                          icon: Icon(item['name'] == _bpc157 ? Icons.favorite : Icons.bolt),
+                          label: Text(_effectActive(item) ? 'Already active' : 'Use'),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: Colors.green[700],
                             foregroundColor: Colors.white,
@@ -681,22 +689,32 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
 
   String _capitalize(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
 
-  // ==================== USING EPINEPHRINE ====================
+  // ==================== USING EPINEPHRINE AND BPC-157 ====================
+
+  // Chances and effects of this item, from the server.
+  Map<String, dynamic> _useRules(Map<String, dynamic> item) => switch (item['name']) {
+        _epinephrine => SocketService().epinephrineUse,
+        _bpc157 => SocketService().bpc157Use,
+        _ => const {},
+      };
 
   // Chance (0-1) that using this item works, or null if it can't be used.
   double? _useChance(Map<String, dynamic> item) {
-    if (item['name'] != 'Epinephrine solution') return null;
-    final chances = SocketService().epinephrineUse['successChance'];
+    final chances = _useRules(item)['successChance'];
     return chances is Map ? (chances['${item['quality'] ?? 1}'] as num?)?.toDouble() : null;
   }
 
-  bool get _staminaActive =>
-      ((_stats['enhancedStaminaEndTime'] as num?)?.toInt() ?? 0) > SocketService().currentServerTime;
+  // Whether an earlier one is still working.
+  bool _effectActive(Map<String, dynamic> item) {
+    final field = item['name'] == _bpc157 ? 'maxHealthBoostEndTime' : 'enhancedStaminaEndTime';
+    return ((_stats[field] as num?)?.toInt() ?? 0) > SocketService().currentServerTime;
+  }
 
   void _confirmUse(Map<String, dynamic> item) {
     final chance = _useChance(item);
     if (chance == null) return;
-    final rules = SocketService().epinephrineUse;
+    final bool isBpc157 = item['name'] == _bpc157;
+    final rules = _useRules(item);
     final int success = (chance * 100).round();
     final int damage = (rules['failDamage'] as num).toInt();
     final int health = (_stats['health'] as num?)?.toInt() ?? 100;
@@ -704,14 +722,16 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Use epinephrine?'),
+        title: Text(isBpc157 ? 'Use BPC-157?' : 'Use epinephrine?'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('$success% chance: Enhanced Stamina for ${rules['buffMinutes']} minutes '
-                  '(operation cooldowns are 3 seconds shorter).'),
+              Text(isBpc157
+                  ? '$success% chance: +${rules['maxHealthBoost']} max health for ${rules['boostMinutes']} minutes.'
+                  : '$success% chance: Enhanced Stamina for ${rules['buffMinutes']} minutes '
+                      '(operation cooldowns are 3 seconds shorter).'),
               const SizedBox(height: 10),
               Text("${100 - success}% chance: a bad reaction costs you $damage health. Armor doesn't help."),
               const SizedBox(height: 10),
@@ -734,7 +754,8 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
           ElevatedButton(
             onPressed: () {
               Navigator.pop(ctx);
-              SocketService().useEpinephrine((item['quality'] as num?)?.toInt() ?? 1);
+              final int quality = (item['quality'] as num?)?.toInt() ?? 1;
+              isBpc157 ? SocketService().useBpc157(quality) : SocketService().useEpinephrine(quality);
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: health <= damage ? Colors.red : Colors.green[700],

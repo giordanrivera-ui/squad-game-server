@@ -131,7 +131,6 @@ async function startGame(db, email, { location, amount } = {}, locations) {
 
     if (!p || p.dead || !p.displayName) throw new BlackjackError('You cannot play right now.');
     if (running.exists) throw new BlackjackError('Finish the game you are playing first.');
-    if ((p.prisonEndTime || 0) > Date.now()) throw new BlackjackError('You cannot play while in prison.');
     if (p.location !== location) throw new BlackjackError(`You are no longer in ${location}.`);
     if (!table?.ownerEmail) throw new BlackjackError('This table has no owner to play against.');
     if (table.ownerEmail === email) throw new BlackjackError('You cannot play at your own table.');

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -32,9 +34,27 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
   bool _failed = false;
   bool _busy = false;
 
+  // ---------- Dealing ----------
+  // The server sends the whole result at once. The cards are then shown one by one.
+  static const _dealGap = Duration(milliseconds: 700); // from one card to the next
+  static const _cardTime = Duration(milliseconds: 550); // one card's movement, shorter than _dealGap
+  bool _dealing = false;
+  int _shownPlayer = 0;
+  int _shownDealer = 0;
+  bool _shownHidden = false; // the dealer's face-down card
+  String? _movingCard; // "player0", "dealer1", "hidden"...: not counted in the total yet
+  bool _justSkipped = false; // a double tap on Skip must not press the next button
+  Timer? _dealTimer;
+
+  // What the bar at the top shows. The balance waits for the cards, or it would
+  // give the result away.
+  late final ValueNotifier<Map<String, dynamic>> _headerStats;
+
   @override
   void initState() {
     super.initState();
+    _headerStats = ValueNotifier(SocketService().statsNotifier.value);
+    SocketService().statsNotifier.addListener(_updateHeader);
     final socket = SocketService().socket;
     socket?.on('blackjack-table', _onTable);
     socket?.on('blackjack-game', _onGame);
@@ -52,6 +72,9 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
     socket?.off('blackjack-table-changed', _onTableChanged);
     socket?.off('blackjack-error', _onError);
     socket?.off('init', _onInit);
+    SocketService().statsNotifier.removeListener(_updateHeader);
+    _dealTimer?.cancel();
+    _headerStats.dispose();
     super.dispose();
   }
 
@@ -69,19 +92,109 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
       if (_failed) return;
       final game = data['game'];
       if (game is Map) {
-        _game = Map<String, dynamic>.from(game);
+        // Back in a game that was already going. If it's on screen, _onGame handles it.
+        if (game['id'] != _game?['id']) {
+          _stopDealing();
+          _game = Map<String, dynamic>.from(game);
+          _showAllCards();
+        }
       } else if (_game?['outcome'] == null) {
+        _stopDealing();
         _game = null; // it ended while this player was disconnected
       }
     });
+    _updateHeader();
   }
 
   void _onGame(dynamic data) {
     if (!mounted || data is! Map) return;
+    _dealTimer?.cancel();
     setState(() {
+      if (data['id'] != _game?['id']) {
+        _shownPlayer = 0;
+        _shownDealer = 0;
+        _shownHidden = false;
+      }
       _game = Map<String, dynamic>.from(data);
       _busy = false;
+      _justSkipped = false;
+      _dealing = true;
     });
+    // The bet is taken straight away, but a payout is only shown after the cards
+    final stats = SocketService().statsNotifier.value;
+    _headerStats.value = {
+      ...stats,
+      'balance': (stats['balance'] as num? ?? 0).toInt() - (data['payout'] as num? ?? 0).toInt(),
+    };
+    if (MediaQuery.of(context).disableAnimations) {
+      _finishDealing();
+    } else {
+      _dealNext();
+    }
+  }
+
+  void _updateHeader() {
+    final stats = SocketService().statsNotifier.value;
+    final bool wait = _busy || _dealing || (_game != null && _game!['outcome'] == null);
+    _headerStats.value = wait ? {...stats, 'balance': _headerStats.value['balance'] ?? stats['balance']} : stats;
+  }
+
+  // Shows the next card, or the result when there are none left.
+  void _dealNext() {
+    final int player = (_game!['player'] as List).length;
+    final int dealer = (_game!['dealer'] as List).length;
+    final bool finished = _game!['outcome'] != null;
+    setState(() {
+      if (_shownPlayer == 0) {
+        _movingCard = 'player${_shownPlayer++}';
+      } else if (_shownDealer == 0) {
+        _movingCard = 'dealer${_shownDealer++}';
+      } else if (_shownPlayer < 2) {
+        _movingCard = 'player${_shownPlayer++}';
+      } else if (!_shownHidden) {
+        _movingCard = 'hidden';
+        _shownHidden = true;
+      } else if (_shownPlayer < player) {
+        _movingCard = 'player${_shownPlayer++}';
+      } else if (finished && _shownDealer < dealer) {
+        _movingCard = 'dealer${_shownDealer++}';
+      } else {
+        _dealing = false;
+        _movingCard = null;
+      }
+    });
+    if (_dealing) {
+      _dealTimer = Timer(_dealGap, _dealNext);
+    } else {
+      _updateHeader();
+    }
+  }
+
+  void _showAllCards() {
+    _shownPlayer = (_game!['player'] as List).length;
+    _shownDealer = (_game!['dealer'] as List).length;
+    _shownHidden = true;
+  }
+
+  void _stopDealing() {
+    _dealTimer?.cancel();
+    _dealing = false;
+    _movingCard = null;
+    _justSkipped = false;
+  }
+
+  void _finishDealing() {
+    setState(() {
+      _stopDealing();
+      _showAllCards();
+    });
+    _updateHeader();
+  }
+
+  void _skipDealing() {
+    _finishDealing();
+    setState(() => _justSkipped = true);
+    _dealTimer = Timer(const Duration(milliseconds: 400), () => setState(() => _justSkipped = false));
   }
 
   void _onTableChanged(dynamic data) {
@@ -174,7 +287,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
           children: [
             // ==================== GAME HEADER ====================
             GameHeader(
-              statsNotifier: SocketService().statsNotifier,
+              statsNotifier: _headerStats,
               time: widget.time,
               onMenuPressed: widget.onMenuPressed,
             ),
@@ -264,7 +377,8 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
   // ==================== GAME ====================
   Widget _buildGame(Map<String, dynamic> game) {
     final int bet = (game['bet'] as num).toInt();
-    final bool finished = game['outcome'] != null;
+    final bool finished = game['outcome'] != null && !_dealing;
+    final bool locked = _busy || _dealing || _justSkipped;
     final bool canPlayAgain = _table != null &&
         _table!['isMine'] != true &&
         _table!['ownerName'] != null &&
@@ -274,9 +388,10 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
       children: [
         Text('Your bet: ${_money.format(bet)}', style: const TextStyle(color: Colors.white70, fontSize: 16)),
         const SizedBox(height: 16),
-        _hand('Dealer', game['dealer'] as List, game['dealerTotal'], hiddenCard: !finished),
+        _hand('Dealer', 'dealer', (game['dealer'] as List).take(_shownDealer).toList(),
+            hiddenCard: _shownHidden && _shownDealer < 2),
         const SizedBox(height: 24),
-        _hand('You', game['player'] as List, game['playerTotal']),
+        _hand('You', 'player', (game['player'] as List).take(_shownPlayer).toList()),
         const SizedBox(height: 24),
         if (finished) ...[
           ..._result(game),
@@ -286,8 +401,8 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
             runSpacing: 12,
             alignment: WrapAlignment.center,
             children: [
-              if (canPlayAgain) _button('Play again', _busy ? null : _bet, width: 150),
-              _button('Leave game', _busy ? null : () => setState(() => _game = null), width: 150),
+              if (canPlayAgain) _button('Play again', locked ? null : _bet, width: 150),
+              _button('Leave game', locked ? null : () => setState(() => _game = null), width: 150),
             ],
           ),
         ] else ...[
@@ -296,15 +411,29 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
             runSpacing: 12,
             alignment: WrapAlignment.center,
             children: [
-              _button('Hit', _busy ? null : () => _move('hit'), width: 150),
-              _button('Stand', _busy ? null : () => _move('stand'), width: 150),
+              _button('Hit', locked ? null : () => _move('hit'), width: 150),
+              _button('Stand', locked ? null : () => _move('stand'), width: 150),
             ],
           ),
           const SizedBox(height: 14),
-          const Text(
-            'Hit takes another card. Stand keeps your hand.\nYou stand automatically after 2 minutes.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white60, fontSize: 13, height: 1.4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: _dealing
+                ? OutlinedButton.icon(
+                    onPressed: _skipDealing,
+                    icon: const Icon(Icons.fast_forward),
+                    label: const Text('Skip'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Colors.white54),
+                      minimumSize: const Size(150, 48),
+                    ),
+                  )
+                : const Text(
+                    'Hit takes another card. Stand keeps your hand.\nYou stand automatically after 2 minutes.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white60, fontSize: 13, height: 1.4),
+                  ),
           ),
         ],
       ],
@@ -343,21 +472,83 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
     ];
   }
 
-  Widget _hand(String name, List cards, dynamic total, {bool hiddenCard = false}) {
+  // Same counting as the server (blackjackGame.js)
+  static int _handTotal(Iterable cards) {
+    int total = 0;
+    int aces = 0;
+    for (final card in cards) {
+      final rank = card.toString().substring(0, card.toString().length - 1);
+      if (rank == 'A') aces++;
+      total += rank == 'A' ? 11 : (int.tryParse(rank) ?? 10); // J, Q, K
+    }
+    while (total > 21 && aces > 0) {
+      total -= 10;
+      aces--;
+    }
+    return total;
+  }
+
+  // id: 'dealer' or 'player'. cards: only those already dealt on screen.
+  Widget _hand(String name, String id, List cards, {bool hiddenCard = false}) {
+    final settled = [
+      for (int i = 0; i < cards.length; i++)
+        if (_movingCard != '$id$i') cards[i],
+    ];
     return Column(
       children: [
-        Text('$name: $total', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+        Text(settled.isEmpty ? name : '$name: ${_handTotal(settled)}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          alignment: WrapAlignment.center,
-          children: [
-            for (final card in cards) _card(card.toString()),
-            if (hiddenCard) _card(null),
-          ],
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 82), // keeps its place before the first card
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
+            children: [
+              for (int i = 0; i < cards.length; i++) _dealtCard('$id$i', cards[i].toString()),
+              if (hiddenCard) _dealtCard('hidden', null),
+            ],
+          ),
         ),
       ],
+    );
+  }
+
+  // A card on the table. If it is being dealt now, it slides in face down and turns
+  // over. The dealer's second card is already there and only turns over.
+  Widget _dealtCard(String id, String? card) {
+    if (_movingCard != id) return _card(card);
+    final bool slides = id != 'dealer1';
+    return TweenAnimationBuilder<double>(
+      key: ValueKey('${_game?['id']}$id'),
+      tween: Tween(begin: 0, end: 1),
+      duration: _cardTime,
+      onEnd: () {
+        if (mounted && _movingCard == id) setState(() => _movingCard = null);
+      },
+      builder: (context, t, _) {
+        final double slide = slides ? Curves.easeOutCubic.transform((t / 0.6).clamp(0.0, 1.0)) : 1;
+        final double turn = slides ? ((t - 0.6) / 0.4).clamp(0.0, 1.0) : t;
+        final bool faceUp = card != null && turn >= 0.5;
+        // Turns to its edge, then back flat showing the other side
+        final double angle = card == null ? 0 : (turn < 0.5 ? turn : 1 - turn) * math.pi;
+        return Opacity(
+          opacity: (slide * 3).clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(140 * (1 - slide), -220 * (1 - slide)),
+            child: Transform.rotate(
+              angle: 0.8 * (1 - slide),
+              child: Transform(
+                alignment: Alignment.center,
+                transform: Matrix4.identity()
+                  ..setEntry(3, 2, 0.002)
+                  ..rotateY(angle),
+                child: _card(faceUp ? card : null),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 

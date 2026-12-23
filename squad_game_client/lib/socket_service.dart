@@ -245,6 +245,9 @@ class SocketService {
   /// server (`init`). use_epinephrine.js is the only copy of the numbers.
   Map<String, dynamic> epinephrineUse = {};
 
+  /// The same for BPC-157 (use_bpc157.js).
+  Map<String, dynamic> bpc157Use = {};
+
   /// Chance (0-1) that this player is caught in an op of this [level] ('low',
   /// 'mid' or 'high') right now, or null if the server didn't send the numbers.
   /// Same rules as getPrisonChance on the server.
@@ -374,6 +377,9 @@ socket?.on(SocketEvents.init, (data) {
     }
     if (data['epinephrineUse'] is Map) {
       epinephrineUse = Map<String, dynamic>.from(data['epinephrineUse'] as Map);
+    }
+    if (data['bpc157Use'] is Map) {
+      bpc157Use = Map<String, dynamic>.from(data['bpc157Use'] as Map);
     }
     if (data['claimIntervalMs'] is num && (data['claimIntervalMs'] as num) > 0) {
       claimIntervalMs = (data['claimIntervalMs'] as num).toInt();
@@ -1096,6 +1102,10 @@ socket?.on(SocketEvents.updateStats, (data) {
 
   void useEpinephrine(int quality) {
     socket?.emit('use-epinephrine', {'quality': quality});
+  }
+
+  void useBpc157(int quality) {
+    socket?.emit('use-bpc157', {'quality': quality});
   }
 
   void executeOperation(String operation) {

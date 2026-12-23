@@ -107,6 +107,8 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         healingEndTime: 0,
         usedAdForHealing: false,
         enhancedStaminaEndTime: 0,
+        maxHealthBoost: 0,
+        maxHealthBoostEndTime: 0,
         ownedUpgrades: {},
         unallocatedAttributePoints: 0,
         activeSpecialOperation: null,

@@ -46,6 +46,7 @@ const { registerSellHandlers } = require('./sell.js');
 const { registerBlackjackHandlers } = require('./blackjack.js');
 const { startBlackjackGames } = require('./blackjackGame.js');
 const { registerUseEpinephrineHandler, EPINEPHRINE_USE } = require('./use_epinephrine.js');
+const { registerUseBpc157Handler, startBpc157Boosts, BPC157_USE } = require('./use_bpc157.js');
 const { registerSquadHandlers } = require('./squads.js');
 const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
@@ -269,6 +270,7 @@ const onlineSockets = new Map();
     await startTaxiScheduler(db, { onlineSockets });
     await startHitExpiry(db, { io, onlineSockets });
     await startBlackjackGames(db, io);
+    await startBpc157Boosts(db, io);
     startHospitalMaintenanceChecker(db, { onlineSockets, io });
 
     // Catch up any maintenance that became due while the server was down
@@ -673,7 +675,8 @@ io.on('connection', (socket) => {
       // Chance of getting caught (single source: operations_prison_chance.js)
       prisonChance: getPrisonChanceForClient(),
       // Using epinephrine from the inventory (single source: use_epinephrine.js)
-      epinephrineUse: EPINEPHRINE_USE
+      epinephrineUse: EPINEPHRINE_USE,
+      bpc157Use: BPC157_USE
     });
     socket.emit('time', timeFormatter.format(new Date()));
 
@@ -773,6 +776,7 @@ io.on('connection', (socket) => {
   registerFitnessHandlers(socket, { db, logTransaction });
   registerSellHandlers(socket, { db, logTransaction });
   registerUseEpinephrineHandler(socket, { db, io, removeFromOnlineList });
+  registerUseBpc157Handler(socket, { db, io, removeFromOnlineList });
   // Watch an ad to take 2 hours off a sell ban (no limit per ban). This only hands
   // out an ad session; the reward is applied when Google confirms the ad (GET /admob/ssv).
   socket.on('sell-ban-ad-start', () => handleSellBanAdStart(db, socket));
