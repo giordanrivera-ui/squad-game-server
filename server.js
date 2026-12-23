@@ -44,6 +44,7 @@ const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
 const { registerSellHandlers } = require('./sell.js');
 const { registerBlackjackHandlers } = require('./blackjack.js');
+const { startBlackjackGames } = require('./blackjackGame.js');
 const { registerUseEpinephrineHandler, EPINEPHRINE_USE } = require('./use_epinephrine.js');
 const { registerSquadHandlers } = require('./squads.js');
 const Human = require('./human');
@@ -267,6 +268,7 @@ const onlineSockets = new Map();
 
     await startTaxiScheduler(db, { onlineSockets });
     await startHitExpiry(db, { io, onlineSockets });
+    await startBlackjackGames(db, io);
     startHospitalMaintenanceChecker(db, { onlineSockets, io });
 
     // Catch up any maintenance that became due while the server was down

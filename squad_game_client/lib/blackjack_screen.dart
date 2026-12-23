@@ -7,7 +7,8 @@ import 'socket_service.dart';
 // Blackjack screen (side menu → Blackjack).
 // Shows who owns the blackjack table where the player is, or lets the player
 // claim it when it has no owner. The owner can put money into the table and take
-// it out. The server (blackjack.js) checks every action.
+// it out. Other players can bet and play against it. The server checks every
+// action (blackjack.js) and deals the cards (blackjackGame.js).
 class BlackjackScreen extends StatefulWidget {
   final String time;
   final VoidCallback onMenuPressed;
@@ -21,9 +22,13 @@ class BlackjackScreen extends StatefulWidget {
 class _BlackjackScreenState extends State<BlackjackScreen> {
   static final _money = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
 
-  // location, ownerName (null = no owner), isMine and, for the owner only,
-  // balance. Null while loading.
+  // location, ownerName (null = no owner), isMine, balance (the most others can
+  // bet) and, for the owner only, inPlay. Null while loading.
   Map<String, dynamic>? _table;
+
+  // The game being played, or the one that just ended (it then has an outcome).
+  // Null = no game on screen.
+  Map<String, dynamic>? _game;
   bool _failed = false;
   bool _busy = false;
 
@@ -32,6 +37,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
     super.initState();
     final socket = SocketService().socket;
     socket?.on('blackjack-table', _onTable);
+    socket?.on('blackjack-game', _onGame);
     socket?.on('blackjack-table-changed', _onTableChanged);
     socket?.on('blackjack-error', _onError);
     socket?.on('init', _onInit);
@@ -42,6 +48,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
   void dispose() {
     final socket = SocketService().socket;
     socket?.off('blackjack-table', _onTable);
+    socket?.off('blackjack-game', _onGame);
     socket?.off('blackjack-table-changed', _onTableChanged);
     socket?.off('blackjack-error', _onError);
     socket?.off('init', _onInit);
@@ -58,6 +65,21 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
     setState(() {
       _failed = data['error'] == true;
       _table = _failed ? null : Map<String, dynamic>.from(data);
+      _busy = false;
+      if (_failed) return;
+      final game = data['game'];
+      if (game is Map) {
+        _game = Map<String, dynamic>.from(game);
+      } else if (_game?['outcome'] == null) {
+        _game = null; // it ended while this player was disconnected
+      }
+    });
+  }
+
+  void _onGame(dynamic data) {
+    if (!mounted || data is! Map) return;
+    setState(() {
+      _game = Map<String, dynamic>.from(data);
       _busy = false;
     });
   }
@@ -85,7 +107,14 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
         : (_table?['balance'] as num? ?? 0);
     final amount = await showDialog<int>(
       context: context,
-      builder: (_) => _AmountDialog(deposit: deposit, available: available.floor()),
+      builder: (_) => _AmountDialog(
+        title: deposit ? 'Put money into the table' : 'Take money out of the table',
+        info: '${deposit ? 'Your balance' : 'Table balance'}: ${_money.format(available.floor())}',
+        action: deposit ? 'Deposit' : 'Withdraw',
+        allLabel: deposit ? 'Deposit everything' : 'Withdraw everything',
+        max: available.floor(),
+        tooMuch: deposit ? "You don't have that much money" : "The table doesn't have that much money",
+      ),
     );
     if (amount == null || !mounted) return;
     setState(() => _busy = true);
@@ -93,6 +122,36 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
       'location': location,
       'action': deposit ? 'deposit' : 'withdraw',
       'amount': amount,
+    });
+  }
+
+  Future<void> _bet() async {
+    final location = _table?['location'];
+    final int balance = (SocketService().statsNotifier.value['balance'] as num? ?? 0).floor();
+    final int tableMax = (_table?['balance'] as num? ?? 0).floor();
+    final amount = await showDialog<int>(
+      context: context,
+      builder: (_) => _AmountDialog(
+        title: 'How much do you want to bet?',
+        info: 'Your balance: ${_money.format(balance)}\nHighest bet at this table: ${_money.format(tableMax)}',
+        action: 'Confirm bet',
+        allLabel: 'Bet the most I can',
+        max: balance < tableMax ? balance : tableMax,
+        tooMuch: balance < tableMax ? "You don't have that much money" : "The table can't pay that much",
+        hint: (amount) => 'If you win, you receive ${_money.format(amount * 2)}.',
+      ),
+    );
+    if (amount == null || !mounted) return;
+    setState(() => _busy = true);
+    SocketService().socket?.emit('blackjack-bet', {'location': location, 'amount': amount});
+  }
+
+  void _move(String action) {
+    setState(() => _busy = true);
+    SocketService().socket?.emit('blackjack-move', {
+      'gameId': _game?['id'],
+      'action': action,
+      'cards': (_game?['player'] as List?)?.length,
     });
   }
 
@@ -123,7 +182,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
               child: Center(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(24),
-                  child: _buildTable(),
+                  child: _game != null ? _buildGame(_game!) : _buildTable(),
                 ),
               ),
             ),
@@ -144,7 +203,16 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
     final location = table['location'];
     if (table['isMine'] == true) return _buildMyTable(location, (table['balance'] as num? ?? 0).floor());
     if (table['ownerName'] != null) {
-      return _message('The blackjack table in $location is owned by ${table['ownerName']}.');
+      final owned = 'The blackjack table in $location is owned by ${table['ownerName']}.';
+      if ((table['balance'] as num? ?? 0) < 1) {
+        return _message('$owned\n\nThe owner has no money in it right now, so you can\'t play here yet.');
+      }
+      return _message(
+        '$owned\n\nWould you like to play? Win and you receive double your bet. '
+        'Bankrupt the table and it becomes yours!',
+        button: _busy ? 'Dealing...' : 'Play blackjack',
+        onPressed: _busy ? null : _bet,
+      );
     }
     return _message(
       'The blackjack table in $location has no owner. You may claim it and become its owner!',
@@ -154,6 +222,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
   }
 
   Widget _buildMyTable(String location, int balance) {
+    final int inPlay = (_table?['inPlay'] as num? ?? 0).floor();
     return Column(
       children: [
         _message('You own the blackjack table in $location.'),
@@ -164,7 +233,13 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
           textAlign: TextAlign.center,
           style: const TextStyle(color: Colors.greenAccent, fontSize: 36, fontWeight: FontWeight.bold),
         ),
-        if (balance == 0) ...[
+        if (inPlay > 0)
+          Text(
+            '${_money.format(inPlay)} more is set aside for games being played',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white70, fontSize: 14),
+          ),
+        if (balance == 0 && inPlay == 0) ...[
           const SizedBox(height: 8),
           const Text(
             'You must put money into this table.',
@@ -183,6 +258,136 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
           ],
         ),
       ],
+    );
+  }
+
+  // ==================== GAME ====================
+  Widget _buildGame(Map<String, dynamic> game) {
+    final int bet = (game['bet'] as num).toInt();
+    final bool finished = game['outcome'] != null;
+    final bool canPlayAgain = _table != null &&
+        _table!['isMine'] != true &&
+        _table!['ownerName'] != null &&
+        (_table!['balance'] as num? ?? 0) >= 1;
+
+    return Column(
+      children: [
+        Text('Your bet: ${_money.format(bet)}', style: const TextStyle(color: Colors.white70, fontSize: 16)),
+        const SizedBox(height: 16),
+        _hand('Dealer', game['dealer'] as List, game['dealerTotal'], hiddenCard: !finished),
+        const SizedBox(height: 24),
+        _hand('You', game['player'] as List, game['playerTotal']),
+        const SizedBox(height: 24),
+        if (finished) ...[
+          ..._result(game),
+          const SizedBox(height: 20),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            alignment: WrapAlignment.center,
+            children: [
+              if (canPlayAgain) _button('Play again', _busy ? null : _bet, width: 150),
+              _button('Leave game', _busy ? null : () => setState(() => _game = null), width: 150),
+            ],
+          ),
+        ] else ...[
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            alignment: WrapAlignment.center,
+            children: [
+              _button('Hit', _busy ? null : () => _move('hit'), width: 150),
+              _button('Stand', _busy ? null : () => _move('stand'), width: 150),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            'Hit takes another card. Stand keeps your hand.\nYou stand automatically after 2 minutes.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white60, fontSize: 13, height: 1.4),
+          ),
+        ],
+      ],
+    );
+  }
+
+  List<Widget> _result(Map<String, dynamic> game) {
+    final String payout = _money.format(game['payout'] ?? 0);
+    final (String title, Color color) = switch (game['outcome']) {
+      'win' => ('You win $payout!', Colors.greenAccent),
+      'push' => ('It\'s a tie. You get your $payout back.', Colors.white),
+      _ => ('You lose your bet.', Colors.redAccent),
+    };
+    final String? reason = switch (game['reason']) {
+      'blackjack' => 'You have blackjack!',
+      'dealer-blackjack' => 'The dealer has blackjack.',
+      'bust' => 'You went over 21.',
+      'dealer-bust' => 'The dealer went over 21.',
+      _ => null,
+    };
+    return [
+      if (reason != null) Text(reason, style: const TextStyle(color: Colors.white, fontSize: 16)),
+      Text(
+        title,
+        textAlign: TextAlign.center,
+        style: TextStyle(color: color, fontSize: 24, fontWeight: FontWeight.bold),
+      ),
+      if (game['becameOwner'] == true) ...[
+        const SizedBox(height: 8),
+        Text(
+          'You bankrupted the table! You now own the blackjack table in ${game['location']}.',
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.orangeAccent, fontSize: 18, fontWeight: FontWeight.bold),
+        ),
+      ],
+    ];
+  }
+
+  Widget _hand(String name, List cards, dynamic total, {bool hiddenCard = false}) {
+    return Column(
+      children: [
+        Text('$name: $total', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final card in cards) _card(card.toString()),
+            if (hiddenCard) _card(null),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // card: rank and suit, like "10♥". Null = face down.
+  Widget _card(String? card) {
+    final bool red = card != null && (card.endsWith('♥') || card.endsWith('♦'));
+    return Container(
+      width: 58,
+      height: 82,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: card == null ? Colors.red[900] : Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: card == null ? Colors.white70 : Colors.black26, width: card == null ? 3 : 1),
+        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6, offset: Offset(0, 3))],
+      ),
+      child: card == null
+          ? null
+          : Text(
+              // \uFE0E keeps phones from drawing the suit as an emoji
+              '${card.substring(0, card.length - 1)}\n${card.substring(card.length - 1)}\uFE0E',
+              textAlign: TextAlign.center,
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(
+                color: red ? Colors.red[700] : Colors.black,
+                fontSize: 24,
+                height: 1.15,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
     );
   }
 
@@ -217,12 +422,25 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
   }
 }
 
-// Asks how much to put in or take out. Closes with the amount, or null.
+// Asks for an amount of money. Closes with the amount, or null.
 class _AmountDialog extends StatefulWidget {
-  final bool deposit;
-  final int available;
+  final String title;
+  final String info;
+  final String action;
+  final String allLabel;
+  final int max;
+  final String tooMuch; // shown when the amount is above max
+  final String Function(int amount)? hint; // shown under a valid amount
 
-  const _AmountDialog({required this.deposit, required this.available});
+  const _AmountDialog({
+    required this.title,
+    required this.info,
+    required this.action,
+    required this.allLabel,
+    required this.max,
+    required this.tooMuch,
+    this.hint,
+  });
 
   @override
   State<_AmountDialog> createState() => _AmountDialogState();
@@ -239,40 +457,39 @@ class _AmountDialogState extends State<_AmountDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final action = widget.deposit ? 'Deposit' : 'Withdraw';
     final int? amount = int.tryParse(_controller.text);
-    final bool valid = amount != null && amount >= 1 && amount <= widget.available;
+    final bool valid = amount != null && amount >= 1 && amount <= widget.max;
     final String? error = _controller.text.isEmpty || valid
         ? null
         : amount == 0
             ? 'Enter at least \$1'
-            : widget.deposit
-                ? "You don't have that much money"
-                : "The table doesn't have that much money";
+            : widget.tooMuch;
 
     return AlertDialog(
-      title: Text(widget.deposit ? 'Put money into the table' : 'Take money out of the table'),
+      title: Text(widget.title),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${widget.deposit ? 'Your balance' : 'Table balance'}: '
-                '${_BlackjackScreenState._money.format(widget.available)}'),
+            Text(widget.info),
             const SizedBox(height: 8),
             TextField(
               controller: _controller,
               autofocus: true,
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: InputDecoration(labelText: 'Amount', prefixText: '\$ ', errorText: error),
+              decoration: InputDecoration(
+                labelText: 'Amount',
+                prefixText: '\$ ',
+                errorText: error,
+                helperText: valid ? widget.hint?.call(amount) : null,
+              ),
               onChanged: (_) => setState(() {}),
             ),
             TextButton(
-              onPressed: widget.available > 0
-                  ? () => setState(() => _controller.text = '${widget.available}')
-                  : null,
-              child: Text('$action everything'),
+              onPressed: widget.max > 0 ? () => setState(() => _controller.text = '${widget.max}') : null,
+              child: Text(widget.allLabel),
             ),
           ],
         ),
@@ -281,7 +498,7 @@ class _AmountDialogState extends State<_AmountDialog> {
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         ElevatedButton(
           onPressed: valid ? () => Navigator.pop(context, amount) : null,
-          child: Text(action),
+          child: Text(widget.action),
         ),
       ],
     );

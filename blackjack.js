@@ -6,16 +6,16 @@
  * - The owner keeps it until they die; then it has no owner again, and the money
  *   in it is gone (like the money in the player's own balance).
  * - Each table has its own balance, starting at $0. Only the owner can put money
- *   in, take it out or see how much there is, and only while in that location.
+ *   in or take it out, and only while in that location.
+ * - Other players can play against the table (see blackjackGame.js). Whoever wins
+ *   its last money becomes the owner.
  *
- * Table doc: { ownerEmail, ownerName, claimedAt, balance }
+ * Table doc: { ownerEmail, ownerName, claimedAt, balance, reserved }
+ *   reserved: money set aside for games being played (not part of balance)
  */
 
 const { logTransaction, getAvailableBalance, prepareForClient } = require('./utils');
-
-class BlackjackError extends Error {}
-
-const tableRef = (db, location) => db.collection('blackjackTables').doc(location);
+const { BlackjackError, tableRef, gameRef, gameView, startGame, continueGame, report } = require('./blackjackGame');
 
 // The table where the player is now. Never contains the owner's email address.
 async function getTable(db, email) {
@@ -23,12 +23,16 @@ async function getTable(db, email) {
   const location = pDoc.data()?.location;
   if (!location) throw new BlackjackError('Your location was not found.');
   const table = (await tableRef(db, location).get()).data();
+  const game = (await gameRef(db, email).get()).data();
   const isMine = table?.ownerEmail === email;
   return {
     location,
     ownerName: table?.ownerEmail ? table.ownerName : null,
     isMine,
-    ...(isMine && { balance: table.balance || 0 }),
+    // The owner's money, and for others the most they can bet
+    balance: table?.ownerEmail ? table.balance || 0 : 0,
+    ...(isMine && { inPlay: table.reserved || 0 }),
+    game: game ? gameView(game) : null, // the game this player is in the middle of
   };
 }
 
@@ -41,7 +45,7 @@ async function claimTable(db, email, location, locations) {
     if (!p || p.dead || !p.displayName) throw new BlackjackError('You cannot claim a table right now.');
     if (p.location !== location) throw new BlackjackError(`You are no longer in ${location}.`);
     if (table?.ownerEmail) throw new BlackjackError('This table already has an owner.');
-    t.set(tableRef(db, location), { ownerEmail: email, ownerName: p.displayName, claimedAt: Date.now(), balance: 0 });
+    t.set(tableRef(db, location), { ownerEmail: email, ownerName: p.displayName, claimedAt: Date.now(), balance: 0, reserved: 0 });
   });
 }
 
@@ -84,7 +88,7 @@ async function moveTableMoney(db, socket, email, { location, action, amount } = 
 async function releaseTablesOf(db, email, io = null) {
   const owned = await db.collection('blackjackTables').where('ownerEmail', '==', email).get();
   for (const doc of owned.docs) {
-    await doc.ref.update({ ownerEmail: null, ownerName: null, claimedAt: null, balance: 0 });
+    await doc.ref.update({ ownerEmail: null, ownerName: null, claimedAt: null, balance: 0, reserved: 0 });
     if (io) io.emit('blackjack-table-changed', { location: doc.id });
   }
 }
@@ -120,6 +124,28 @@ function registerBlackjackHandlers(io, socket, { db, locations }) {
       await sendTable();
     } catch (err) {
       await fail(err, 'Could not move the money. Please try again.');
+    }
+  });
+
+  socket.on('blackjack-bet', async (data) => {
+    const email = socket.data.email;
+    if (!email) return;
+    try {
+      report(io, db, email, await startGame(db, email, data ?? {}, locations));
+    } catch (err) {
+      await fail(err, 'Could not start the game. Please try again.');
+    }
+  });
+
+  socket.on('blackjack-move', async (data) => {
+    const email = socket.data.email;
+    if (!email) return;
+    try {
+      const played = await continueGame(db, email, data ?? {});
+      report(io, db, email, played);
+      if (!played) await sendTable();
+    } catch (err) {
+      await fail(err, 'Could not play your turn. Please try again.');
     }
   });
 
