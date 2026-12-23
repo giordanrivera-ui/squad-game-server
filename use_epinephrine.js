@@ -1,6 +1,7 @@
 const { prepareForClient } = require('./utils');
 const { markPlayerAsDead } = require('./combat.js');
 const { takeDamage } = require('./guard_decision');
+const { DEFAULT_ENHANCED_STAMINA_SECONDS } = require('./hospital_constants');
 
 // ==================== SETTINGS (adjust these) ====================
 // Using epinephrine straight from the inventory. The app gets these numbers from
@@ -52,7 +53,9 @@ async function useEpinephrine(db, email, quality, { random = Math.random } = {})
     let died = false;
     if (success) {
       p.enhancedStaminaEndTime = now + EPINEPHRINE_USE.buffMinutes * 60 * 1000;
+      p.enhancedStaminaSeconds = DEFAULT_ENHANCED_STAMINA_SECONDS;
       update.enhancedStaminaEndTime = p.enhancedStaminaEndTime;
+      update.enhancedStaminaSeconds = p.enhancedStaminaSeconds;
     } else {
       p.health = p.health ?? 100;
       died = takeDamage(p, EPINEPHRINE_USE.failDamage);

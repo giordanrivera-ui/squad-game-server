@@ -4,6 +4,7 @@ const { getAllHospitalOwnership } = require('./hospital_research');
 const { unregisterPlayerBonds } = require('./bonds.js');
 const { taxiService } = require('./taxi/application/TaxiService');
 const { cancelHitExpiry } = require('./hitlistExpiry');
+const { releaseTablesOf } = require('./blackjack.js');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
 // Supreme Commander has no XP ceiling, so the bullets formula uses this instead.
@@ -78,6 +79,13 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
     }
   } catch (error) {
     console.error('[DEATH] Error releasing hospitals:', error);
+  }
+
+  // ==================== RELEASE BLACKJACK TABLES ON DEATH ====================
+  try {
+    await releaseTablesOf(db, targetEmail, io);
+  } catch (error) {
+    console.error('[DEATH] Error releasing blackjack tables:', error);
   }
 
   // ==================== CLEAR PROPERTY TAX STATE ON DEATH ====================

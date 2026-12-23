@@ -144,10 +144,14 @@ async function handleTravel(db, socket, destination) {
 
       const newBalance = (player.balance || 0) - cost;
 
-      // Only update the two fields that must change
+      // Arrivals per location, for the Traveller achievement
+      const visits = player.locationVisits || {};
+
+      // Only update the fields that must change
       tx.update(docRef, {
         balance: newBalance,
-        location: destination
+        location: destination,
+        locationVisits: { ...visits, [destination]: (visits[destination] || 0) + 1 }
       });
 
       // Write the transaction record atomically with the balance change

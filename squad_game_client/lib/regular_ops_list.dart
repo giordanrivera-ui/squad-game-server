@@ -125,8 +125,11 @@ class _RegularOpsListState extends State<RegularOpsList> {
   /// from a broken bone. The cooldown only starts once the bone time is over.
   ({double cooldown, double bone}) _timeLeft(int lastOp, int seconds, String boneKey) {
     final now = SocketService().currentServerTime;
-    final double reduction = widget.skill * 0.5 + (widget.hasEnhancedStamina ? 3.0 : 0.0);
     final double full = seconds.toDouble();
+    // Like the server: a cooldown is never shorter than 30 seconds.
+    final double reduction = (widget.skill * 0.5 + (widget.hasEnhancedStamina ? SocketService().enhancedStaminaSeconds : 0))
+        .clamp(0.0, full - 30)
+        .toDouble();
 
     final boneEnd = (SocketService().statsNotifier.value[boneKey] as num?) ?? 0;
     final double bone = ((boneEnd - now) / 1000).clamp(0.0, 10.0).toDouble();

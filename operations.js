@@ -7,6 +7,7 @@ const { calculateBulletSteal } = require('./operations_bullets');
 const { handleBrokenBone } = require('./operations_broken_bones');
 const { applySuccessLoot } = require('./operations_success_loot');
 const { DECISION_MS, MOTORBIKE, decisionFor, isLowRank, createPendingDecision, createMotorbikeDecision, startGuardDecision, recoverGuardDecision } = require('./guard_decision');
+const { DEFAULT_ENHANCED_STAMINA_SECONDS } = require('./hospital_constants');
 
 const lowLevelOps = ["Mug a passerby", "Loot a grocery store", "Rob a bank", "Loot weapons store"];
 const midLevelOps = ["Attack military barracks", "Storm a laboratory", "Attack central issue facility"];
@@ -372,7 +373,8 @@ async function handleExecuteOperation(db, socket, data, deps) {
     const skill = initialP.skill || 0;
     let reductionMs = Math.floor(skill * 500);
     if (initialP.enhancedStaminaEndTime && Date.now() < initialP.enhancedStaminaEndTime) {
-      reductionMs += 3000;
+      // Boosts bought before this was saved on the player count as the default
+      reductionMs += (initialP.enhancedStaminaSeconds ?? DEFAULT_ENHANCED_STAMINA_SECONDS) * 1000;
     }
 
     let cooldownTime = 60000 - reductionMs;

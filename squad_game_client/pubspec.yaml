@@ -203,7 +203,8 @@ flutter:
     - assets/Motorcycle.jpg
     - assets/achievement_titan.jpeg
     - assets/achievement_shinobi.jpeg
-
+    - assets/achievement_marauders.jpeg
+    - assets/achievement_traveller.jpeg
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

@@ -237,6 +237,10 @@ class SocketService {
   /// operations_prison_chance.js is the only copy of the numbers.
   Map<String, dynamic> prisonChance = {};
 
+  /// Seconds that Enhanced Stamina takes off regular op cooldowns. Depends on the
+  /// epinephrine the hospital used (hospital_constants.js); 3 is the default.
+  int get enhancedStaminaSeconds => (statsNotifier.value['enhancedStaminaSeconds'] as num?)?.toInt() ?? 3;
+
   /// Chances and effects of using epinephrine from the inventory, from the
   /// server (`init`). use_epinephrine.js is the only copy of the numbers.
   Map<String, dynamic> epinephrineUse = {};

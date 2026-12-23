@@ -114,6 +114,8 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         specialOpCooldownUntil: 0,       // new character starts with no special op cooldown
         specialOpCooldownAdUsed: false,
         completedCourses: [],
+        locationVisits: {},              // achievements start over with a new character
+        specialOpsCompleted: 0,
         martialArt: null,
         pendingLootDecision: null,
         // Clear property tax state so the new life starts clean

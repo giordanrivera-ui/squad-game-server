@@ -43,6 +43,7 @@ const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetM
 const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
 const { registerSellHandlers } = require('./sell.js');
+const { registerBlackjackHandlers } = require('./blackjack.js');
 const { registerUseEpinephrineHandler, EPINEPHRINE_USE } = require('./use_epinephrine.js');
 const { registerSquadHandlers } = require('./squads.js');
 const Human = require('./human');
@@ -778,6 +779,7 @@ io.on('connection', (socket) => {
   registerDeliverJusticeHandlers(socket, { db, onlineSockets, crimeWitnessOpportunities, lootDecisionWindows, clearCrimeFreezeForPlayer, logTransaction });
   registerPrivateMessaging(io, socket, { db, admin, onlineSockets});
   registerSquadHandlers(io, socket, { db });
+  registerBlackjackHandlers(io, socket, { db, locations: normalLocations });
   registerCourseHandlers(socket, { db, onlineSockets, syncPartyTeamSynergy });
 
   // ====================== KILL ATTEMPT ======================

@@ -1469,7 +1469,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       // broken bone or damage), before any writes.
       const otherDocs = new Map();
       const docsToRead = new Set(inventoryAdds.keys());
-      if (xpReward > 0 || moneyShare > 0 || boneChance > 0 || damageRange) crew.forEach(c => docsToRead.add(c.email));
+      if (success || xpReward > 0 || moneyShare > 0 || boneChance > 0 || damageRange) crew.forEach(c => docsToRead.add(c.email));
       for (const playerEmail of docsToRead) {
         if (playerEmail === email) continue;
         const ref = db.collection('players').doc(playerEmail);
@@ -1490,6 +1490,10 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       if (moneyShare > 0 && crew.some(c => c.email === email)) {
         leaderData.balance = (Number(leaderData.balance) || 0) + moneyShare;
         logMoney(leaderRef, leaderData.balance);
+      }
+      // Successful special ops are counted for the Marauders achievement.
+      if (success && crew.some(c => c.email === email)) {
+        leaderData.specialOpsCompleted = (leaderData.specialOpsCompleted || 0) + 1;
       }
       if (crew.some(c => c.email === email)) {
         const leaderName = crew.find(c => c.email === email).displayName;
@@ -1528,6 +1532,9 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
             if (data.unallocatedAttributePoints !== pointsBefore) {
               update.unallocatedAttributePoints = data.unallocatedAttributePoints;
             }
+          }
+          if (success && crewEmails.has(playerEmail)) {
+            update.specialOpsCompleted = (data.specialOpsCompleted || 0) + 1;
           }
           if (moneyShare > 0 && crewEmails.has(playerEmail)) {
             update.balance = (Number(data.balance) || 0) + moneyShare;

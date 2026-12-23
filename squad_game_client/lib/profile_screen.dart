@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'dart:io';
 import 'socket_service.dart';
 import 'inventory_page.dart';
+import 'achievements_tab.dart';
 import 'game_header.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -590,14 +591,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
 
                       // ==================== ACHIEVEMENTS TAB ====================
-                      Container(
-                        color: Colors.black.withValues(alpha: 0.2),
-                        alignment: Alignment.center,
-                        child: const Text(
-                          'No achievements yet.',
-                          style: TextStyle(color: Colors.white70, fontSize: 16),
-                        ),
-                      ),
+                      const AchievementsTab(),
                     ],
                   ),
                 ),

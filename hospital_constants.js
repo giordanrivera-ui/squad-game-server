@@ -71,6 +71,17 @@ const EPINEPHRINE_DURATION_MINUTES = {
 };
 const DEFAULT_ENHANCED_STAMINA_MINUTES = 5;
 
+// Epinephrine quality used by a hospital → seconds off regular op cooldowns
+const EPINEPHRINE_COOLDOWN_SECONDS = {
+  1: 3,
+  2: 3,
+  3: 5,
+  4: 6,
+  5: 7
+};
+// Without epinephrine, or used from the inventory
+const DEFAULT_ENHANCED_STAMINA_SECONDS = 3;
+
 module.exports = {
   EFFICIENT_DOCTORS_RESEARCH,
   ENHANCED_STAMINA_RESEARCH,
@@ -92,5 +103,7 @@ module.exports = {
   MAINTENANCE_CHECK_INTERVAL_MS,
   BASE_MAINTENANCE_FEE,
   EPINEPHRINE_DURATION_MINUTES,
+  EPINEPHRINE_COOLDOWN_SECONDS,
+  DEFAULT_ENHANCED_STAMINA_SECONDS,
   DEFAULT_ENHANCED_STAMINA_MINUTES,
 };

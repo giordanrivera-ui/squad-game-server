@@ -203,7 +203,7 @@ class DashboardHeader extends StatelessWidget {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Tooltip(
-                                    message: 'Enhanced Stamina active\nOperation cooldowns reduced by 3 seconds',
+                                    message: 'Enhanced Stamina active\nOperation cooldowns reduced by ${SocketService().enhancedStaminaSeconds} seconds',
                                     waitDuration: const Duration(milliseconds: 400),
                                     child: const Icon(Icons.bolt, color: Colors.amber, size: 22),
                                   ),

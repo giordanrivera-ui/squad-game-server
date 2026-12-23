@@ -15,6 +15,7 @@ const {
   AD_REDUCED_HEAL_DURATION_MS, BROKEN_BONE_COST,
   BROKEN_BONE_LOCATION, DEFAULT_PRIVATE_HEAL_COST,
   DEFAULT_PRIVATE_HEAL_DURATION_MS, EPINEPHRINE_DURATION_MINUTES,
+  EPINEPHRINE_COOLDOWN_SECONDS, DEFAULT_ENHANCED_STAMINA_SECONDS,
   DEFAULT_ENHANCED_STAMINA_MINUTES
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
@@ -578,6 +579,7 @@ class HealingService {
     const hospitalRef = db.collection('hospitals').doc(hospitalDocId);
 
     let buffDurationMinutes = DEFAULT_ENHANCED_STAMINA_MINUTES;
+    let cooldownSeconds = DEFAULT_ENHANCED_STAMINA_SECONDS;
     let actualCost = 150;
     let capturedOwnerBalance = null;
 
@@ -628,6 +630,7 @@ class HealingService {
 
           if (index !== -1) {
             buffDurationMinutes = EPINEPHRINE_DURATION_MINUTES[selectedQuality] || DEFAULT_ENHANCED_STAMINA_MINUTES;
+            cooldownSeconds = EPINEPHRINE_COOLDOWN_SECONDS[selectedQuality] || DEFAULT_ENHANCED_STAMINA_SECONDS;
             ownerInventory.splice(index, 1);
             transaction.update(ownerRef, { inventory: ownerInventory });
           }
@@ -638,7 +641,8 @@ class HealingService {
         // Patient
         transaction.update(patientRef, {
           balance: newPatientBalance,
-          enhancedStaminaEndTime: buffEndTime
+          enhancedStaminaEndTime: buffEndTime,
+          enhancedStaminaSeconds: cooldownSeconds
         });
 
         // Owner – balance only
@@ -685,7 +689,7 @@ class HealingService {
 
       socket.emit('enhanced-stamina-purchased', {
         success: true,
-        message: `Enhanced Stamina activated! -3s cooldown for ${buffDurationMinutes} minutes.`
+        message: `Enhanced Stamina activated! -${cooldownSeconds}s cooldown for ${buffDurationMinutes} minutes.`
       });
     } catch (error) {
       console.error('Enhanced Stamina purchase error:', error.message);

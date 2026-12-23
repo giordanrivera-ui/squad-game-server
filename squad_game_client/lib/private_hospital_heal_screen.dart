@@ -178,7 +178,7 @@ class _PrivateHospitalHealScreenState extends State<PrivateHospitalHealScreen> {
                           icon: Icons.bolt,
                           iconColor: Colors.amber,
                           title: 'Enhanced Stamina',
-                          subtitle: 'Reduces all operation cooldowns by 3 seconds',
+                          subtitle: "Reduces regular operation cooldowns by 3 to 7 seconds, depending on the hospital's epinephrine",
                           costText: '\$$staminaCost  •  Paid to owner',
                           durationText: 'Duration: 5 minutes',
                           buttonText: 'Purchase Enhanced Stamina',
