@@ -1,4 +1,5 @@
 const { weaponTemplates } = require('./weapons.js');
+const { consumablePrice } = require('./consumable_prices');
 const { RANK, getRankIndex, checkRankTable, rowForRank } = require('./utils');
 
 // ==================== WEAPON STEAL CHANCE PER RANK ====================
@@ -185,13 +186,12 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
 
     if (epinephrineChance > 0 && Math.random() * 100 < epinephrineChance) {
       const quality = getEpinephrineQuality(p.skill, p.intelligence || 0);
-      const value = (quality >= 4) ? 30 : 20;
 
       epinephrine = {
         name: "Epinephrine solution",
         type: "consumable",
         quality,
-        value
+        value: consumablePrice("Epinephrine solution", quality)
       };
     }
   }
@@ -215,13 +215,12 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
 
     if (bpcChance > 0 && Math.random() * 100 < bpcChance) {
       const quality = getEpinephrineQuality(p.skill, p.intelligence || 0);
-      const value = (quality >= 4) ? 30 : 20;
 
       bpc157 = {
         name: "BPC-157",
         type: "consumable",
         quality,
-        value
+        value: consumablePrice("BPC-157", quality)
       };
     }
   }

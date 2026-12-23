@@ -2,13 +2,15 @@ const { prepareForClient } = require('./utils');
 const { weaponTemplates } = require('./weapons');
 const { armorTemplates } = require('./armor');
 const { vehicleTemplates } = require('./vehicles');
+const { consumablePrice } = require('./consumable_prices');
 
 // ==================== SELLING ====================
 // The server decides everything about a sale:
 // - every item must actually be in the player's inventory (on the server),
 // - each item's price comes from the server's own item lists, never from the app,
 // - the payout is worked out here; the total the app shows is ignored.
-// Items not in those lists (e.g. consumables) sell for $0, as before.
+// Epinephrine and BPC-157 are priced by quality in consumable_prices.js.
+// Items not in any list sell for $0.
 
 const MAX_ITEMS_PER_SALE = 200;
 
@@ -27,7 +29,7 @@ const PRICE_BY_NAME = new Map(
 
 // Base (100%) price of an item, from the server's item lists.
 function basePrice(item) {
-  return PRICE_BY_NAME.get(item?.name) ?? 0;
+  return PRICE_BY_NAME.get(item?.name) ?? consumablePrice(item?.name, item?.quality);
 }
 
 // Same item? Name and type must match; for items with a quality (consumables),

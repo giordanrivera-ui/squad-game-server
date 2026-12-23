@@ -340,9 +340,15 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
 
   // ==================== SELECTION ====================
 
+  // Full (100%) price of an item. Consumables are priced by quality.
+  int _basePrice(Map<String, dynamic> item) {
+    final byQuality = SocketService().consumablePrices[item['name']];
+    final price = byQuality is Map ? byQuality['${item['quality'] ?? 1}'] : item['cost'];
+    return (price as num?)?.toInt() ?? 0;
+  }
+
   int _unitSellValue(Map<String, dynamic> item) {
-    final cost = (item['cost'] as num?)?.toInt() ?? 0;
-    return (cost * _displayRate).floor();
+    return (_basePrice(item) * _displayRate).floor();
   }
 
   int get _totalSellValue {
@@ -440,7 +446,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
   int _saleValue(List<Map<String, dynamic>> toSell, int rate) {
     int total = 0;
     for (final item in toSell) {
-      final cost = (item['cost'] as num?)?.toInt() ?? 0;
+      final cost = _basePrice(item);
       total += (cost * (rate / 100)).floor();
     }
     return total;

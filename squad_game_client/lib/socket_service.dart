@@ -248,6 +248,9 @@ class SocketService {
   /// The same for BPC-157 (use_bpc157.js).
   Map<String, dynamic> bpc157Use = {};
 
+  /// Full sale price of consumables by name and quality (consumable_prices.js).
+  Map<String, dynamic> consumablePrices = {};
+
   /// Chance (0-1) that this player is caught in an op of this [level] ('low',
   /// 'mid' or 'high') right now, or null if the server didn't send the numbers.
   /// Same rules as getPrisonChance on the server.
@@ -377,6 +380,9 @@ socket?.on(SocketEvents.init, (data) {
     }
     if (data['epinephrineUse'] is Map) {
       epinephrineUse = Map<String, dynamic>.from(data['epinephrineUse'] as Map);
+    }
+    if (data['consumablePrices'] is Map) {
+      consumablePrices = Map<String, dynamic>.from(data['consumablePrices'] as Map);
     }
     if (data['bpc157Use'] is Map) {
       bpc157Use = Map<String, dynamic>.from(data['bpc157Use'] as Map);
@@ -585,28 +591,7 @@ socket?.on(SocketEvents.updateStats, (data) {
     });
 
     // Private message received
-    socket?.on(SocketEvents.privateMessage, (data) {
-      if (data is Map<String, dynamic>) {
-        final normalized = Map<String, dynamic>.from(data);
-        if (!normalized.containsKey('isFromMe')) normalized['isFromMe'] = false;
-        if (!normalized.containsKey('id')) {
-          normalized['id'] = DateTime.now().millisecondsSinceEpoch.toString();
-        }
-
-        if (inboxNotifier.value.any((m) => m['data']?['id'] == normalized['id'])) return;
-
-        final newItem = <String, dynamic>{
-          'type': 'private',
-          'data': normalized,
-          'timestamp': DateTime.now().toIso8601String(),
-          'isRead': false,
-        };
-
-        inboxNotifier.value = [newItem, ...inboxNotifier.value];
-        _saveMessagesToFirestore();
-        _updateUnreadStatus();
-      }
-    });
+    socket?.on(SocketEvents.privateMessage, receivePrivateMessage);
 
     // Announcement from mods
     socket?.on(SocketEvents.announcement, (data) {
@@ -858,6 +843,8 @@ socket?.on(SocketEvents.updateStats, (data) {
       // Sort all messages by time
       inboxNotifier.value.sort((a, b) => (b['timestamp'] ?? '').compareTo(a['timestamp'] ?? ''));
       _updateUnreadStatus();
+      // Messages that came in while the app was away, for the chat still on screen
+      if (openChatPartner != null) markAsRead(partner: openChatPartner);
     } catch (e) {
       print('Error loading messages: $e');
       inboxNotifier.value = [];
@@ -865,9 +852,43 @@ socket?.on(SocketEvents.updateStats, (data) {
     }
   }
 
-  // Update unread status
+  // The player whose chat is on screen right now (set by ChatScreen).
+  String? openChatPartner;
+
+  // A private message from the server: one from another player, or the copy of
+  // one this player just sent (isFromMe).
+  void receivePrivateMessage(dynamic data) {
+    if (data is! Map<String, dynamic>) return;
+    final normalized = Map<String, dynamic>.from(data);
+    if (!normalized.containsKey('isFromMe')) normalized['isFromMe'] = false;
+    if (!normalized.containsKey('id')) {
+      normalized['id'] = DateTime.now().millisecondsSinceEpoch.toString();
+    }
+
+    if (inboxNotifier.value.any((m) => m['data']?['id'] == normalized['id'])) return;
+
+    final bool isFromMe = normalized['isFromMe'] == true;
+    final newItem = <String, dynamic>{
+      'type': 'private',
+      'data': normalized,
+      'timestamp': DateTime.now().toIso8601String(),
+      // Your own messages are never unread, nor is one you are looking at.
+      'isRead': isFromMe || (openChatPartner != null && normalized['from'] == openChatPartner),
+    };
+
+    inboxNotifier.value = [newItem, ...inboxNotifier.value];
+    _saveMessagesToFirestore();
+    _updateUnreadStatus();
+  }
+
+  // Update unread status. The player's own messages never count: older versions
+  // of the app saved them as unread.
   void _updateUnreadStatus() {
-    hasUnreadMessages.value = inboxNotifier.value.any((msg) => !(msg['isRead'] ?? true));
+    hasUnreadMessages.value = inboxNotifier.value.any((msg) {
+      if (msg['isRead'] ?? true) return false;
+      final data = msg['data'];
+      return !(data is Map && data['isFromMe'] == true);
+    });
   }
 
   // Mark messages as read

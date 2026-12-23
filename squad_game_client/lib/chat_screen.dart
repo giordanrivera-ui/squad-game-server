@@ -17,6 +17,8 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     SocketService().socket?.on('squad-result', _onSquadResult);
+    // Messages that arrive while this chat is open count as read
+    SocketService().openChatPartner = widget.partner;
     // NEW: Mark conversation as read when opening
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SocketService().markAsRead(partner: widget.partner);
@@ -104,6 +106,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     SocketService().socket?.off('squad-result', _onSquadResult);
+    if (SocketService().openChatPartner == widget.partner) SocketService().openChatPartner = null;
     _inputController.dispose();
     super.dispose();
   }

@@ -47,6 +47,7 @@ const { registerBlackjackHandlers } = require('./blackjack.js');
 const { startBlackjackGames } = require('./blackjackGame.js');
 const { registerUseEpinephrineHandler, EPINEPHRINE_USE } = require('./use_epinephrine.js');
 const { registerUseBpc157Handler, startBpc157Boosts, BPC157_USE } = require('./use_bpc157.js');
+const { CONSUMABLE_PRICES } = require('./consumable_prices.js');
 const { registerSquadHandlers } = require('./squads.js');
 const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
@@ -676,7 +677,8 @@ io.on('connection', (socket) => {
       prisonChance: getPrisonChanceForClient(),
       // Using epinephrine from the inventory (single source: use_epinephrine.js)
       epinephrineUse: EPINEPHRINE_USE,
-      bpc157Use: BPC157_USE
+      bpc157Use: BPC157_USE,
+      consumablePrices: CONSUMABLE_PRICES
     });
     socket.emit('time', timeFormatter.format(new Date()));
 
