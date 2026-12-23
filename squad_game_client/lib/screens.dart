@@ -19,3 +19,4 @@ export 'squads_screen.dart';
 export 'blackjack_screen.dart';
 export 'dashboard_header.dart';
 export 'dashboard_bankcard.dart';
+export 'dashboard_timers.dart';

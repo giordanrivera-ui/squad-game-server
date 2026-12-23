@@ -84,7 +84,8 @@ async function sellItems(db, socket, email, data, { logTransaction, random = Mat
     const { successChance, banMs } = SELL_RATES[rate];
     if (random() >= successChance && banMs > 0) {
       p.sellBanEndTime = Date.now() + banMs;
-      t.update(docRef, { sellBanEndTime: p.sellBanEndTime });
+      p.sellBanDurationMs = banMs; // lets the dashboard ring show how much of the wait is left
+      t.update(docRef, { sellBanEndTime: p.sellBanEndTime, sellBanDurationMs: banMs });
       return {
         success: false,
         noBuyer: true,

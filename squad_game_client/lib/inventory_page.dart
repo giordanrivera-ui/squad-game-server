@@ -136,7 +136,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
   void _startBanCountdown() {
     _banTimer?.cancel();
 
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = SocketService().currentServerTime;
     _banRemainingSeconds = ((_sellBanEndTime - now) / 1000).ceil().clamp(0, 999999);
 
     if (_banRemainingSeconds > 0) {

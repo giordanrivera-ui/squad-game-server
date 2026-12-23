@@ -296,6 +296,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   bool _isTxHistoryMinimized = false;   // Controls minimize state
 
   int _currentScreen = 0;
+  bool _openSpecialOps = false; // operations screen was opened from the dashboard square
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   OverlayEntry? _rescueOverlay;
@@ -660,7 +661,10 @@ Widget build(BuildContext context) {
           drawer: Sidebar(
             currentScreen: _currentScreen,
             onScreenChanged: (screen) {
-              setState(() => _currentScreen = screen);
+              setState(() {
+                _currentScreen = screen;
+                _openSpecialOps = false;
+              });
             },
             stats: _socketService.statsNotifier.value,
             hasUnreadMessages: _socketService.hasUnreadMessages,
@@ -691,6 +695,7 @@ Widget build(BuildContext context) {
                               ? HospitalScreen( time: time, onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),)
                               : _currentScreen == 5 
                                   ? OperationsScreen(
+                                      startOnSpecialOps: _openSpecialOps,
                                       currentLocation: _socketService.statsNotifier.value['location'] ?? 'Unknown',
                                       currentBalance: (_socketService.statsNotifier.value['balance'] ?? 0).toInt(),
                                       currentHealth: _socketService.statsNotifier.value['health'] ?? 100,
@@ -850,6 +855,13 @@ if (hasPrison && prisonEndTime != null) {
                 onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
                 onDeveloperOptionsPressed: _showDeveloperOptions,
               ),
+              // Scrolls between the header and the message box, so it fits any screen
+              Expanded(
+                child: CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Column(
+                        children: [
               DashboardBankCard(
                 balance: (stats['balance'] as num?)?.toInt() ?? 0,
                 netWorth: netWorth,
@@ -995,11 +1007,25 @@ Builder(
   },
 ),
 
-              // Chat Messages
-              Expanded(
-                child: ListView.builder(
-                  itemCount: messages.length,
-                  itemBuilder: (_, i) => ListTile(title: Text(messages[i])),
+              // Special op cooldown and time left to find customers
+              DashboardTimers(
+                stats: stats,
+                time: time,
+                onOpenSpecialOps: () => setState(() {
+                  _openSpecialOps = true;
+                  _currentScreen = 5;
+                }),
+              ),
+                        ],
+                      ),
+                    ),
+
+                    // Chat Messages
+                    SliverList.builder(
+                      itemCount: messages.length,
+                      itemBuilder: (_, i) => ListTile(title: Text(messages[i])),
+                    ),
+                  ],
                 ),
               ),
 

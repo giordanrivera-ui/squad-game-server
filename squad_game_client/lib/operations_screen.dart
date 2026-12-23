@@ -22,6 +22,7 @@ class OperationsScreen extends StatefulWidget {
   final bool hasEnhancedStamina;
   final String time;
   final VoidCallback onMenuPressed;
+  final bool startOnSpecialOps; // open on the Special Ops tab
 
   const OperationsScreen({
     super.key,
@@ -37,6 +38,7 @@ class OperationsScreen extends StatefulWidget {
     this.hasEnhancedStamina = false,
     required this.time,
     required this.onMenuPressed,
+    this.startOnSpecialOps = false,
   });
 
   @override
@@ -64,7 +66,11 @@ class _OperationsScreenState extends State<OperationsScreen>
     super.initState();
     _prisonEndTime = widget.prisonEndTime;
 
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(
+      length: 2,
+      initialIndex: widget.startOnSpecialOps ? 1 : 0,
+      vsync: this,
+    );
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
