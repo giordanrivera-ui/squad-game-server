@@ -42,6 +42,7 @@ const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
 const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt, handleGiveTestWeapon, handleResetSpecialOpCooldown } = require('./test_handlers');
 const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
+const { getDna } = require('./dna.js');
 const { registerSellHandlers } = require('./sell.js');
 const { registerBlackjackHandlers } = require('./blackjack.js');
 const { startBlackjackGames } = require('./blackjackGame.js');
@@ -524,6 +525,13 @@ io.on('connection', (socket) => {
     playerData.displayNameLower = resolvedName ? resolvedName.toLowerCase() : null;
 
     await docRef.set(playerData);
+
+    // Give this character its secret DNA if it has none yet. Never sent to the app.
+    try {
+      await getDna(db, email, resolvedName);
+    } catch (err) {
+      console.error('[DNA] Could not save DNA on login:', err.message || err);
+    }
 
         const nextPropertyPayouts = getNextPayouts(playerData, Date.now());
     const availableBalance = getAvailableBalance(playerData);

@@ -37,6 +37,10 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
   // ---------- Dealing ----------
   // The server sends the whole result at once. The cards are then shown one by one.
   static const _dealGap = Duration(milliseconds: 700); // from one card to the next
+  static const double _cardScreenShare = 0.15; // a card's height as a share of the screen height
+  static const double _cardShape = 1.41; // height / width
+  static const double _minCardWidth = 58;
+  static const double _maxCardWidth = 120;
   static const _cardTime = Duration(milliseconds: 550); // one card's movement, shorter than _dealGap
   bool _dealing = false;
   int _shownPlayer = 0;
@@ -498,26 +502,35 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
       children: [
         Text(settled.isEmpty ? name : '$name: ${_handTotal(settled)}', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 82), // keeps its place before the first card
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: [
-              for (int i = 0; i < cards.length; i++) _dealtCard('$id$i', cards[i].toString()),
-              if (hiddenCard) _dealtCard('hidden', null),
-            ],
-          ),
-        ),
+        LayoutBuilder(builder: (context, box) {
+          // Cards grow with the screen. With many cards they shrink to stay on
+          // one row, but never below the smallest size; then a second row starts.
+          final double fullWidth = (MediaQuery.sizeOf(context).height * _cardScreenShare / _cardShape)
+              .clamp(_minCardWidth, _maxCardWidth);
+          final int count = math.max(1, cards.length + (hiddenCard ? 1 : 0));
+          final double fitWidth = ((box.maxWidth - 8 * (count - 1)) / count).floorToDouble();
+          final double width = fitWidth.clamp(_minCardWidth, fullWidth);
+          return ConstrainedBox(
+            constraints: BoxConstraints(minHeight: fullWidth * _cardShape), // keeps its place before the first card
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                for (int i = 0; i < cards.length; i++) _dealtCard('$id$i', cards[i].toString(), width),
+                if (hiddenCard) _dealtCard('hidden', null, width),
+              ],
+            ),
+          );
+        }),
       ],
     );
   }
 
   // A card on the table. If it is being dealt now, it slides in face down and turns
   // over. The dealer's second card is already there and only turns over.
-  Widget _dealtCard(String id, String? card) {
-    if (_movingCard != id) return _card(card);
+  Widget _dealtCard(String id, String? card, double width) {
+    if (_movingCard != id) return _card(card, width);
     final bool slides = id != 'dealer1';
     return TweenAnimationBuilder<double>(
       key: ValueKey('${_game?['id']}$id'),
@@ -543,7 +556,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
                 transform: Matrix4.identity()
                   ..setEntry(3, 2, 0.002)
                   ..rotateY(angle),
-                child: _card(faceUp ? card : null),
+                child: _card(faceUp ? card : null, width),
               ),
             ),
           ),
@@ -553,11 +566,11 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
   }
 
   // card: rank and suit, like "10♥". Null = face down.
-  Widget _card(String? card) {
+  Widget _card(String? card, double width) {
     final bool red = card != null && (card.endsWith('♥') || card.endsWith('♦'));
     return Container(
-      width: 58,
-      height: 82,
+      width: width,
+      height: width * _cardShape,
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: card == null ? Colors.red[900] : Colors.white,
@@ -574,7 +587,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
               textScaler: TextScaler.noScaling,
               style: TextStyle(
                 color: red ? Colors.red[700] : Colors.black,
-                fontSize: 24,
+                fontSize: width * 0.42,
                 height: 1.15,
                 fontWeight: FontWeight.bold,
               ),
