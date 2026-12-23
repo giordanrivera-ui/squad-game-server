@@ -15,6 +15,44 @@ const int _expBarMax = 50;
 const Color _expColor = Color(0xFF2196F3);
 const Color _expTextColor = Color(0xFF64B5F6);
 
+/// The right end of every danger bar: health lost, out of 100.
+const int _dangerBarMax = 100;
+const Color _dangerColor = Color(0xFFE53935);
+
+/// The difficulty bar is the chance of getting caught: empty = never caught,
+/// full = always caught.
+const Color _difficultyColor = Color(0xFFAB47BC);
+
+/// What can be stolen (by chance) when an op succeeds, shown beside its bars.
+/// Ops not listed show "None". This is only the text: the real loot is decided
+/// by operations_success_loot.js and operations_bullets.js on the server.
+const Color _lootColor = Color(0xFFFFCA28);
+const Map<String, List<String>> _opLoot = {
+  "Loot weapons store": ['Weapons'],
+  "Attack military barracks": ['Weapons', 'Bullets'],
+  "Storm a laboratory": ['Medicine', 'Bullets'],
+  "Attack central issue facility": ['Weapons', 'Bullets'],
+  "Strike an armory": ['Weapons', 'Bullets'],
+  "Raid a vehicle depot": ['Bullets'],
+  "Assault an aircraft hangar": ['Bullets'],
+  "Invade country": ['Bullets'],
+};
+
+/// Laboratories only have medicine in these cities.
+const Set<String> _medicineLocations = {
+  'Lónghǎi',
+  'Thornbury',
+  'Riverstone',
+  'Valleora',
+  'Sakuragawa',
+};
+
+List<String> _lootFor(String operation) {
+  final loot = _opLoot[operation] ?? const <String>[];
+  if (_medicineLocations.contains(SocketService().statsNotifier.value['location'])) return loot;
+  return loot.where((kind) => kind != 'Medicine').toList();
+}
+
 const List<String> _lowLevelOps = [
   "Mug a passerby",
   "Loot a grocery store",
@@ -102,16 +140,19 @@ class _RegularOpsListState extends State<RegularOpsList> {
     final groups = [
       (
         title: 'LOW LEVEL',
+        level: 'low',
         ops: _lowLevelOps,
         time: _timeLeft(widget.lastLowLevelOp, 60, 'bonePenaltyEndTimeLow'),
       ),
       (
         title: 'MEDIUM LEVEL',
+        level: 'mid',
         ops: _midLevelOps,
         time: _timeLeft(widget.lastMidLevelOp, 72, 'bonePenaltyEndTimeMid'),
       ),
       (
         title: 'HIGH LEVEL',
+        level: 'high',
         ops: _highLevelOps,
         time: _timeLeft(widget.lastHighLevelOp, 80, 'bonePenaltyEndTimeHigh'),
       ),
@@ -144,6 +185,7 @@ class _RegularOpsListState extends State<RegularOpsList> {
                           for (final op in group.ops)
                             _OpRow(
                               operation: op,
+                              level: group.level,
                               selected: op == widget.selected,
                               enabled: group.time.cooldown <= 0.1,
                               onTap: () {
@@ -248,12 +290,14 @@ class _GroupHeading extends StatelessWidget {
 
 class _OpRow extends StatelessWidget {
   final String operation;
+  final String level;
   final bool selected;
   final bool enabled;
   final VoidCallback onTap;
 
   const _OpRow({
     required this.operation,
+    required this.level,
     required this.selected,
     required this.enabled,
     required this.onTap,
@@ -263,6 +307,8 @@ class _OpRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final reward = SocketService().opRewardFor(operation);
     final int? exp = reward?.exp;
+    final damage = SocketService().opDamageFor(operation);
+    final double? caughtChance = SocketService().prisonChanceFor(level);
     final bool highlighted = selected && enabled;
 
     return Semantics(
@@ -324,26 +370,48 @@ class _OpRow extends StatelessWidget {
                     ],
                   ],
                 ),
-                if (reward != null) ...[
-                  const SizedBox(height: 8),
-                  _RewardBar(
-                    from: reward.min / _cashBarMax,
-                    to: reward.max / _cashBarMax,
-                    color: _cashColor,
-                    startLabel: r'$0',
-                    endLabel: '\$${_cashFormat.format(_cashBarMax)}',
-                  ),
-                ],
-                if (exp != null) ...[
-                  const SizedBox(height: 6),
-                  _RewardBar(
-                    from: 0,
-                    to: exp / _expBarMax,
-                    color: _expColor,
-                    startLabel: '0',
-                    endLabel: '$_expBarMax XP',
-                  ),
-                ],
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        spacing: 4,
+                        children: [
+                          if (reward != null)
+                            _OpBar(
+                              label: 'Cash',
+                              from: reward.min / _cashBarMax,
+                              to: reward.max / _cashBarMax,
+                              color: _cashColor,
+                            ),
+                          if (exp != null)
+                            _OpBar(
+                              label: 'Exp',
+                              from: 0,
+                              to: exp / _expBarMax,
+                              color: _expColor,
+                            ),
+                          if (damage != null)
+                            _OpBar(
+                              label: 'Danger',
+                              from: damage.min / _dangerBarMax,
+                              to: damage.max / _dangerBarMax,
+                              color: _dangerColor,
+                            ),
+                          if (caughtChance != null)
+                            _OpBar(
+                              label: 'Difficulty',
+                              from: 0,
+                              to: caughtChance,
+                              color: _difficultyColor,
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    _LootSection(loot: _lootFor(operation)),
+                  ],
+                ),
               ],
             ),
           ),
@@ -353,61 +421,100 @@ class _OpRow extends StatelessWidget {
   }
 }
 
-/// A bar with the part between [from] and [to] (0 = left end, 1 = right end)
-/// filled in. The labels have a fixed width so all bars line up.
-class _RewardBar extends StatelessWidget {
-  final double from;
-  final double to;
-  final Color color;
-  final String startLabel;
-  final String endLabel;
+/// Says what can be stolen in an op. Every row's section has the same size, so
+/// the bars beside it line up.
+class _LootSection extends StatelessWidget {
+  final List<String> loot;
 
-  const _RewardBar({
-    required this.from,
-    required this.to,
-    required this.color,
-    required this.startLabel,
-    required this.endLabel,
-  });
-
-  Widget _label(String text, double width, Alignment alignment) {
-    return SizedBox(
-      width: width,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: alignment,
-        child: Text(text, style: const TextStyle(color: Colors.white54, fontSize: 11)),
-      ),
-    );
-  }
+  const _LootSection({required this.loot});
 
   @override
   Widget build(BuildContext context) {
-    return ExcludeSemantics(
-      child: Row(
-        children: [
-          _label(startLabel, 14, Alignment.centerLeft),
-          const SizedBox(width: 6),
-          Expanded(
-            child: SizedBox(
-              height: 10,
-              child: CustomPaint(painter: _RewardBarPainter(from, to, color)),
+    final bool hasLoot = loot.isNotEmpty;
+    return Container(
+      width: 68,
+      height: 48,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+      decoration: BoxDecoration(
+        color: hasLoot ? _lootColor.withValues(alpha: 0.10) : null,
+        border: Border.all(color: hasLoot ? _lootColor.withValues(alpha: 0.5) : Colors.white12),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          children: [
+            const Text(
+              'LOOT',
+              style: TextStyle(
+                color: Colors.white54,
+                fontSize: 9,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1,
+              ),
             ),
-          ),
-          const SizedBox(width: 6),
-          _label(endLabel, 36, Alignment.centerRight),
-        ],
+            for (final kind in hasLoot ? loot : const ['None'])
+              Text(
+                kind,
+                style: TextStyle(
+                  color: hasLoot ? _lootColor : Colors.white38,
+                  fontSize: 12,
+                  height: 1.2,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _RewardBarPainter extends CustomPainter {
+/// A bar with the part between [from] and [to] (0 = left end, 1 = right end)
+/// filled in. The label has a fixed width so all bars line up.
+class _OpBar extends StatelessWidget {
+  final String label;
   final double from;
   final double to;
   final Color color;
 
-  const _RewardBarPainter(this.from, this.to, this.color);
+  const _OpBar({
+    required this.label,
+    required this.from,
+    required this.to,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 54,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: SizedBox(
+            height: 10,
+            child: CustomPaint(painter: _OpBarPainter(from, to, color)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _OpBarPainter extends CustomPainter {
+  final double from;
+  final double to;
+  final Color color;
+
+  const _OpBarPainter(this.from, this.to, this.color);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -427,6 +534,6 @@ class _RewardBarPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_RewardBarPainter old) =>
+  bool shouldRepaint(_OpBarPainter old) =>
       old.from != from || old.to != to || old.color != color;
 }

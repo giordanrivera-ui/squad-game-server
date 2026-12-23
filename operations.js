@@ -70,6 +70,28 @@ const OP_CASH = {
   "Invade country":                 [{ min: 900, max: 1400, exp: 65 }],
 };
 
+// ==================== DAMAGE PER OPERATION ====================
+// Health lost in a successful op: a random amount from min to max (both
+// included), minus the defense of the player's gear. Also sent to the app.
+const OP_DAMAGE = {
+  "Mug a passerby":                { min: 5, max: 30 },
+  "Loot a grocery store":          { min: 15, max: 35 },
+  "Rob a bank":                    { min: 15, max: 55 },
+  "Loot weapons store":            { min: 20, max: 60 },
+  "Attack military barracks":      { min: 25, max: 62 },
+  "Storm a laboratory":            { min: 20, max: 52 },
+  "Attack central issue facility": { min: 24, max: 68 },
+  "Strike an armory":              { min: 33, max: 68 },
+  "Raid a vehicle depot":          { min: 40, max: 65 },
+  "Assault an aircraft hangar":    { min: 45, max: 75 },
+  "Invade country":                { min: 50, max: 85 },
+};
+
+function rollDamage(operation) {
+  const { min, max } = OP_DAMAGE[operation];
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
 function hasCompletedCourse(p, courseId, now = Date.now()) {
   return (p.completedCourses || []).some(c => c.id === courseId && (c.completionTime ?? 0) <= now);
 }
@@ -102,6 +124,7 @@ function getOpCashForClient() {
     }),
     bonus: BANK_COURSE_BONUS,
   };
+  for (const operation of Object.keys(table)) table[operation].damage = OP_DAMAGE[operation];
   return table;
 }
 
@@ -119,9 +142,13 @@ const WITNESS_TRIGGER_PROB = 0.95;   // 95% chance a successful low-level crime 
 
 // ==================== PRISON SENTENCE ====================
 const DEFAULT_PRISON_MS = 60000;     // 60 seconds for most ops
-const PRISON_MS_BY_OPERATION = {     // shorter sentences for petty crimes
+const PRISON_MS_BY_OPERATION = {     // ops with their own sentence (1000 = 1 second)
   "Mug a passerby": 48000,
   "Loot a grocery store": 48000,
+  "Attack central issue facility": 70000,
+  "Strike an armory": 82000,
+  "Raid a vehicle depot": 95000,
+  "Assault an aircraft hangar": 115000,
 };
 function getPrisonSentenceMs(operation) {
   return PRISON_MS_BY_OPERATION[operation] ?? DEFAULT_PRISON_MS;
@@ -158,57 +185,57 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
 
   if (operation === "Mug a passerby") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 26) + 5;
+    rawDamage = rollDamage(operation);
     message = `You mugged a passerby and got $${money}!`;
 
   } else if (operation === "Loot a grocery store") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 21) + 15;
+    rawDamage = rollDamage(operation);
     message = `You looted the grocery store and stole $${money}!`;
 
   } else if (operation === "Rob a bank") {
-    rawDamage = Math.floor(Math.random() * 41) + 15;
+    rawDamage = rollDamage(operation);
     money = rollCash(p, operation, exp, now);
     message = `You robbed the bank and escaped with $${money}!`;
 
   } else if (operation === "Loot weapons store") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 41) + 20;
+    rawDamage = rollDamage(operation);
     message = `You looted the weapons store and stole $${money}!`;
 
   } else if (operation === "Attack military barracks") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 38) + 25;
+    rawDamage = rollDamage(operation);
     message = `You attacked the military barracks and got $${money}!`;
 
   } else if (operation === "Storm a laboratory") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * (52 - 20 + 1)) + 20;
+    rawDamage = rollDamage(operation);
     message = `You stormed a laboratory and got $${money}!`;
 
   } else if (operation === "Strike an armory") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 36) + 33;
+    rawDamage = rollDamage(operation);
     message = `You struck an armory and got $${money}!`;
 
   } else if (operation === "Attack central issue facility") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 45) + 24;
+    rawDamage = rollDamage(operation);
     message = `You attacked the central issue facility and got $${money}!`;
 
   } else if (operation === "Raid a vehicle depot") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 26) + 40;
+    rawDamage = rollDamage(operation);
     message = `You raided a vehicle depot and got $${money}!`;
 
   } else if (operation === "Assault an aircraft hangar") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 31) + 45;
+    rawDamage = rollDamage(operation);
     message = `You assaulted an aircraft hangar and got $${money}!`;
 
   } else if (operation === "Invade country") {
     money = rollCash(p, operation, exp, now);
-    rawDamage = Math.floor(Math.random() * 36) + 50;
+    rawDamage = rollDamage(operation);
     message = `You invaded a country and escaped with $${money}!`;
   }
   expGain = getOpReward(p, operation, exp, now).exp;

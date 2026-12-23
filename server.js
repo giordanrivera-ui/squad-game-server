@@ -23,6 +23,7 @@ const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, hand
   claimIntervalMs } = require('./properties');
 const { handleKillAttempt, markPlayerAsDead } = require('./combat.js');
 const { handleExecuteOperation, getOpCashForClient } = require('./operations.js');
+const { getPrisonChanceForClient } = require('./operations_prison_chance');
 const { handleGuardDecision, recoverGuardDecision } = require('./guard_decision.js');
 const { handleRequestBondMarket, handleRefreshBondMarket, handleBuyBond, startBondScheduler, rebuildBondScheduler, processOverdueForPlayer } = require('./bonds.js');
 const { weaponTemplates, handleRequestWeapons, handlePurchaseWeapons } = require('./weapons.js');
@@ -663,8 +664,10 @@ io.on('connection', (socket) => {
       hospitalOwnership: getAllHospitalOwnership(),
       // Rank boundaries for the app (single source: RANK_THRESHOLDS in utils.js)
       ranks: getRankTableForClient(),
-      // Cash and exp each regular op can give (single source: OP_CASH in operations.js)
-      opCash: getOpCashForClient()
+      // Cash, exp and damage of each regular op (single source: OP_CASH and OP_DAMAGE in operations.js)
+      opCash: getOpCashForClient(),
+      // Chance of getting caught (single source: operations_prison_chance.js)
+      prisonChance: getPrisonChanceForClient()
     });
     socket.emit('time', timeFormatter.format(new Date()));
 

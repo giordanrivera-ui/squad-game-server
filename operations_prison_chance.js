@@ -1,4 +1,4 @@
-const { checkRankTable, rowForRank } = require('./utils');
+const { checkRankTable, rowForRank, getRankTableForClient } = require('./utils');
 
 // Players with at least this much overall power use the "armed" columns.
 const ARMED_MIN_POWER = 30;
@@ -67,4 +67,17 @@ function getPrisonChance(level, exp, overallPower = 0, stealth = 0, footwearName
   return Math.round(prisonChance * 10000) / 10000;
 }
 
-module.exports = { getPrisonChance };
+// The numbers above in a form the app can use, so it can show each player their
+// own chance. If you change the rules in getPrisonChance (not just the numbers),
+// also change prisonChanceFor in the app's socket_service.dart.
+function getPrisonChanceForClient() {
+  return {
+    rows: getRankTableForClient().map(({ title, minExp }) => ({ minExp, ...PRISON_CHANCE[title] })),
+    armedMinPower: ARMED_MIN_POWER,
+    highPower: { above: HIGH_POWER_THRESHOLD, reduction: HIGH_POWER_REDUCTION },
+    stealth: { from: STEALTH_THRESHOLD, reduction: STEALTH_REDUCTION },
+    footwear: { name: APEX_RECON_BOOTS, reduction: APEX_RECON_REDUCTION },
+  };
+}
+
+module.exports = { getPrisonChance, getPrisonChanceForClient };

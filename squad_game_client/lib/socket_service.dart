@@ -134,8 +134,8 @@ class SocketService {
     return i < 0 ? fallback : ranks[i]['title'].toString();
   }
 
-  /// Cash and exp each regular op can give, from the server (`init`). The server's
-  /// OP_CASH is the only copy of the numbers.
+  /// Cash, exp and damage of each regular op, from the server (`init`). The
+  /// server's OP_CASH and OP_DAMAGE are the only copy of the numbers.
   Map<String, dynamic> opCash = {};
 
   /// What this player gets from a successful [operation] right now: cash from
@@ -178,6 +178,68 @@ class SocketService {
       );
     }
     return reward;
+  }
+
+  /// Health this player can lose in a successful [operation] with the gear they
+  /// have on now. Null if the server didn't send it.
+  ({int min, int max})? opDamageFor(String operation) {
+    final entry = opCash[operation];
+    final damage = entry is Map ? entry['damage'] : null;
+    if (damage is! Map) return null;
+
+    int defense = 0;
+    for (final slot in const ['headwear', 'armor', 'footwear']) {
+      final gear = statsNotifier.value[slot];
+      if (gear is Map) defense += ((gear['defense'] as num?) ?? 0).toInt();
+    }
+    int afterDefense(dynamic raw) {
+      final left = (raw as num).toInt() - defense;
+      return left > 0 ? left : 0;
+    }
+
+    return (min: afterDefense(damage['min']), max: afterDefense(damage['max']));
+  }
+
+  /// Numbers for the chance of getting caught, from the server (`init`).
+  /// operations_prison_chance.js is the only copy of the numbers.
+  Map<String, dynamic> prisonChance = {};
+
+  /// Chance (0-1) that this player is caught in an op of this [level] ('low',
+  /// 'mid' or 'high') right now, or null if the server didn't send the numbers.
+  /// Same rules as getPrisonChance on the server.
+  double? prisonChanceFor(String level) {
+    final rows = prisonChance['rows'];
+    if (rows is! List) return null;
+
+    final stats = statsNotifier.value;
+    num stat(String key) => (stats[key] as num?) ?? 0;
+
+    // The last row the player has enough experience for is their rank
+    Map? row;
+    for (final r in rows.whereType<Map>()) {
+      if (stat('experience') >= (r['minExp'] as num)) row = r;
+    }
+    if (row == null) return null;
+
+    final power = stat('overallPower');
+    final bool armed = power >= (prisonChance['armedMinPower'] as num);
+    final int column = level == 'high' ? 2 : (level == 'mid' ? 1 : 0);
+    double chance = ((row[armed ? 'armed' : 'unarmed'] as List)[column] as num).toDouble();
+
+    void reduceIf(bool applies, Map rule) {
+      if (!applies) return;
+      chance -= rule['reduction'] as num;
+      if (chance < 0) chance = 0;
+    }
+
+    final highPower = prisonChance['highPower'] as Map;
+    final stealth = prisonChance['stealth'] as Map;
+    final boots = prisonChance['footwear'] as Map;
+    final footwear = stats['footwear'];
+    reduceIf(power > (highPower['above'] as num), highPower);
+    reduceIf(stat('stealth') >= (stealth['from'] as num), stealth);
+    reduceIf(footwear is Map && footwear['name'] == boots['name'], boots);
+    return (chance * 10000).round() / 10000;
   }
 
   /// Rent interval in milliseconds. The server sends the real value in `init`.
@@ -256,6 +318,9 @@ socket?.on(SocketEvents.init, (data) {
     }
     if (data['opCash'] is Map) {
       opCash = Map<String, dynamic>.from(data['opCash'] as Map);
+    }
+    if (data['prisonChance'] is Map) {
+      prisonChance = Map<String, dynamic>.from(data['prisonChance'] as Map);
     }
     if (data['claimIntervalMs'] is num && (data['claimIntervalMs'] as num) > 0) {
       claimIntervalMs = (data['claimIntervalMs'] as num).toInt();

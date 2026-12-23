@@ -56,8 +56,7 @@ class _OperationsScreenState extends State<OperationsScreen>
   int get _remainingSeconds {
     if (!_isInPrison) return 0;
     return ((_prisonEndTime - SocketService().currentServerTime) / 1000)
-        .ceil()
-        .clamp(0, 60);
+        .ceil();
   }
 
   @override
