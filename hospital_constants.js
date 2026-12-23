@@ -63,11 +63,11 @@ const BASE_MAINTENANCE_FEE = 100;
 
 // Epinephrine quality → Enhanced Stamina duration (minutes)
 const EPINEPHRINE_DURATION_MINUTES = {
-  1: 6,
-  2: 7,
-  3: 8,
-  4: 10,
-  5: 12
+  1: 7,
+  2: 8,
+  3: 10,
+  4: 12,
+  5: 15
 };
 const DEFAULT_ENHANCED_STAMINA_MINUTES = 5;
 

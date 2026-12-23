@@ -366,4 +366,5 @@ module.exports = {
   startGuardDecision,
   handleGuardDecision,
   recoverGuardDecision,
+  takeDamage,
 };

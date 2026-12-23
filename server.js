@@ -43,6 +43,7 @@ const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetM
 const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
 const { registerSellHandlers } = require('./sell.js');
+const { registerUseEpinephrineHandler, EPINEPHRINE_USE } = require('./use_epinephrine.js');
 const { registerSquadHandlers } = require('./squads.js');
 const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
@@ -667,7 +668,9 @@ io.on('connection', (socket) => {
       // Cash, exp and damage of each regular op (single source: OP_CASH and OP_DAMAGE in operations.js)
       opCash: getOpCashForClient(),
       // Chance of getting caught (single source: operations_prison_chance.js)
-      prisonChance: getPrisonChanceForClient()
+      prisonChance: getPrisonChanceForClient(),
+      // Using epinephrine from the inventory (single source: use_epinephrine.js)
+      epinephrineUse: EPINEPHRINE_USE
     });
     socket.emit('time', timeFormatter.format(new Date()));
 
@@ -766,6 +769,7 @@ io.on('connection', (socket) => {
   registerHospitalHandlers(socket, { db, hospitalOwnershipRef, onlineSockets, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH });
   registerFitnessHandlers(socket, { db, logTransaction });
   registerSellHandlers(socket, { db, logTransaction });
+  registerUseEpinephrineHandler(socket, { db, io, removeFromOnlineList });
   // Watch an ad to take 2 hours off a sell ban (no limit per ban). This only hands
   // out an ad session; the reward is applied when Google confirms the ad (GET /admob/ssv).
   socket.on('sell-ban-ad-start', () => handleSellBanAdStart(db, socket));

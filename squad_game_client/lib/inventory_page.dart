@@ -77,6 +77,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
     SocketService().socket?.on('update-stats', _handleUpdateStats);
     SocketService().socket?.on('time', _handleUpdateTime);
     SocketService().socket?.on('sell-result', _handleSellResult);
+    SocketService().socket?.on('use-epinephrine-result', _handleUseResult);
     SocketService().socket?.on('sell-ban-ad-authorized', _onBanAdAuthorized);
     SocketService().socket?.on('sell-ban-ad-result', _onBanAdResult);
   }
@@ -86,6 +87,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
     SocketService().socket?.off('update-stats', _handleUpdateStats);
     SocketService().socket?.off('time', _handleUpdateTime);
     SocketService().socket?.off('sell-result', _handleSellResult);
+    SocketService().socket?.off('use-epinephrine-result', _handleUseResult);
     SocketService().socket?.off('sell-ban-ad-authorized', _onBanAdAuthorized);
     SocketService().socket?.off('sell-ban-ad-result', _onBanAdResult);
     _banTimer?.cancel();
@@ -599,7 +601,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
                     children: [
                       Icon(Icons.lock_clock, size: 18, color: Colors.orange),
                       SizedBox(width: 6),
-                      Text('Recently stolen — cannot be sold yet', style: TextStyle(color: Colors.orange)),
+                      Text('Recently stolen — cannot be used or sold yet', style: TextStyle(color: Colors.orange)),
                     ],
                   ),
                 ],
@@ -617,6 +619,26 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
                           },
                           icon: const Icon(Icons.shield_outlined),
                           label: const Text('Equip'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.green[700],
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    if (_useChance(item) != null) ...[
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: _isFrozen(item) || _staminaActive
+                              ? null
+                              : () {
+                                  Navigator.pop(sheetContext);
+                                  _confirmUse(item);
+                                },
+                          icon: const Icon(Icons.bolt),
+                          label: Text(_staminaActive ? 'Already active' : 'Use'),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: Colors.green[700],
                             foregroundColor: Colors.white,
@@ -658,6 +680,87 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
   }
 
   String _capitalize(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+  // ==================== USING EPINEPHRINE ====================
+
+  // Chance (0-1) that using this item works, or null if it can't be used.
+  double? _useChance(Map<String, dynamic> item) {
+    if (item['name'] != 'Epinephrine solution') return null;
+    final chances = SocketService().epinephrineUse['successChance'];
+    return chances is Map ? (chances['${item['quality'] ?? 1}'] as num?)?.toDouble() : null;
+  }
+
+  bool get _staminaActive =>
+      ((_stats['enhancedStaminaEndTime'] as num?)?.toInt() ?? 0) > SocketService().currentServerTime;
+
+  void _confirmUse(Map<String, dynamic> item) {
+    final chance = _useChance(item);
+    if (chance == null) return;
+    final rules = SocketService().epinephrineUse;
+    final int success = (chance * 100).round();
+    final int damage = (rules['failDamage'] as num).toInt();
+    final int health = (_stats['health'] as num?)?.toInt() ?? 100;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Use epinephrine?'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('$success% chance: Enhanced Stamina for ${rules['buffMinutes']} minutes '
+                  '(operation cooldowns are 3 seconds shorter).'),
+              const SizedBox(height: 10),
+              Text("${100 - success}% chance: a bad reaction costs you $damage health. Armor doesn't help."),
+              const SizedBox(height: 10),
+              const Text('It is used up either way.'),
+              if (health <= damage) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'You only have $health health. A bad reaction will kill you!',
+                  style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              SocketService().useEpinephrine((item['quality'] as num?)?.toInt() ?? 1);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: health <= damage ? Colors.red : Colors.green[700],
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Use'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _handleUseResult(dynamic data) {
+    if (data is! Map || !mounted) return;
+    if (data['died'] == true) {
+      // Close this page so the death screen behind it shows.
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(data['message']?.toString() ?? ''),
+        backgroundColor: data['success'] == true ? Colors.green[700] : Colors.red,
+      ),
+    );
+  }
 
   // ==================== EQUIPPING ====================
 
