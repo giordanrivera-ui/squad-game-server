@@ -8,8 +8,8 @@ import 'socket_service.dart';
 
 // Blackjack screen (side menu → Blackjack).
 // Shows who owns the blackjack table where the player is, or lets the player
-// claim it when it has no owner. The owner can put money into the table and take
-// it out. Other players can bet and play against it. The server checks every
+// claim it when it has no owner. The owner can put money into the table, take
+// it out, or release the table. Other players can bet and play against it. The server checks every
 // action (blackjack.js) and deals the cards (blackjackGame.js).
 class BlackjackScreen extends StatefulWidget {
   final String time;
@@ -264,6 +264,29 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
     SocketService().socket?.emit('blackjack-max-bet', {'location': location, 'maxBet': amount == 0 ? null : amount});
   }
 
+  // Gives up the table. The server pays the money in it back to the owner.
+  Future<void> _release() async {
+    final location = _table?['location'];
+    final int balance = (_table?['balance'] as num? ?? 0).floor();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Release this table?'),
+        content: Text(
+          'You will no longer own the blackjack table in $location, and anyone there can claim it.'
+          '${balance > 0 ? '\n\nThe ${_money.format(balance)} in it goes back to your balance.' : ''}',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Release')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _busy = true);
+    SocketService().socket?.emit('blackjack-release', {'location': location});
+  }
+
   Future<void> _bet() async {
     final location = _table?['location'];
     final int balance = (SocketService().statsNotifier.value['balance'] as num? ?? 0).floor();
@@ -381,7 +404,8 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
         ),
         if (inPlay > 0)
           Text(
-            '${_money.format(inPlay)} more is set aside for games being played',
+            '${_money.format(inPlay)} more is set aside for games being played. '
+            'You can release the table when they end.',
             textAlign: TextAlign.center,
             style: const TextStyle(color: Colors.white70, fontSize: 14),
           ),
@@ -408,6 +432,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
             _button('Deposit', _busy ? null : () => _moveMoney(deposit: true), width: 150),
             _button('Withdraw', _busy || balance == 0 ? null : () => _moveMoney(deposit: false), width: 150),
             _button('Set max bet', _busy ? null : _setMaxBet, width: 150),
+            _button('Release table', _busy || inPlay > 0 ? null : _release, width: 150),
           ],
         ),
       ],

@@ -3,8 +3,9 @@
  * Blackjack tables: one per location, stored in blackjackTables/<location>.
  *
  * - A table with no owner can be claimed (free) by any player who is in that location.
- * - The owner keeps it until they die; then it has no owner again, and the money
- *   in it is gone (like the money in the player's own balance).
+ * - The owner keeps it until they release it or die; then it has no owner again.
+ *   Releasing pays them the money in it. On death that money is gone (like the
+ *   money in the player's own balance).
  * - Each table has its own balance, starting at $0. Only the owner can put money
  *   in or take it out, and only while in that location.
  * - Other players can play against the table (see blackjackGame.js). Whoever wins
@@ -19,6 +20,9 @@
 
 const { logTransaction, getAvailableBalance, prepareForClient } = require('./utils');
 const { BlackjackError, tableRef, gameRef, gameView, startGame, continueGame, report } = require('./blackjackGame');
+
+// A table without an owner.
+const NO_OWNER = { ownerEmail: null, ownerName: null, claimedAt: null, balance: 0, reserved: 0, maxBet: null };
 
 // The table where the player is now. Never contains the owner's email address.
 async function getTable(db, email) {
@@ -104,11 +108,48 @@ async function setMaxBet(db, email, { location, maxBet } = {}, locations) {
   });
 }
 
+// The owner gives up the table and gets the money in it back. Not while someone is
+// playing against it, because that game still has to be paid from the table.
+// Returns the player's new data and the transaction for their history (null if the
+// table was empty).
+async function releaseTable(db, socket, email, { location } = {}, locations) {
+  if (!locations.includes(location)) throw new BlackjackError('There is no blackjack table here.');
+  const playerRef = db.collection('players').doc(email);
+  const description = `Blackjack Table Released (${location})`;
+
+  const { player, amount } = await db.runTransaction(async (t) => {
+    const p = (await t.get(playerRef)).data();
+    const table = (await t.get(tableRef(db, location))).data();
+    if (!p || p.dead) throw new BlackjackError('You cannot do that right now.');
+    if (table?.ownerEmail !== email) throw new BlackjackError('You do not own this table.');
+    if (p.location !== location) throw new BlackjackError(`You are no longer in ${location}.`);
+    if (table.reserved > 0) {
+      throw new BlackjackError('Someone is playing at your table. You can release it when their game ends.');
+    }
+
+    const tableBalance = table.balance || 0;
+    if (tableBalance > 0) {
+      await logTransaction(socket, tableBalance, description, p, playerRef, t);
+      p.balance = (p.balance || 0) + tableBalance;
+      t.update(playerRef, { balance: p.balance });
+    }
+    t.update(tableRef(db, location), NO_OWNER);
+    return { player: p, amount: tableBalance };
+  });
+
+  return {
+    player,
+    entry: amount > 0
+      ? { amount, description, balanceAfter: Math.round(player.balance), timestamp: Date.now() }
+      : null,
+  };
+}
+
 // Called when a player dies.
 async function releaseTablesOf(db, email, io = null) {
   const owned = await db.collection('blackjackTables').where('ownerEmail', '==', email).get();
   for (const doc of owned.docs) {
-    await doc.ref.update({ ownerEmail: null, ownerName: null, claimedAt: null, balance: 0, reserved: 0, maxBet: null });
+    await doc.ref.update(NO_OWNER);
     if (io) io.emit('blackjack-table-changed', { location: doc.id });
   }
 }
@@ -158,6 +199,19 @@ function registerBlackjackHandlers(io, socket, { db, locations }) {
     }
   });
 
+  socket.on('blackjack-release', async (data) => {
+    const email = socket.data.email;
+    if (!email) return;
+    try {
+      const { player, entry } = await releaseTable(db, socket, email, data ?? {}, locations);
+      socket.emit('update-stats', prepareForClient(player));
+      if (entry) socket.emit('new-transaction', entry);
+      io.emit('blackjack-table-changed', { location: data.location }); // everyone looking at it, including this player
+    } catch (err) {
+      await fail(err, 'Could not release the table. Please try again.');
+    }
+  });
+
   socket.on('blackjack-bet', async (data) => {
     const email = socket.data.email;
     if (!email) return;
@@ -193,4 +247,4 @@ function registerBlackjackHandlers(io, socket, { db, locations }) {
   });
 }
 
-module.exports = { registerBlackjackHandlers, getTable, claimTable, moveTableMoney, setMaxBet, releaseTablesOf };
+module.exports = { registerBlackjackHandlers, getTable, claimTable, moveTableMoney, setMaxBet, releaseTable, releaseTablesOf };

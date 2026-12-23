@@ -62,6 +62,9 @@ class SocketService {
   final ValueNotifier<Map<String, String>?> rankUpNotifier = ValueNotifier(null);
   final ValueNotifier<Map<String, dynamic>?> crimeAlertNotifier = ValueNotifier(null);
 
+  // Someone won big at blackjack (bottom-right overlay)
+  final ValueNotifier<Map<String, dynamic>?> bigWinNotifier = ValueNotifier(null);
+
   // Peter the Beggar sighting notifier (bottom-right overlay)
   final ValueNotifier<Map<String, dynamic>?> peterSightingNotifier = ValueNotifier(null);
 
@@ -671,6 +674,12 @@ socket?.on(SocketEvents.updateStats, (data) {
           'message': data['message'] ?? '',
           'perpetrator': data['perpetrator'] ?? '',
         };
+      }
+    });
+
+    socket?.on('blackjack-big-win', (data) {
+      if (data is Map && data['message'] is String) {
+        bigWinNotifier.value = {'message': data['message']};
       }
     });
 

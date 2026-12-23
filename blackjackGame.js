@@ -9,6 +9,7 @@
  * - A player whose win leaves the table with nothing becomes its owner.
  * - Hit or stand; the dealer draws to 17. Two cards worth 21 beat any other 21.
  * - A player who doesn't choose in time stands automatically.
+ * - A win with a big bet may be heard by a few other online players ("Big winner").
  *
  * Cards are drawn at the moment they are shown (the dealer's second card too), so no
  * hidden card is ever stored or sent.
@@ -24,6 +25,12 @@ const { logTransaction, getAvailableBalance, prepareForClient } = require('./uti
 const TURN_MS = 2 * 60 * 1000;   // time to choose before standing automatically
 const DEALER_STANDS_AT = 17;
 const RETRY_MS = 30 * 1000;
+
+// "Big winner" notification
+const BIG_WIN_MIN_BET = 100000;  // the bet, not the payout
+const BIG_WIN_CHANCE = 0.8;
+const BIG_WIN_MAX_PLAYERS = 4;   // 1 to this many players hear about it
+const BIG_WIN_MESSAGE = 'You hear cheering at the blackjack table. It looks like someone has won big';
 
 const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
 const DECK = ['♠', '♥', '♦', '♣'].flatMap(suit => RANKS.map(rank => rank + suit));
@@ -245,6 +252,26 @@ function scheduleTimeout(io, db, email, delay) {
   }, Math.max(0, delay)));
 }
 
+// Tells a few random online players, never the winner, that someone won big.
+function announceBigWin(io, winnerEmail, game, result) {
+  if (result?.outcome !== 'win' || game.bet < BIG_WIN_MIN_BET) return;
+  if (Math.random() >= BIG_WIN_CHANCE) return;
+
+  const others = new Map(); // email -> sockets
+  for (const s of io.sockets.sockets.values()) {
+    const { email, displayName } = s.data || {};
+    if (!email || !displayName || email === winnerEmail) continue;
+    others.set(email, [...(others.get(email) || []), s]);
+  }
+
+  const waiting = [...others.values()];
+  let left = 1 + Math.floor(Math.random() * BIG_WIN_MAX_PLAYERS);
+  while (left-- > 0 && waiting.length > 0) {
+    const [sockets] = waiting.splice(Math.floor(Math.random() * waiting.length), 1);
+    for (const s of sockets) s.emit('blackjack-big-win', { message: BIG_WIN_MESSAGE });
+  }
+}
+
 // Sends what happened to the player and keeps the timer in step with the game.
 function report(io, db, email, played) {
   if (!played) return clearTimer(email);
@@ -259,6 +286,7 @@ function report(io, db, email, played) {
     for (const entry of entries) s.emit('new-transaction', entry);
     s.emit('blackjack-game', gameView(game, result));
   }
+  announceBigWin(io, email, game, result);
   // The table's money (and perhaps its owner) changed
   if (entries.length > 0 || result) io.emit('blackjack-table-changed', { location: game.location });
 }

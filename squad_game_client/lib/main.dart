@@ -20,7 +20,7 @@ import 'screens.dart';
 import 'crime_alert_overlay.dart';
 import 'deliver_justice_overlay.dart';
 import 'audio_service.dart';
-import 'peter_sighting_overlay.dart';
+import 'sighting_overlay.dart';
 import 'special_op_result_overlay.dart';
 import 'ad_service.dart';
 import 'firebase_options.dart';
@@ -303,7 +303,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   OverlayEntry? _rankUpOverlay;
   OverlayEntry? _crimeAlertOverlay;
   OverlayEntry? _deliverJusticeOverlay;
-  OverlayEntry? _peterSightingOverlay;
+  OverlayEntry? _sightingsOverlay;
+  final ValueNotifier<List<Sighting>> _sightings = ValueNotifier([]);
   OverlayEntry? _specialOpResultOverlay;
 
   @override
@@ -320,6 +321,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     SocketService().startGlobalHealingClaimer();
     _socketService.crimeAlertNotifier.addListener(_showCrimeAlert);
     _socketService.peterSightingNotifier.addListener(_showPeterSighting);
+    _socketService.bigWinNotifier.addListener(_showBigWin);
+    _sightings.addListener(_updateSightingsOverlay);
     _socketService.rescueNotifier.addListener(_showRescueAnimation);
     _socketService.rankUpNotifier.addListener(_showRankUpAnimation);
     _socketService.specialOpResultNotifier.addListener(_showSpecialOpResult);
@@ -1244,26 +1247,45 @@ void _showCrimeAlert() {
   Overlay.of(context).insert(_crimeAlertOverlay!);
 }
 
-// ==================== PETER THE BEGGAR SIGHTING OVERLAY (bottom-right, 20s auto-dismiss) ====================
+// ==================== PETER THE BEGGAR AND BIG WINNER (bottom-right, see sighting_overlay.dart) ====================
 void _showPeterSighting() {
   final data = _socketService.peterSightingNotifier.value;
   if (data == null) return;
 
-  _peterSightingOverlay?.remove();
+  _addSighting(Sighting(
+    kind: 'peter',
+    title: 'Peter the Beggar',
+    icon: Icons.person_outline_rounded,
+    message: data['message'] ?? 'You see Peter the Beggar walking by...',
+    footer: 'He walks by...',
+  ));
+}
 
-  _peterSightingOverlay = OverlayEntry(
-    builder: (context) => PeterSightingOverlay(
-      message: data['message'] ?? 'You see Peter the Beggar walking by...',
-      hunger: (data['hunger'] as num?)?.toInt() ?? 100,
-      onDismiss: () {
-        _peterSightingOverlay?.remove();
-        _peterSightingOverlay = null;
-        _socketService.peterSightingNotifier.value = null;
-      },
-    ),
-  );
+void _showBigWin() {
+  final data = _socketService.bigWinNotifier.value;
+  if (data == null) return;
 
-  Overlay.of(context).insert(_peterSightingOverlay!);
+  _addSighting(Sighting(
+    kind: 'big-win',
+    title: 'Big winner',
+    icon: Icons.emoji_events_outlined,
+    message: data['message'],
+  ));
+}
+
+// The newest goes last, so it shows at the bottom and pushes the others up.
+void _addSighting(Sighting sighting) {
+  _sightings.value = [..._sightings.value.where((s) => s.kind != sighting.kind), sighting];
+}
+
+void _updateSightingsOverlay() {
+  if (_sightings.value.isEmpty) {
+    _sightingsOverlay?.remove();
+    _sightingsOverlay = null;
+  } else if (_sightingsOverlay == null) {
+    _sightingsOverlay = OverlayEntry(builder: (_) => SightingStack(sightings: _sightings));
+    Overlay.of(context).insert(_sightingsOverlay!);
+  }
 }
 
   void _showDeliverJusticeOverlay({
@@ -1586,10 +1608,11 @@ void _showPeterSighting() {
     _socketService.specialOpJoinNoticeNotifier.removeListener(_showSpecialOpJoinNotice);
     _socketService.crimeAlertNotifier.removeListener(_showCrimeAlert);
     _socketService.peterSightingNotifier.removeListener(_showPeterSighting);
+    _socketService.bigWinNotifier.removeListener(_showBigWin);
     _rescueOverlay?.remove();
     _rankUpOverlay?.remove();
     _crimeAlertOverlay?.remove();
-    _peterSightingOverlay?.remove();
+    _sightingsOverlay?.remove();
     _deliverJusticeOverlay?.remove();
     _specialOpResultOverlay?.remove();
     WidgetsBinding.instance.removeObserver(this);
