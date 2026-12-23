@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'socket_service.dart';
 import 'constants.dart';
+import 'loading_screen.dart';
 import 'dart:async';
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'rescue_celebration_overlay.dart';
@@ -129,7 +130,7 @@ class AuthWrapper extends StatelessWidget {
       stream: FirebaseAuth.instance.authStateChanges(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(body: Center(child: CircularProgressIndicator()));
+          return const LoadingView(message: 'Starting...');
         }
 
         final user = snapshot.data;
@@ -273,6 +274,10 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   bool _incomeClaimWaiting = false;
   DateTime? _lastIncomeClaimAttempt;
 
+  // True once the player's data has arrived. It stays true, so a lost
+  // connection later in the game does not bring the loading screen back.
+  bool _playerLoaded = false;
+
   bool _isTxHistoryMinimized = false;   // Controls minimize state
 
   int _currentScreen = 0;
@@ -291,6 +296,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _dashboardTimer = Timer.periodic(const Duration(seconds: 1), (_) {if (mounted) setState(() {});});
     WidgetsBinding.instance.addObserver(this);
 
+    _socketService.loginStatus.value = LoginStatus.waiting;
+    _socketService.loginStatus.addListener(_onLoginStatus);
     _connectToServer();
     _socketService.needsNewName.addListener(_handleNeedsNewName);
     if (isMobilePlatform) _setupPushNotifications();
@@ -410,6 +417,19 @@ _socketService.socket?.on('loot-decision-result', (data) {
     });
   }
 
+  void _onLoginStatus() {
+    if (_playerLoaded || !mounted || _socketService.loginStatus.value != LoginStatus.ready) return;
+    setState(() => _playerLoaded = true);
+  }
+
+  // From the loading screen, when the server refused the login
+  Future<void> _loginAgain() async {
+    final navigator = Navigator.of(context);
+    _socketService.disconnect();
+    await FirebaseAuth.instance.signOut();
+    navigator.pushReplacement(MaterialPageRoute(builder: (_) => AuthScreen()));
+  }
+
   // Set up the bell for notes
   void _setupPushNotifications() {
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
@@ -476,7 +496,10 @@ _socketService.socket?.on('loot-decision-result', (data) {
 
   void _connectToServer() {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
+    if (user == null) {
+      _socketService.loginStatus.value = LoginStatus.refused;
+      return;
+    }
 
     _socketService.connect(user.email!, user.displayName ?? 'Anonymous');
 
@@ -533,6 +556,8 @@ _socketService.socket?.on('loot-decision-result', (data) {
 
   @override
 Widget build(BuildContext context) {
+  if (!_playerLoaded) return LoadingScreen(onLoginAgain: _loginAgain);
+
   return ValueListenableBuilder<Map<String, dynamic>>(
     valueListenable: _socketService.statsNotifier,
     builder: (context, stats, child) {
@@ -1501,6 +1526,7 @@ void _showPeterSighting() {
 
   @override
   void dispose() {
+    _socketService.loginStatus.removeListener(_onLoginStatus);
     _socketService.needsNewName.removeListener(_handleNeedsNewName);
     cooldownTimer?.cancel();
     // _socketService.disconnect();
@@ -1533,7 +1559,9 @@ void _showPeterSighting() {
     if (state == AppLifecycleState.resumed) {
       AudioService().resume();
       SocketService().claimIncome();  // Claim when app resumes
-      if (!_socketService.isConnected.value) {
+      if (!_playerLoaded) {
+        _socketService.retryLogin(); // the app was left while still loading
+      } else if (!_socketService.isConnected.value) {
         final user = FirebaseAuth.instance.currentUser;
         if (user != null) {
           _socketService.connect(user.email!, user.displayName ?? 'Anonymous');  // NEW: Reconnect if needed

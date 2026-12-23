@@ -5,6 +5,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'constants.dart';
 import 'dart:async';
 
+/// How far the login at app start is. See [SocketService.loginStatus].
+enum LoginStatus { waiting, ready, refused, unreachable }
+
 class SocketService {
   static final SocketService _instance = SocketService._internal();
   factory SocketService() => _instance;
@@ -13,6 +16,26 @@ class SocketService {
 
   IO.Socket? socket;
   final ValueNotifier<bool> isConnected = ValueNotifier(false);
+  // Becomes ready when the server has sent the player's data (or says the player
+  // is dead). The loading screen shows until then. A connection lost later in
+  // the game does not change it.
+  final ValueNotifier<LoginStatus> loginStatus = ValueNotifier(LoginStatus.waiting);
+  // Goes up with every retry, so the loading screen restarts its timers.
+  final ValueNotifier<int> loginAttempt = ValueNotifier(0);
+
+  void _loginFailed(LoginStatus reason) {
+    if (loginStatus.value == LoginStatus.waiting) loginStatus.value = reason;
+  }
+
+  /// Connects and logs in again from the loading screen. It keeps the same
+  /// socket, so everything already listening to it keeps working.
+  void retryLogin() {
+    loginStatus.value = LoginStatus.waiting;
+    loginAttempt.value++;
+    socket?.disconnect();
+    socket?.connect();
+  }
+
   // True once the server has accepted the developer password on this
   // connection. Reset on every new connection, as the server forgets it too.
   final ValueNotifier<bool> devUnlocked = ValueNotifier(false);
@@ -87,13 +110,23 @@ class SocketService {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
       print('❌ No authenticated user');
+      _loginFailed(LoginStatus.refused);
       socket?.disconnect();
       return;
     }
 
-    final String? idToken = await user.getIdToken(true);
+    final String? idToken;
+    try {
+      idToken = await user.getIdToken(true);
+    } catch (e) {
+      print('❌ Failed to get ID token: $e');
+      final bool offline = e is FirebaseAuthException && e.code == 'network-request-failed';
+      _loginFailed(offline ? LoginStatus.unreachable : LoginStatus.refused);
+      return;
+    }
     if (idToken == null) {
       print('❌ Failed to get ID token');
+      _loginFailed(LoginStatus.refused);
       socket?.disconnect();
       return;
     }
@@ -278,6 +311,15 @@ class SocketService {
       await _emitRegister();
     });
 
+    // The server did not accept the login
+    socket?.on('auth-error', (data) {
+      print('❌ Login refused: ${data is Map ? data['message'] : data}');
+      _loginFailed(LoginStatus.refused);
+    });
+
+    // All reconnection attempts failed
+    socket?.onReconnectFailed((_) => _loginFailed(LoginStatus.unreachable));
+
     // ==================== TIME SYNC ====================
     socket?.on('time', (data) {
       if (data is Map<String, dynamic>) {
@@ -376,6 +418,9 @@ socket?.on(SocketEvents.init, (data) {
     loadMessages();
     loadTransactions();
     if ((statsNotifier.value['health'] ?? 100) <= 0) deathNotifier.value = true;
+
+    // Without a name the player goes to the name screen, not the dashboard
+    if (hasServerName || isDeadNow) loginStatus.value = LoginStatus.ready;
 
     print('Got locations from server: $normalLocations');
 
@@ -717,6 +762,7 @@ socket?.on(SocketEvents.updateStats, (data) {
 
     socket?.on('player-died', (_) {
       deathNotifier.value = true;
+      loginStatus.value = LoginStatus.ready; // a dead player gets no init
     });
 
     socket?.on('hitlist-update', (data) {});
