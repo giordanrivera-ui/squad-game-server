@@ -1,19 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 import 'socket_service.dart';
 
 // ==================== SETTINGS (adjust these) ====================
 /// The right end of every cash bar. Rewards above it fill the bar to the end.
 const int _cashBarMax = 1000;
 const Color _cashColor = Color(0xFF4CAF50);
-const Color _cashTextColor = Color(0xFF81C784);
 
 /// The right end of every exp bar. More exp than this fills the whole bar.
 const int _expBarMax = 50;
 const Color _expColor = Color(0xFF2196F3);
-const Color _expTextColor = Color(0xFF64B5F6);
 
 /// The right end of every danger bar: health lost, out of 100.
 const int _dangerBarMax = 100;
@@ -22,6 +19,13 @@ const Color _dangerColor = Color(0xFFE53935);
 /// The difficulty bar is the chance of getting caught: empty = never caught,
 /// full = always caught.
 const Color _difficultyColor = Color(0xFFAB47BC);
+
+/// How long a bar takes to fill when the list opens, and to slide to its new
+/// size when the player's stats change.
+const Duration _barDuration = Duration(milliseconds: 700);
+
+/// The word "Ready" when a level has no cooldown.
+const Color _readyColor = Color(0xFF81C784);
 
 /// What can be stolen (by chance) when an op succeeds, shown beside its bars.
 /// Ops not listed show "None". This is only the text: the real loot is decided
@@ -70,8 +74,6 @@ const List<String> _highLevelOps = [
   "Assault an aircraft hangar",
   "Invade country",
 ];
-
-final NumberFormat _cashFormat = NumberFormat('#,###');
 
 /// Every regular op as a list, grouped by level. Tapping one selects it. Each
 /// group's heading stays at the top while scrolling and shows its cooldown and
@@ -180,20 +182,24 @@ class _RegularOpsListState extends State<RegularOpsList> {
                           bone: group.time.bone,
                         ),
                       ),
-                      SliverList.list(
-                        children: [
-                          for (final op in group.ops)
-                            _OpRow(
-                              operation: op,
-                              level: group.level,
-                              selected: op == widget.selected,
-                              enabled: group.time.cooldown <= 0.1,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                widget.onSelected(op);
-                              },
-                            ),
-                        ],
+                      // A Column keeps rows that are scrolled away, so their bars
+                      // don't fill up again every time they come back
+                      SliverToBoxAdapter(
+                        child: Column(
+                          children: [
+                            for (final op in group.ops)
+                              _OpRow(
+                                operation: op,
+                                level: group.level,
+                                selected: op == widget.selected,
+                                enabled: group.time.cooldown <= 0.1,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  widget.onSelected(op);
+                                },
+                              ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -280,7 +286,7 @@ class _GroupHeading extends StatelessWidget {
           ] else
             const Text(
               'Ready',
-              style: TextStyle(color: _cashTextColor, fontSize: 14, fontWeight: FontWeight.bold),
+              style: TextStyle(color: _readyColor, fontSize: 14, fontWeight: FontWeight.bold),
             ),
         ],
       ),
@@ -334,41 +340,13 @@ class _OpRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        operation,
-                        style: TextStyle(
-                          color: highlighted ? Colors.orange : Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (reward != null) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        '\$${_cashFormat.format(reward.min)}–${_cashFormat.format(reward.max)}',
-                        style: const TextStyle(
-                          color: _cashTextColor,
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                    if (exp != null) ...[
-                      const SizedBox(width: 10),
-                      Text(
-                        '$exp XP',
-                        style: const TextStyle(
-                          color: _expTextColor,
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ],
+                Text(
+                  operation,
+                  style: TextStyle(
+                    color: highlighted ? Colors.orange : Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Row(
@@ -471,7 +449,8 @@ class _LootSection extends StatelessWidget {
 }
 
 /// A bar with the part between [from] and [to] (0 = left end, 1 = right end)
-/// filled in. The label has a fixed width so all bars line up.
+/// filled in. It fills up from empty when it first appears, and slides when the
+/// values change. The label has a fixed width so all bars line up.
 class _OpBar extends StatelessWidget {
   final String label;
   final double from;
@@ -501,7 +480,14 @@ class _OpBar extends StatelessWidget {
         Expanded(
           child: SizedBox(
             height: 10,
-            child: CustomPaint(painter: _OpBarPainter(from, to, color)),
+            // The Offset only carries the two ends of the bar: dx = from, dy = to
+            child: TweenAnimationBuilder<Offset>(
+              tween: Tween(begin: Offset.zero, end: Offset(from, to)),
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : _barDuration,
+              curve: Curves.easeOutCubic,
+              builder: (context, ends, _) =>
+                  CustomPaint(painter: _OpBarPainter(ends.dx, ends.dy, color)),
+            ),
           ),
         ),
       ],

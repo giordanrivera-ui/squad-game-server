@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'dart:async';
 import 'socket_service.dart';
 import 'status_app_bar.dart';
+import 'course_progress_bar.dart';
 
 class CoursesPage extends StatefulWidget {
   const CoursesPage({super.key});
@@ -12,6 +13,9 @@ class CoursesPage extends StatefulWidget {
 
 class _CoursesPageState extends State<CoursesPage> {
   Timer? _countdownTimer;
+
+  // Courses whose bar has already filled up, so scrolling doesn't repeat it
+  final Set<String> _shownProgressBars = {};
 
   String _getCourseImagePath(String courseId) {
     switch (courseId) {
@@ -345,7 +349,6 @@ class _CoursesPageState extends State<CoursesPage> {
       final completionTimeVal = course['completionTime'] as int? ?? 0;
       final remainingMs = (completionTimeVal - SocketService().currentServerTime).clamp(0, 999999999);
       final totalMs = (course['durationMinutes'] as int) * 60 * 1000.0;
-      final progress = totalMs > 0 ? 1.0 - (remainingMs / totalMs) : 0.0;
 
       final minutesLeft = (remainingMs ~/ 60000);
       final secondsLeft = ((remainingMs % 60000) ~/ 1000).toString().padLeft(2, '0');
@@ -386,11 +389,12 @@ class _CoursesPageState extends State<CoursesPage> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  LinearProgressIndicator(
-                    value: progress,
-                    color: Colors.amber,
-                    backgroundColor: Colors.grey[700],
-                    minHeight: 12,
+                  CourseProgressBar(
+                    key: ValueKey(course['id']),
+                    completionTime: completionTimeVal,
+                    totalMs: totalMs,
+                    fillFromEmpty: !_shownProgressBars.contains(course['id']),
+                    onShown: () => _shownProgressBars.add(course['id'] as String),
                   ),
                   const SizedBox(height: 8),
                   Row(
