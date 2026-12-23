@@ -8,7 +8,8 @@ import 'game_header.dart';
 // - Not in a squad: five cards, one per squad. A vacant squad (no leader) can be
 //   claimed by tapping its card; the player becomes its Squad Leader.
 // - In a squad: the squad's leader, assistant, bank and members, management
-//   actions for the leader/assistant, and a button to leave.
+//   actions for the leader/assistant, and a button to leave. A second tab shows
+//   all the squads (nothing can be claimed while in a squad).
 // The server (squads.js) checks every action.
 class SquadsScreen extends StatefulWidget {
   final String time;
@@ -376,7 +377,7 @@ class _SquadsScreenState extends State<SquadsScreen> {
                 color: Colors.black.withValues(alpha: 0.25),
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
-                    : (_mySquad != null ? _buildMySquad(_mySquad!) : _buildSquadCards()),
+                    : (_mySquad != null ? _buildSquadTabs(_mySquad!) : _buildSquadCards()),
               ),
             ),
           ],
@@ -385,7 +386,35 @@ class _SquadsScreenState extends State<SquadsScreen> {
     );
   }
 
-  // ---------- Not in a squad: the five squad cards ----------
+  // ---------- In a squad: switch between their own squad and all squads ----------
+  Widget _buildSquadTabs(Map<String, dynamic> mySquad) {
+    return DefaultTabController(
+      length: 2,
+      child: Column(
+        children: [
+          const TabBar(
+            labelColor: Colors.orange,
+            unselectedLabelColor: Colors.grey,
+            indicatorColor: Colors.orange,
+            tabs: [
+              Tab(text: 'My Squad'),
+              Tab(text: 'All Squads'),
+            ],
+          ),
+          Expanded(
+            child: TabBarView(
+              children: [
+                _buildMySquad(mySquad),
+                _buildSquadCards(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------- The five squad cards ----------
   Widget _buildSquadCards() {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -394,15 +423,18 @@ class _SquadsScreenState extends State<SquadsScreen> {
         final double cardWidth = (constraints.maxWidth - gap * (columns + 1)) / columns;
 
         return SingleChildScrollView(
+          key: const PageStorageKey('all-squads'),
           padding: const EdgeInsets.all(gap),
           child: Column(
             children: [
-              const Text(
-                'Tap a vacant squad to claim it and become its Squad Leader.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-              const SizedBox(height: gap),
+              if (_mySquad == null) ...[
+                const Text(
+                  'Tap a vacant squad to claim it and become its Squad Leader.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+                const SizedBox(height: gap),
+              ],
               Wrap(
                 alignment: WrapAlignment.center,
                 spacing: gap,
@@ -421,6 +453,8 @@ class _SquadsScreenState extends State<SquadsScreen> {
 
   Widget _squadCard(Map<String, dynamic> squad) {
     final bool vacant = squad['vacant'] == true;
+    final bool canClaim = vacant && _mySquad == null; // one squad at a time
+    final bool isMine = _mySquad != null && squad['id'] == _mySquad!['id'];
     final Color color = _squadColors[squad['id']] ?? Colors.blueGrey;
     final String tagline = (squad['tagline'] ?? '').toString();
 
@@ -428,7 +462,7 @@ class _SquadsScreenState extends State<SquadsScreen> {
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: vacant && !_busy ? () => _claim(squad) : null,
+        onTap: canClaim && !_busy ? () => _claim(squad) : null,
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -454,11 +488,14 @@ class _SquadsScreenState extends State<SquadsScreen> {
                       style: GoogleFonts.bebasNeue(fontSize: 28, color: Colors.white, letterSpacing: 1.2),
                     ),
                   ),
-                  if (vacant)
+                  if (vacant || isMine)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(color: Colors.amber[700], borderRadius: BorderRadius.circular(8)),
-                      child: const Text('VACANT', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black)),
+                      decoration: BoxDecoration(
+                        color: isMine ? Colors.white : Colors.amber[700],
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(isMine ? 'YOUR SQUAD' : 'VACANT', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black)),
                     ),
                 ],
               ),
@@ -474,11 +511,15 @@ class _SquadsScreenState extends State<SquadsScreen> {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  Icon(vacant ? Icons.person_add_alt_1 : Icons.military_tech, color: Colors.white70, size: 20),
+                  Icon(canClaim ? Icons.person_add_alt_1 : Icons.military_tech, color: Colors.white70, size: 20),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      vacant ? 'No Squad Leader · Tap to claim' : 'Squad Leader: ${squad['leaderName']}',
+                      canClaim
+                          ? 'No Squad Leader · Tap to claim'
+                          : vacant
+                              ? 'No Squad Leader'
+                              : 'Squad Leader: ${squad['leaderName']}',
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
@@ -510,6 +551,7 @@ class _SquadsScreenState extends State<SquadsScreen> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 640),
         child: ListView(
+          key: const PageStorageKey('my-squad'),
           padding: const EdgeInsets.all(14),
           children: [
             // Squad name + tagline

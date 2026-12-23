@@ -819,6 +819,8 @@ if (hasPrison && prisonEndTime != null) {
               DashboardHeader(
                 time: time,
                 stats: stats,
+                // The list includes this player, so there is always at least one
+                playersOnline: onlinePlayers.isEmpty ? 1 : onlinePlayers.length,
                 hasEnhancedStamina: hasEnhancedStamina,
                 staminaRemainingText: staminaRemainingText,
                 hasHealing: hasHealing,

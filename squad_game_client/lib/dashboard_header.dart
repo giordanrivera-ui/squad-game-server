@@ -5,6 +5,7 @@ import 'inventory_page.dart';
 class DashboardHeader extends StatelessWidget {
   final String time;
   final Map<String, dynamic> stats;
+  final int playersOnline; // including this player
   final bool hasEnhancedStamina;
   final String? staminaRemainingText;
   final bool hasHealing;                    // NEW
@@ -18,6 +19,7 @@ class DashboardHeader extends StatelessWidget {
     super.key,
     required this.time,
     required this.stats,
+    required this.playersOnline,
     required this.hasEnhancedStamina,
     this.staminaRemainingText,
     required this.hasHealing,
@@ -154,10 +156,23 @@ class DashboardHeader extends StatelessWidget {
 
               const SizedBox(height: 2),
 
-              // Location
-              Text(
-                'Location: ${stats['location'] ?? "Unknown"}',
-                style: const TextStyle(fontSize: 16, color: Colors.white70),
+              // Location + players online
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Location: ${stats['location'] ?? "Unknown"}',
+                      style: const TextStyle(fontSize: 16, color: Colors.white70),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Icon(Icons.circle, color: Colors.greenAccent, size: 10),
+                  const SizedBox(width: 6),
+                  Text(
+                    '$playersOnline ${playersOnline == 1 ? 'player' : 'players'} online',
+                    style: const TextStyle(fontSize: 16, color: Colors.white),
+                  ),
+                ],
               ),
 
               const SizedBox(height: 8),

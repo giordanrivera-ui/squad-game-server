@@ -1,4 +1,4 @@
-const { prepareForClient } = require('./utils');
+const { prepareForClient, addExperienceAndGrantPoints } = require('./utils');
 
 // ==================== PRISONER LIST (in memory) ====================
 // Key: displayName, Value: prisonEndTime. Shared with operations.js and the
@@ -164,7 +164,8 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
       await targetQuery.docs[0].ref.update({ lastLowLevelOp: 0 });
     }
 
-    saver.experience = (saver.experience || 0) + 15;
+    // Also updates the rank and gives the attribute points if this is a rank-up
+    await addExperienceAndGrantPoints(saverDocRef, saver, 15);
     await saverDocRef.set(saver);
 
     socket.emit('rescue-result', {
