@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'socket_service.dart';
 import 'game_header.dart';
 import 'energy_transfer.dart';
@@ -23,8 +24,62 @@ class _FitnessCenterScreenState extends State<FitnessCenterScreen> {
   static const _strengthEnergy = Color(0xFFFF9800);
   static const _stealthEnergy = Color(0xFF40C4FF);
   final _energyKey = GlobalKey<EnergyTransferState>();
-  final _strengthImageKey = GlobalKey();
-  final _stealthImageKey = GlobalKey();
+  final _strengthImageKey = GlobalKey<EnergyPulseState>();
+  final _stealthImageKey = GlobalKey<EnergyPulseState>();
+
+  // The button last tapped for each image. A bonus sends its energy from there.
+  final _lastButton = <GlobalKey<EnergyPulseState>, BuildContext>{};
+  int? _knownStrength;
+  int? _knownStealth;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkForBonus();
+    SocketService().statsNotifier.addListener(_checkForBonus);
+  }
+
+  @override
+  void dispose() {
+    SocketService().statsNotifier.removeListener(_checkForBonus);
+    super.dispose();
+  }
+
+  // Runs when the server sends new stats, so a bonus only shows once the
+  // training really went through.
+  void _checkForBonus() {
+    final stats = SocketService().statsNotifier.value;
+    final strength = (stats['strength'] as num?)?.toInt();
+    final stealth = (stats['stealth'] as num?)?.toInt();
+    if (_passedBonus(_knownStrength, strength, _strengthBonuses)) {
+      _sendBonusEnergy(_strengthImageKey, _strengthEnergy);
+    }
+    if (_passedBonus(_knownStealth, stealth, _stealthBonuses)) {
+      _sendBonusEnergy(_stealthImageKey, _stealthEnergy);
+    }
+    _knownStrength = strength;
+    _knownStealth = stealth;
+  }
+
+  // Also true when the bonus level was skipped, e.g. 19 -> 21 passes 20.
+  bool _passedBonus(int? before, int? after, List<MapEntry<int, String>> bonuses) =>
+      before != null && after != null && bonuses.any((b) => before < b.key && after >= b.key);
+
+  void _sendBonusEnergy(GlobalKey<EnergyPulseState> imageKey, Color energy) {
+    final button = _lastButton[imageKey];
+    final image = imageKey.currentContext;
+    if (button == null || !button.mounted || image == null) return;
+    _energyKey.currentState?.send(
+      from: button,
+      to: image,
+      color: energy,
+      bonus: true,
+      onImpact: () {
+        HapticFeedback.heavyImpact();
+        imageKey.currentState?.pulse();
+      },
+    );
+  }
 
   @override
 Widget build(BuildContext context) {
@@ -114,7 +169,7 @@ Widget build(BuildContext context) {
                                         ),
                                       ),
                                       const SizedBox(height: 12),
-                                      Image.asset(_getStrengthImage(currentStrength), key: _strengthImageKey, width: 110, height: 110),
+                                      EnergyPulse(key: _strengthImageKey, child: Image.asset(_getStrengthImage(currentStrength), width: 110, height: 110)),
                                       const SizedBox(height: 8),
                                       Text('Strength Level: $currentStrength',
                                           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color.fromARGB(195, 255, 255, 255))),
@@ -171,7 +226,7 @@ Widget build(BuildContext context) {
                                         ),
                                       ),
                                       const SizedBox(height: 12),
-                                      Image.asset('assets/stealth.png', key: _stealthImageKey, width: 110, height: 110),
+                                      EnergyPulse(key: _stealthImageKey, child: Image.asset('assets/stealth.png', width: 110, height: 110)),
                                       const SizedBox(height: 8),
                                       Text('Stealth Level: $currentStealth',
                                           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color.fromARGB(195, 255, 255, 255))),
@@ -401,7 +456,7 @@ Widget build(BuildContext context) {
 
   Widget _buildTrainingButton({
     required String label,
-    required GlobalKey imageKey,
+    required GlobalKey<EnergyPulseState> imageKey,
     required Color energy,
     required VoidCallback onTap,
   }) {
@@ -411,6 +466,7 @@ Widget build(BuildContext context) {
       // Builder gives the button's own context, so the energy starts at the button
       child: Builder(builder: (buttonContext) => InkWell(
         onTap: () {
+          _lastButton[imageKey] = buttonContext;
           final image = imageKey.currentContext;
           if (image != null) {
             _energyKey.currentState?.send(from: buttonContext, to: image, color: energy);

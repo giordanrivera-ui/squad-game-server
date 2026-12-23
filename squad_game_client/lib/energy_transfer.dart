@@ -2,6 +2,62 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+// ==================== SETTINGS (adjust these) ====================
+/// How one kind of energy effect looks. All times except [duration] are parts
+/// of the whole effect (0 = start, 1 = end).
+class _EnergyStyle {
+  final Duration duration;
+  final int orbs;
+  final double orbSize; // 1 = normal
+  final double lastStart; // when the last orb leaves the button
+  final double flight; // how long one orb flies
+  final double impact; // when the image starts to glow
+  final double glow; // size of the glow, 1 = normal
+  final int rings;
+  final int sparks; // fly out of the image on impact
+
+  const _EnergyStyle({
+    required this.duration,
+    required this.orbs,
+    required this.orbSize,
+    required this.lastStart,
+    required this.flight,
+    required this.impact,
+    required this.glow,
+    required this.rings,
+    required this.sparks,
+  });
+}
+
+/// Every training.
+const _normalStyle = _EnergyStyle(
+  duration: Duration(milliseconds: 1100),
+  orbs: 26,
+  orbSize: 1,
+  lastStart: 0.35,
+  flight: 0.5,
+  impact: 0.5,
+  glow: 1,
+  rings: 1,
+  sparks: 0,
+);
+
+/// Training that unlocks a bonus.
+const _bonusStyle = _EnergyStyle(
+  duration: Duration(milliseconds: 2400),
+  orbs: 70,
+  orbSize: 1.5,
+  lastStart: 0.25,
+  flight: 0.28,
+  impact: 0.43,
+  glow: 2.2,
+  rings: 3,
+  sparks: 44,
+);
+
+/// Mixed into the energy of a bonus.
+const _bonusGold = Color(0xFFFFD740);
+
 /// Draws glowing energy that flies from one widget to another, on top of [child].
 /// Both widgets must be inside [child]. Call [EnergyTransferState.send] through
 /// a GlobalKey to start it.
@@ -15,9 +71,6 @@ class EnergyTransfer extends StatefulWidget {
 }
 
 class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProviderStateMixin {
-  // ==================== SETTINGS (adjust these) ====================
-  static const _duration = Duration(milliseconds: 1100);
-  static const _orbCount = 26;
   static const _maxBursts = 5; // fast tapping: the oldest burst is dropped
 
   final _random = Random();
@@ -28,8 +81,15 @@ class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProvide
 
   bool get isActive => _ticker.isActive;
 
-  /// Sends energy from the widget at [from] to the widget at [to].
-  void send({required BuildContext from, required BuildContext to, required Color color}) {
+  /// Sends energy from the widget at [from] to the widget at [to]. With [bonus]
+  /// it is bigger and longer, and [onImpact] runs when it hits the target.
+  void send({
+    required BuildContext from,
+    required BuildContext to,
+    required Color color,
+    bool bonus = false,
+    VoidCallback? onImpact,
+  }) {
     if (MediaQuery.disableAnimationsOf(context)) return; // phone set to reduce motion
 
     final start = _rectOf(from);
@@ -40,13 +100,20 @@ class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProvide
       _now = Duration.zero;
       _ticker.start();
     }
-    if (_bursts.length >= _maxBursts) _bursts.removeAt(0);
+    if (_bursts.length >= _maxBursts) {
+      final oldest = _bursts.indexWhere((b) => b.style != _bonusStyle);
+      _bursts.removeAt(oldest < 0 ? 0 : oldest);
+    }
+    final style = bonus ? _bonusStyle : _normalStyle;
     _bursts.add(_Burst(
       startedAt: _now,
       button: start,
       target: end,
       color: color,
-      orbs: List.generate(_orbCount, (_) => _Orb.random(_random, start, end)),
+      style: style,
+      onImpact: onImpact,
+      orbs: List.generate(style.orbs, (_) => _Orb.random(_random, start, end, style)),
+      sparks: List.generate(style.sparks, (_) => _Spark.random(_random, end)),
     ));
   }
 
@@ -60,7 +127,13 @@ class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProvide
 
   void _tick(Duration elapsed) {
     _now = elapsed;
-    _bursts.removeWhere((b) => elapsed - b.startedAt >= _duration);
+    for (final burst in _bursts.toList()) {
+      if (!burst.hasHit && burst.progressAt(elapsed) >= burst.style.impact) {
+        burst.hasHit = true;
+        burst.onImpact?.call();
+      }
+    }
+    _bursts.removeWhere((b) => b.progressAt(elapsed) >= 1);
     if (_bursts.isEmpty) _ticker.stop();
     _repaint.value++;
   }
@@ -92,15 +165,25 @@ class _Burst {
   final Rect button;
   final Rect target;
   final Color color;
+  final _EnergyStyle style;
+  final VoidCallback? onImpact;
   final List<_Orb> orbs;
+  final List<_Spark> sparks;
+  bool hasHit = false;
 
   _Burst({
     required this.startedAt,
     required this.button,
     required this.target,
     required this.color,
+    required this.style,
+    required this.onImpact,
     required this.orbs,
+    required this.sparks,
   });
+
+  double progressAt(Duration now) =>
+      ((now - startedAt).inMicroseconds / style.duration.inMicroseconds).clamp(0.0, 1.0);
 }
 
 /// One ball of energy. It follows a curve from the button to the image.
@@ -108,17 +191,25 @@ class _Orb {
   final Offset from;
   final Offset bend;
   final Offset to;
-  final double delay; // 0..0.35 of the whole effect
+  final double delay;
   final double size;
+  final bool gold;
 
-  _Orb(this.from, this.bend, this.to, this.delay, this.size);
+  _Orb(this.from, this.bend, this.to, this.delay, this.size, this.gold);
 
-  factory _Orb.random(Random r, Rect button, Rect target) {
+  factory _Orb.random(Random r, Rect button, Rect target, _EnergyStyle style) {
     double spread(double amount) => (r.nextDouble() - 0.5) * 2 * amount;
     final from = button.center + Offset(spread(button.width * 0.38), spread(button.height * 0.3));
     final to = target.center + Offset(spread(target.width * 0.12), spread(target.height * 0.12));
     final bend = Offset.lerp(from, to, 0.45)! + Offset(spread(button.width * 0.5), 0);
-    return _Orb(from, bend, to, r.nextDouble() * 0.35, 2.5 + r.nextDouble() * 3.5);
+    return _Orb(
+      from,
+      bend,
+      to,
+      r.nextDouble() * style.lastStart,
+      (2.5 + r.nextDouble() * 3.5) * style.orbSize,
+      style == _bonusStyle && r.nextDouble() < 0.4,
+    );
   }
 
   Offset at(double t) {
@@ -127,25 +218,39 @@ class _Orb {
   }
 }
 
+/// One spark that shoots out of the image when a bonus hits it.
+class _Spark {
+  final Offset direction; // also holds how far it flies
+  final double size;
+  final bool gold;
+
+  _Spark(this.direction, this.size, this.gold);
+
+  factory _Spark.random(Random r, Rect target) {
+    final distance = target.longestSide * (0.7 + r.nextDouble() * 0.9);
+    return _Spark(
+      Offset.fromDirection(r.nextDouble() * 2 * pi, distance),
+      1.5 + r.nextDouble() * 2.5,
+      r.nextBool(),
+    );
+  }
+}
+
 class _EnergyPainter extends CustomPainter {
   final EnergyTransferState state;
 
   _EnergyPainter(this.state) : super(repaint: state._repaint);
 
-  // Orbs land between these two points of the effect; the image glows meanwhile.
-  static const _flight = 0.5;
-  static const _firstLanding = 0.5;
-
   @override
   void paint(Canvas canvas, Size size) {
     for (final burst in state._bursts) {
-      final t = ((state._now - burst.startedAt).inMicroseconds / EnergyTransferState._duration.inMicroseconds)
-          .clamp(0.0, 1.0);
+      final t = burst.progressAt(state._now);
       _paintButtonFlash(canvas, burst, t);
       _paintImageGlow(canvas, burst, t);
       for (final orb in burst.orbs) {
-        _paintOrb(canvas, orb, burst.color, (t - orb.delay) / _flight);
+        _paintOrb(canvas, orb, orb.gold ? _bonusGold : burst.color, (t - orb.delay) / burst.style.flight);
       }
+      _paintSparks(canvas, burst, t);
     }
   }
 
@@ -156,16 +261,16 @@ class _EnergyPainter extends CustomPainter {
       RRect.fromRectAndRadius(burst.button, const Radius.circular(16)),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
+        ..strokeWidth = 3 * burst.style.orbSize
         ..color = burst.color.withValues(alpha: 0.9 * fade),
     );
   }
 
   void _paintImageGlow(Canvas canvas, _Burst burst, double t) {
-    final p = (t - _firstLanding) / (1 - _firstLanding);
+    final p = (t - burst.style.impact) / (1 - burst.style.impact);
     if (p <= 0 || p >= 1) return;
     final center = burst.target.center;
-    final radius = burst.target.longestSide * 0.62;
+    final radius = burst.target.longestSide * 0.62 * burst.style.glow;
 
     // Soft glow that swells and fades
     canvas.drawCircle(
@@ -176,15 +281,56 @@ class _EnergyPainter extends CustomPainter {
           colors: [burst.color.withValues(alpha: 0.6 * sin(p * pi)), burst.color.withValues(alpha: 0)],
         ).createShader(Rect.fromCircle(center: center, radius: radius)),
     );
-    // Ring that spreads outward
-    canvas.drawCircle(
-      center,
-      radius * (0.4 + 0.6 * p),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3 * (1 - p)
-        ..color = burst.color.withValues(alpha: 0.8 * (1 - p)),
-    );
+    // Rings that spread outward, one after the other
+    for (var i = 0; i < burst.style.rings; i++) {
+      final delay = i * 0.18;
+      final q = (p - delay) / (1 - delay);
+      if (q <= 0) continue;
+      canvas.drawCircle(
+        center,
+        radius * (0.4 + 0.6 * q),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3 * burst.style.orbSize * (1 - q)
+          ..color = (i.isOdd ? _bonusGold : burst.color).withValues(alpha: 0.8 * (1 - q)),
+      );
+    }
+  }
+
+  void _paintSparks(Canvas canvas, _Burst burst, double t) {
+    final p = (t - burst.style.impact) / (1 - burst.style.impact);
+    if (burst.sparks.isEmpty || p <= 0 || p >= 1) return;
+    final center = burst.target.center;
+
+    // Short white flash at the moment of impact
+    final flash = 1 - p / 0.25;
+    if (flash > 0) {
+      final radius = burst.target.longestSide * 0.9;
+      canvas.drawCircle(
+        center,
+        radius,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [Colors.white.withValues(alpha: 0.85 * flash), Colors.white.withValues(alpha: 0)],
+          ).createShader(Rect.fromCircle(center: center, radius: radius)),
+      );
+    }
+
+    // Sparks shoot out fast, slow down and fade
+    for (final spark in burst.sparks) {
+      final color = spark.gold ? _bonusGold : burst.color;
+      final head = center + spark.direction * Curves.easeOutCubic.transform(p);
+      final tail = center + spark.direction * Curves.easeOutCubic.transform(max(0, p - 0.06));
+      canvas.drawLine(
+        tail,
+        head,
+        Paint()
+          ..strokeWidth = spark.size
+          ..strokeCap = StrokeCap.round
+          ..color = color.withValues(alpha: 1 - p),
+      );
+      canvas.drawCircle(head, spark.size * 2.2, Paint()..color = color.withValues(alpha: 0.25 * (1 - p)));
+    }
   }
 
   void _paintOrb(Canvas canvas, _Orb orb, Color color, double raw) {
@@ -207,4 +353,36 @@ class _EnergyPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_EnergyPainter oldDelegate) => oldDelegate.state != state;
+}
+
+/// Makes [child] swell and settle again when [EnergyPulseState.pulse] is called.
+class EnergyPulse extends StatefulWidget {
+  final Widget child;
+
+  const EnergyPulse({super.key, required this.child});
+
+  @override
+  State<EnergyPulse> createState() => EnergyPulseState();
+}
+
+class EnergyPulseState extends State<EnergyPulse> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+  late final Animation<double> _scale = TweenSequence<double>([
+    TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.3).chain(CurveTween(curve: Curves.easeOut)), weight: 20),
+    TweenSequenceItem(tween: Tween(begin: 1.3, end: 1.0).chain(CurveTween(curve: Curves.elasticOut)), weight: 80),
+  ]).animate(_controller);
+
+  void pulse() => _controller.forward(from: 0);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ScaleTransition(scale: _scale, child: widget.child);
 }
