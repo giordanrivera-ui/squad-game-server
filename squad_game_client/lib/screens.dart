@@ -16,5 +16,6 @@ export 'status_app_bar.dart';
 export 'store_screen.dart';
 export 'fitness_center_screen.dart';
 export 'squads_screen.dart';
+export 'blackjack_screen.dart';
 export 'dashboard_header.dart';
 export 'dashboard_bankcard.dart';

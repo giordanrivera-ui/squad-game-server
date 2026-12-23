@@ -321,6 +321,19 @@ class Sidebar extends StatelessWidget {
               },
             ),
           ),
+
+          SizedBox(
+            height: 48,
+            child: ListTile(
+              leading: const Icon(Icons.style),
+              title: const Text('Blackjack'),
+              selected: currentScreen == 15,
+              onTap: () {
+                onScreenChanged(15);
+                Navigator.pop(context);
+              },
+            ),
+          ),
         ],
       ),
     );

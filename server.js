@@ -22,7 +22,7 @@ const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, hand
   rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
 const { handleKillAttempt, markPlayerAsDead } = require('./combat.js');
-const { handleExecuteOperation } = require('./operations.js');
+const { handleExecuteOperation, getOpCashForClient } = require('./operations.js');
 const { handleGuardDecision, recoverGuardDecision } = require('./guard_decision.js');
 const { handleRequestBondMarket, handleRefreshBondMarket, handleBuyBond, startBondScheduler, rebuildBondScheduler, processOverdueForPlayer } = require('./bonds.js');
 const { weaponTemplates, handleRequestWeapons, handlePurchaseWeapons } = require('./weapons.js');
@@ -662,7 +662,9 @@ io.on('connection', (socket) => {
       hospitalCounts: hospitalCounts,
       hospitalOwnership: getAllHospitalOwnership(),
       // Rank boundaries for the app (single source: RANK_THRESHOLDS in utils.js)
-      ranks: getRankTableForClient()
+      ranks: getRankTableForClient(),
+      // Cash each regular op can give (single source: OP_CASH in operations.js)
+      opCash: getOpCashForClient()
     });
     socket.emit('time', timeFormatter.format(new Date()));
 

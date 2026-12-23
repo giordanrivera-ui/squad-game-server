@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, prepareForClient, checkRankTable, rowForRank } = require('./utils');
+const { logTransaction, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, prepareForClient, checkRankTable, rowForRank, getRankTableForClient } = require('./utils');
 const { markPlayerAsDead } = require('./combat.js');
 const { weaponTemplates } = require('./weapons.js');
 const { getPrisonChance } = require('./operations_prison_chance');
@@ -34,6 +34,73 @@ const BANK_PAYOUT = checkRankTable({
   'General of the Army':  { spread: 281, base: 500 },
   'Supreme Commander':    { spread: 401, base: 600 },
 }, 'BANK_PAYOUT');
+// Added to every Rob a bank payout once this course is completed.
+const BANK_COURSE_BONUS = { course: 'exceptional-street-tactics', amount: 8 };
+
+// ==================== CASH PER OPERATION ====================
+// Cash for a successful op: a random amount from min to max (both included).
+// A row with a course replaces the rows above it once that course is completed.
+// The app gets these numbers when a player connects, so the cash bars on the
+// operations screen always match them. Rob a bank uses BANK_PAYOUT instead.
+const OP_CASH = {
+  "Mug a passerby": [
+    { min: 10, max: 100 },
+    { course: 'street-tactics', min: 20, max: 112 },
+    { course: 'advanced-street-tactics', min: 28, max: 124 },
+    { course: 'exceptional-street-tactics', min: 36, max: 136 },
+  ],
+  "Loot a grocery store": [
+    { min: 30, max: 100 },
+    { course: 'advanced-street-tactics', min: 40, max: 110 },
+    { course: 'exceptional-street-tactics', min: 48, max: 120 },
+  ],
+  "Loot weapons store": [
+    { min: 10, max: 50 },
+    { course: 'exceptional-street-tactics', min: 15, max: 55 },
+  ],
+  "Attack military barracks":       [{ min: 50, max: 180 }],
+  "Storm a laboratory":             [{ min: 60, max: 160 }],
+  "Attack central issue facility":  [{ min: 80, max: 200 }],
+  "Strike an armory":               [{ min: 350, max: 650 }],
+  "Raid a vehicle depot":           [{ min: 500, max: 850 }],
+  "Assault an aircraft hangar":     [{ min: 700, max: 1000 }],
+  "Invade country":                 [{ min: 900, max: 1400 }],
+};
+
+function hasCompletedCourse(p, courseId, now = Date.now()) {
+  return (p.completedCourses || []).some(c => c.id === courseId && (c.completionTime ?? 0) <= now);
+}
+
+// The { min, max } cash this player can get from an op.
+function getCashRange(p, operation, exp, now = Date.now()) {
+  if (operation === "Rob a bank") {
+    const { spread, base } = rowForRank(exp, BANK_PAYOUT);
+    const bonus = hasCompletedCourse(p, BANK_COURSE_BONUS.course, now) ? BANK_COURSE_BONUS.amount : 0;
+    return { min: base + bonus, max: base + spread - 1 + bonus };
+  }
+  const { min, max } = OP_CASH[operation].filter(r => !r.course || hasCompletedCourse(p, r.course, now)).pop();
+  return { min, max };
+}
+
+function rollCash(p, operation, exp, now) {
+  const { min, max } = getCashRange(p, operation, exp, now);
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+// The cash tables in a form the app can use. The last row the player qualifies
+// for counts (by minExp or course); a bonus is added once its course is completed.
+function getOpCashForClient() {
+  const table = {};
+  for (const [operation, rows] of Object.entries(OP_CASH)) table[operation] = { rows };
+  table["Rob a bank"] = {
+    rows: getRankTableForClient().map(({ title, minExp }) => {
+      const { spread, base } = BANK_PAYOUT[title];
+      return { minExp, min: base, max: base + spread - 1 };
+    }),
+    bonus: BANK_COURSE_BONUS,
+  };
+  return table;
+}
 
 const validOperations = new Set([
   ...lowLevelOps,
@@ -98,19 +165,16 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
     );
 
     if (hasExceptional) {
-      money = Math.floor(Math.random() * 101) + 36;
       expGain = 22;
     } else if (hasAdvanced) {
-      money = Math.floor(Math.random() * 97) + 28;
       expGain = 18;
     } else if (hasBasic) {
-      money = Math.floor(Math.random() * 93) + 20;
       expGain = 14;
     } else {
-      money = Math.floor(Math.random() * 91) + 10;
       expGain = 10;
     }
 
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 26) + 5;
     message = `You mugged a passerby and got $${money}!`;
 
@@ -123,16 +187,14 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
     );
 
     if (hasExceptional) {
-      money = Math.floor(Math.random() * 73) + 48;
       expGain = 20;
     } else if (hasAdvanced) {
-      money = Math.floor(Math.random() * 71) + 40;
       expGain = 16;
     } else {
-      money = Math.floor(Math.random() * 71) + 30;
       expGain = 12;
     }
 
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 21) + 15;
     message = `You looted the grocery store and stole $${money}!`;
 
@@ -143,10 +205,7 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
       c.id === "exceptional-street-tactics" && (c.completionTime ?? 0) <= now
     );
 
-    // Payout by rank: base + 0..(spread - 1). Exceptional Street Tactics adds $8.
-    const { spread, base } = rowForRank(exp, BANK_PAYOUT);
-    money = Math.floor(Math.random() * spread) + base;
-    if (hasExceptional) money += 8;
+    money = rollCash(p, operation, exp, now);
     expGain = hasExceptional ? 25 : 20;
 
     message = `You robbed the bank and escaped with $${money}!`;
@@ -157,54 +216,53 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
     );
 
     if (hasExceptional) {
-      money = Math.floor(Math.random() * 41) + 15;
       expGain = 13;
     } else {
-      money = Math.floor(Math.random() * 41) + 10;
       expGain = 10;
     }
 
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 41) + 20;
     message = `You looted the weapons store and stole $${money}!`;
 
   } else if (operation === "Attack military barracks") {
-    money = Math.floor(Math.random() * 131) + 50;
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 38) + 25;
     expGain = 22;
     message = `You attacked the military barracks and got $${money}!`;
 
   } else if (operation === "Storm a laboratory") {
-    money = Math.floor(Math.random() * (160 - 60 + 1)) + 60;
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * (52 - 20 + 1)) + 20;
     expGain = 25;
     message = `You stormed a laboratory and got $${money}!`;
 
   } else if (operation === "Strike an armory") {
-    money = Math.floor(Math.random() * 301) + 350;
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 36) + 33;
     expGain = 40;
     message = `You struck an armory and got $${money}!`;
 
   } else if (operation === "Attack central issue facility") {
-    money = Math.floor(Math.random() * 121) + 80;
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 45) + 24;
     expGain = 30;
     message = `You attacked the central issue facility and got $${money}!`;
 
   } else if (operation === "Raid a vehicle depot") {
-    money = Math.floor(Math.random() * 351) + 500;
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 26) + 40;
     expGain = 44;
     message = `You raided a vehicle depot and got $${money}!`;
 
   } else if (operation === "Assault an aircraft hangar") {
-    money = Math.floor(Math.random() * 401) + 700;
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 31) + 45;
     expGain = 50;
     message = `You assaulted an aircraft hangar and got $${money}!`;
 
   } else if (operation === "Invade country") {
-    money = Math.floor(Math.random() * 501) + 900;
+    money = rollCash(p, operation, exp, now);
     rawDamage = Math.floor(Math.random() * 36) + 50;
     expGain = 65;
     message = `You invaded a country and escaped with $${money}!`;
@@ -723,4 +781,4 @@ opportunities.set(p.displayName, opportunityObj);
   }
 }
 
-module.exports = { handleExecuteOperation };
+module.exports = { handleExecuteOperation, getOpCashForClient };

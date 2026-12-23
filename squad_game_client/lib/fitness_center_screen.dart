@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'socket_service.dart';
 import 'game_header.dart';
+import 'energy_transfer.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 class FitnessCenterScreen extends StatefulWidget {
@@ -18,6 +19,13 @@ class FitnessCenterScreen extends StatefulWidget {
 }
 
 class _FitnessCenterScreenState extends State<FitnessCenterScreen> {
+  // Energy that flies from a tapped training button to its image
+  static const _strengthEnergy = Color(0xFFFF9800);
+  static const _stealthEnergy = Color(0xFF40C4FF);
+  final _energyKey = GlobalKey<EnergyTransferState>();
+  final _strengthImageKey = GlobalKey();
+  final _stealthImageKey = GlobalKey();
+
   @override
 Widget build(BuildContext context) {
   return Scaffold(
@@ -52,10 +60,20 @@ Widget build(BuildContext context) {
                       final int currentStealth = stats['stealth'] ?? 0;
                       final String? selectedMartialArt = stats['martialArt'];
 
-                      return Column(
+                      // Scrolls when the screen is too short to fit everything. On taller
+                      // screens it fills the height, with martial arts at the bottom.
+                      return LayoutBuilder(
+                        builder: (context, constraints) => SingleChildScrollView(
+                        child: ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                        child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           // ==================== STRENGTH + STEALTH SECTION ====================
-                          Expanded(
+                          // IntrinsicHeight gives the divider between the columns its height
+                          EnergyTransfer(
+                            key: _energyKey,
+                            child: IntrinsicHeight(
                             child: Row(
                               children: [
                                 // LEFT SIDE
@@ -96,16 +114,16 @@ Widget build(BuildContext context) {
                                         ),
                                       ),
                                       const SizedBox(height: 12),
-                                      Image.asset(_getStrengthImage(currentStrength), width: 110, height: 110),
+                                      Image.asset(_getStrengthImage(currentStrength), key: _strengthImageKey, width: 110, height: 110),
                                       const SizedBox(height: 8),
                                       Text('Strength Level: $currentStrength',
                                           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color.fromARGB(195, 255, 255, 255))),
                                       const SizedBox(height: 4),
                                       _buildNextBonusText(currentStrength, _strengthBonuses),
                                       const SizedBox(height: 12),
-                                      _buildTrainingButton(context, label: 'Calisthenics', onTap: () => _performTraining('calisthenics')),
+                                      _buildTrainingButton(label: 'Calisthenics', imageKey: _strengthImageKey, energy: _strengthEnergy, onTap: () => _performTraining('calisthenics')),
                                       const SizedBox(height: 16),
-                                      _buildTrainingButton(context, label: 'Olympic Weightlifting', onTap: () => _performTraining('olympic_weightlifting')),
+                                      _buildTrainingButton(label: 'Olympic Weightlifting', imageKey: _strengthImageKey, energy: _strengthEnergy, onTap: () => _performTraining('olympic_weightlifting')),
                                     ],
                                   ),
                                 ),
@@ -153,28 +171,33 @@ Widget build(BuildContext context) {
                                         ),
                                       ),
                                       const SizedBox(height: 12),
-                                      Image.asset('assets/stealth.png', width: 110, height: 110),
+                                      Image.asset('assets/stealth.png', key: _stealthImageKey, width: 110, height: 110),
                                       const SizedBox(height: 8),
                                       Text('Stealth Level: $currentStealth',
                                           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color.fromARGB(195, 255, 255, 255))),
                                       const SizedBox(height: 4),
                                       _buildNextBonusText(currentStealth, _stealthBonuses),
                                       const SizedBox(height: 12),
-                                      _buildTrainingButton(context, label: 'Parkour Training', onTap: () => _performTraining('parkour')),
+                                      _buildTrainingButton(label: 'Parkour Training', imageKey: _stealthImageKey, energy: _stealthEnergy, onTap: () => _performTraining('parkour')),
                                       const SizedBox(height: 16),
-                                      _buildTrainingButton(context, label: 'Gymnastics', onTap: () => _performTraining('gymnastics')),
+                                      _buildTrainingButton(label: 'Gymnastics', imageKey: _stealthImageKey, energy: _stealthEnergy, onTap: () => _performTraining('gymnastics')),
                                     ],
                                   ),
                                 ),
                               ],
                             ),
+                            ),
                           ),
 
-                          const SizedBox(height: 16),
-
                           // ==================== MARTIAL ARTS SECTION ====================
-                          _buildMartialArtsSection(selectedMartialArt),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 16),
+                            child: _buildMartialArtsSection(selectedMartialArt),
+                          ),
                         ],
+                        ),
+                        ),
+                        ),
                       );
                     },
                   ),
@@ -376,12 +399,24 @@ Widget build(BuildContext context) {
     return 'assets/strength_0.png';
   }
 
-  Widget _buildTrainingButton(BuildContext context, {required String label, required VoidCallback onTap}) {
+  Widget _buildTrainingButton({
+    required String label,
+    required GlobalKey imageKey,
+    required Color energy,
+    required VoidCallback onTap,
+  }) {
     return SizedBox(
       width: double.infinity,
       height: 120,
-      child: InkWell(
-        onTap: onTap,
+      // Builder gives the button's own context, so the energy starts at the button
+      child: Builder(builder: (buttonContext) => InkWell(
+        onTap: () {
+          final image = imageKey.currentContext;
+          if (image != null) {
+            _energyKey.currentState?.send(from: buttonContext, to: image, color: energy);
+          }
+          onTap();
+        },
         borderRadius: BorderRadius.circular(16),
         child: Container(
           decoration: BoxDecoration(
@@ -400,7 +435,7 @@ Widget build(BuildContext context) {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 

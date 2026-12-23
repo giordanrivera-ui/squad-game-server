@@ -134,6 +134,42 @@ class SocketService {
     return i < 0 ? fallback : ranks[i]['title'].toString();
   }
 
+  /// Cash each regular op can give, from the server (`init`). The server's
+  /// OP_CASH is the only copy of the numbers.
+  Map<String, dynamic> opCash = {};
+
+  /// Smallest and biggest cash reward this player can get from [operation]
+  /// right now (depends on rank and courses), or null before `init`.
+  ({int min, int max})? cashRangeFor(String operation) {
+    final entry = opCash[operation];
+    if (entry is! Map || entry['rows'] is! List) return null;
+
+    final stats = statsNotifier.value;
+    final exp = (stats['experience'] as num?) ?? 0;
+    final courses = stats['completedCourses'];
+    bool completed(dynamic courseId) =>
+        courses is List &&
+        courses.any((c) =>
+            c is Map &&
+            c['id'] == courseId &&
+            ((c['completionTime'] as num?) ?? 0) <= currentServerTime);
+
+    // The last row the player qualifies for counts
+    ({int min, int max})? range;
+    for (final row in (entry['rows'] as List).whereType<Map>()) {
+      if (row['course'] != null && !completed(row['course'])) continue;
+      if (exp < ((row['minExp'] as num?) ?? 0)) continue;
+      range = (min: (row['min'] as num).toInt(), max: (row['max'] as num).toInt());
+    }
+
+    final bonus = entry['bonus'];
+    if (range != null && bonus is Map && completed(bonus['course'])) {
+      final amount = (bonus['amount'] as num).toInt();
+      range = (min: range.min + amount, max: range.max + amount);
+    }
+    return range;
+  }
+
   /// Rent interval in milliseconds. The server sends the real value in `init`.
   /// 2 minutes is only the fallback before that message arrives.
   int claimIntervalMs = 2 * 60 * 1000;
@@ -207,6 +243,9 @@ socket?.on(SocketEvents.init, (data) {
                 'maxExp': (r['maxExp'] as num?)?.toInt(),
               })
           .toList();
+    }
+    if (data['opCash'] is Map) {
+      opCash = Map<String, dynamic>.from(data['opCash'] as Map);
     }
     if (data['claimIntervalMs'] is num && (data['claimIntervalMs'] as num) > 0) {
       claimIntervalMs = (data['claimIntervalMs'] as num).toInt();
