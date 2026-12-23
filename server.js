@@ -663,7 +663,7 @@ io.on('connection', (socket) => {
       hospitalOwnership: getAllHospitalOwnership(),
       // Rank boundaries for the app (single source: RANK_THRESHOLDS in utils.js)
       ranks: getRankTableForClient(),
-      // Cash each regular op can give (single source: OP_CASH in operations.js)
+      // Cash and exp each regular op can give (single source: OP_CASH in operations.js)
       opCash: getOpCashForClient()
     });
     socket.emit('time', timeFormatter.format(new Date()));

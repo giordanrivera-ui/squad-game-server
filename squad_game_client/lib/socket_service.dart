@@ -134,13 +134,14 @@ class SocketService {
     return i < 0 ? fallback : ranks[i]['title'].toString();
   }
 
-  /// Cash each regular op can give, from the server (`init`). The server's
+  /// Cash and exp each regular op can give, from the server (`init`). The server's
   /// OP_CASH is the only copy of the numbers.
   Map<String, dynamic> opCash = {};
 
-  /// Smallest and biggest cash reward this player can get from [operation]
-  /// right now (depends on rank and courses), or null before `init`.
-  ({int min, int max})? cashRangeFor(String operation) {
+  /// What this player gets from a successful [operation] right now: cash from
+  /// min to max, and exp (null if the server didn't send it). Depends on rank
+  /// and courses. Null before `init`.
+  ({int min, int max, int? exp})? opRewardFor(String operation) {
     final entry = opCash[operation];
     if (entry is! Map || entry['rows'] is! List) return null;
 
@@ -155,19 +156,28 @@ class SocketService {
             ((c['completionTime'] as num?) ?? 0) <= currentServerTime);
 
     // The last row the player qualifies for counts
-    ({int min, int max})? range;
+    ({int min, int max, int? exp})? reward;
     for (final row in (entry['rows'] as List).whereType<Map>()) {
       if (row['course'] != null && !completed(row['course'])) continue;
       if (exp < ((row['minExp'] as num?) ?? 0)) continue;
-      range = (min: (row['min'] as num).toInt(), max: (row['max'] as num).toInt());
+      reward = (
+        min: (row['min'] as num).toInt(),
+        max: (row['max'] as num).toInt(),
+        exp: (row['exp'] as num?)?.toInt(),
+      );
     }
 
     final bonus = entry['bonus'];
-    if (range != null && bonus is Map && completed(bonus['course'])) {
+    if (reward != null && bonus is Map && completed(bonus['course'])) {
       final amount = (bonus['amount'] as num).toInt();
-      range = (min: range.min + amount, max: range.max + amount);
+      final baseExp = reward.exp;
+      reward = (
+        min: reward.min + amount,
+        max: reward.max + amount,
+        exp: baseExp == null ? null : baseExp + ((bonus['exp'] as num?)?.toInt() ?? 0),
+      );
     }
-    return range;
+    return reward;
   }
 
   /// Rent interval in milliseconds. The server sends the real value in `init`.

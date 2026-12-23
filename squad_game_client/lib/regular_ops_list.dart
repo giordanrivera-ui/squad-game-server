@@ -10,6 +10,11 @@ const int _cashBarMax = 1000;
 const Color _cashColor = Color(0xFF4CAF50);
 const Color _cashTextColor = Color(0xFF81C784);
 
+/// The right end of every exp bar. More exp than this fills the whole bar.
+const int _expBarMax = 50;
+const Color _expColor = Color(0xFF2196F3);
+const Color _expTextColor = Color(0xFF64B5F6);
+
 const List<String> _lowLevelOps = [
   "Mug a passerby",
   "Loot a grocery store",
@@ -256,7 +261,8 @@ class _OpRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cash = SocketService().cashRangeFor(operation);
+    final reward = SocketService().opRewardFor(operation);
+    final int? exp = reward?.exp;
     final bool highlighted = selected && enabled;
 
     return Semantics(
@@ -294,10 +300,10 @@ class _OpRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (cash != null) ...[
+                    if (reward != null) ...[
                       const SizedBox(width: 8),
                       Text(
-                        '\$${_cashFormat.format(cash.min)}–${_cashFormat.format(cash.max)}',
+                        '\$${_cashFormat.format(reward.min)}–${_cashFormat.format(reward.max)}',
                         style: const TextStyle(
                           color: _cashTextColor,
                           fontSize: 14,
@@ -305,11 +311,38 @@ class _OpRow extends StatelessWidget {
                         ),
                       ),
                     ],
+                    if (exp != null) ...[
+                      const SizedBox(width: 10),
+                      Text(
+                        '$exp XP',
+                        style: const TextStyle(
+                          color: _expTextColor,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
-                if (cash != null) ...[
+                if (reward != null) ...[
                   const SizedBox(height: 8),
-                  _CashBar(min: cash.min, max: cash.max),
+                  _RewardBar(
+                    from: reward.min / _cashBarMax,
+                    to: reward.max / _cashBarMax,
+                    color: _cashColor,
+                    startLabel: r'$0',
+                    endLabel: '\$${_cashFormat.format(_cashBarMax)}',
+                  ),
+                ],
+                if (exp != null) ...[
+                  const SizedBox(height: 6),
+                  _RewardBar(
+                    from: 0,
+                    to: exp / _expBarMax,
+                    color: _expColor,
+                    startLabel: '0',
+                    endLabel: '$_expBarMax XP',
+                  ),
                 ],
               ],
             ),
@@ -320,40 +353,61 @@ class _OpRow extends StatelessWidget {
   }
 }
 
-/// A bar from $0 to [_cashBarMax] with the op's cash range filled in green.
-class _CashBar extends StatelessWidget {
-  final int min;
-  final int max;
+/// A bar with the part between [from] and [to] (0 = left end, 1 = right end)
+/// filled in. The labels have a fixed width so all bars line up.
+class _RewardBar extends StatelessWidget {
+  final double from;
+  final double to;
+  final Color color;
+  final String startLabel;
+  final String endLabel;
 
-  const _CashBar({required this.min, required this.max});
+  const _RewardBar({
+    required this.from,
+    required this.to,
+    required this.color,
+    required this.startLabel,
+    required this.endLabel,
+  });
+
+  Widget _label(String text, double width, Alignment alignment) {
+    return SizedBox(
+      width: width,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: alignment,
+        child: Text(text, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    const label = TextStyle(color: Colors.white54, fontSize: 11);
     return ExcludeSemantics(
       child: Row(
         children: [
-          const Text('\$0', style: label),
-          const SizedBox(width: 8),
+          _label(startLabel, 14, Alignment.centerLeft),
+          const SizedBox(width: 6),
           Expanded(
             child: SizedBox(
               height: 10,
-              child: CustomPaint(painter: _CashBarPainter(min, max)),
+              child: CustomPaint(painter: _RewardBarPainter(from, to, color)),
             ),
           ),
-          const SizedBox(width: 8),
-          Text('\$${_cashFormat.format(_cashBarMax)}', style: label),
+          const SizedBox(width: 6),
+          _label(endLabel, 36, Alignment.centerRight),
         ],
       ),
     );
   }
 }
 
-class _CashBarPainter extends CustomPainter {
-  final int min;
-  final int max;
+class _RewardBarPainter extends CustomPainter {
+  final double from;
+  final double to;
+  final Color color;
 
-  const _CashBarPainter(this.min, this.max);
+  const _RewardBarPainter(this.from, this.to, this.color);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -363,15 +417,16 @@ class _CashBarPainter extends CustomPainter {
     );
     canvas.drawRRect(track, Paint()..color = Colors.white24);
 
-    final double left = (min / _cashBarMax).clamp(0.0, 1.0) * size.width;
-    final double right = (max / _cashBarMax).clamp(0.0, 1.0) * size.width;
+    final double left = from.clamp(0.0, 1.0) * size.width;
+    final double right = to.clamp(0.0, 1.0) * size.width;
     canvas.clipRRect(track);
     canvas.drawRRect(
       RRect.fromLTRBR(left, 0, right, size.height, const Radius.circular(3)),
-      Paint()..color = _cashColor,
+      Paint()..color = color,
     );
   }
 
   @override
-  bool shouldRepaint(_CashBarPainter old) => old.min != min || old.max != max;
+  bool shouldRepaint(_RewardBarPainter old) =>
+      old.from != from || old.to != to || old.color != color;
 }
