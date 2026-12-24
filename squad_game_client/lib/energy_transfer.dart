@@ -15,6 +15,7 @@ class _EnergyStyle {
   final double glow; // size of the glow, 1 = normal
   final int rings;
   final int sparks; // fly out of the image on impact
+  final double arc; // how far above a straight line the orbs fly
 
   const _EnergyStyle({
     required this.duration,
@@ -26,6 +27,7 @@ class _EnergyStyle {
     required this.glow,
     required this.rings,
     required this.sparks,
+    this.arc = 0,
   });
 }
 
@@ -55,6 +57,20 @@ const _bonusStyle = _EnergyStyle(
   sparks: 44,
 );
 
+/// One ball, for adding an attribute point.
+const _ballStyle = _EnergyStyle(
+  duration: Duration(milliseconds: 850),
+  orbs: 1,
+  orbSize: 1.5,
+  lastStart: 0,
+  flight: 0.7,
+  impact: 0.66,
+  glow: 2.8,
+  rings: 1,
+  sparks: 0,
+  arc: 90,
+);
+
 /// Mixed into the energy of a bonus.
 const _bonusGold = Color(0xFFFFD740);
 
@@ -82,19 +98,21 @@ class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProvide
   bool get isActive => _ticker.isActive;
 
   /// Sends energy from the widget at [from] to the widget at [to]. With [bonus]
-  /// it is bigger and longer, and [onImpact] runs when it hits the target.
-  void send({
+  /// it is bigger and longer; with [ball] it is one ball. [onImpact] runs when it
+  /// hits the target. Returns false if nothing was sent (then it never runs).
+  bool send({
     required BuildContext from,
     required BuildContext to,
     required Color color,
     bool bonus = false,
+    bool ball = false,
     VoidCallback? onImpact,
   }) {
-    if (MediaQuery.disableAnimationsOf(context)) return; // phone set to reduce motion
+    if (MediaQuery.disableAnimationsOf(context)) return false; // phone set to reduce motion
 
     final start = _rectOf(from);
     final end = _rectOf(to);
-    if (start == null || end == null) return;
+    if (start == null || end == null) return false;
 
     if (!_ticker.isActive) {
       _now = Duration.zero;
@@ -102,9 +120,10 @@ class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProvide
     }
     if (_bursts.length >= _maxBursts) {
       final oldest = _bursts.indexWhere((b) => b.style != _bonusStyle);
-      _bursts.removeAt(oldest < 0 ? 0 : oldest);
+      final dropped = _bursts.removeAt(oldest < 0 ? 0 : oldest);
+      if (!dropped.hasHit) dropped.onImpact?.call();
     }
-    final style = bonus ? _bonusStyle : _normalStyle;
+    final style = ball ? _ballStyle : (bonus ? _bonusStyle : _normalStyle);
     _bursts.add(_Burst(
       startedAt: _now,
       button: start,
@@ -115,6 +134,7 @@ class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProvide
       orbs: List.generate(style.orbs, (_) => _Orb.random(_random, start, end, style)),
       sparks: List.generate(style.sparks, (_) => _Spark.random(_random, end)),
     ));
+    return true;
   }
 
   // Position of a widget inside this one, so the effect scrolls with the page.
@@ -198,6 +218,10 @@ class _Orb {
   _Orb(this.from, this.bend, this.to, this.delay, this.size, this.gold);
 
   factory _Orb.random(Random r, Rect button, Rect target, _EnergyStyle style) {
+    if (style == _ballStyle) {
+      final from = button.center, to = target.center;
+      return _Orb(from, Offset.lerp(from, to, 0.5)! - Offset(0, style.arc), to, 0, 5.5 * style.orbSize, false);
+    }
     double spread(double amount) => (r.nextDouble() - 0.5) * 2 * amount;
     final from = button.center + Offset(spread(button.width * 0.38), spread(button.height * 0.3));
     final to = target.center + Offset(spread(target.width * 0.12), spread(target.height * 0.12));
@@ -258,7 +282,7 @@ class _EnergyPainter extends CustomPainter {
     final fade = 1 - t / 0.35;
     if (fade <= 0) return;
     canvas.drawRRect(
-      RRect.fromRectAndRadius(burst.button, const Radius.circular(16)),
+      RRect.fromRectAndRadius(burst.button, Radius.circular(burst.style == _ballStyle ? 24 : 16)),
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3 * burst.style.orbSize

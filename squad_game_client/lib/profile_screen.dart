@@ -6,7 +6,7 @@ import 'dart:io';
 import 'socket_service.dart';
 import 'inventory_page.dart';
 import 'achievements_tab.dart';
-import 'crafting_screen.dart';
+import 'attribute_bars.dart';
 import 'game_header.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -247,10 +247,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   // ==================== ALLOCATE ATTRIBUTE POINTS ====================
-  void _allocatePoint(String attribute) {
-        SocketService().allocateAttribute(attribute);
-  }
-
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.of(context).size.width;
@@ -264,7 +260,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final exp = widget.stats['experience'] ?? 0;
     final wealthTitle = _getWealthTitle(balance);
     final unallocated = widget.stats['unallocatedAttributePoints'] ?? 0;
-    final int skill = widget.stats['skill'] ?? 0;
 
     final rankProgress = _getRankProgress(exp);
 
@@ -528,39 +523,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
             const SizedBox(height: 12),
 
-            // Intelligence
-            _buildAttributeRow(
-              iconPath: 'assets/icon-intelligence.png',
-              label: 'Intelligence',
-              currentValue: widget.stats['intelligence'] ?? 0,
-              unallocated: unallocated,
-              onPlus: () => _allocatePoint('intelligence'),
-            ),
-
-            const SizedBox(height: 12),
-
-            // Skill
-            _buildAttributeRow(
-              iconPath: 'assets/icon-skill.png',
-              label: 'Skill',
-              currentValue: skill,
-              unallocated: unallocated,
-              onPlus: () => _allocatePoint('skill'),
-              unlockAt: skill >= craftingHintFromSkill && skill < craftingSkillRequired ? craftingSkillRequired : null,
-              unlockIcon: Icons.handyman,
-              unlockText: 'Unlocks Crafting at $craftingSkillRequired',
-            ),
-
-            const SizedBox(height: 12),
-
-            // Marksmanship
-            _buildAttributeRow(
-              iconPath: 'assets/icon-marksmanship.png',
-              label: 'Marksmanship',
-              currentValue: widget.stats['marksmanship'] ?? 0,
-              unallocated: unallocated,
-              onPlus: () => _allocatePoint('marksmanship'),
-            ),
+            AttributeBars(stats: widget.stats),
 
             const SizedBox(height: 30),
 
@@ -607,80 +570,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ],
     ),
   )
-    );
-  }
-  
-  // ==================== NEW HELPER WIDGET ====================
-  Widget _buildAttributeRow({
-    required String iconPath,
-    required String label,
-    required int currentValue,
-    required int unallocated,
-    required VoidCallback onPlus,
-    int? unlockAt, // marks this value on the bar and shows what it unlocks
-    IconData? unlockIcon,
-    String unlockText = '',
-  }) {
-    final progress = (currentValue / 48.0).clamp(0.0, 1.0);
-
-    return Row(
-      children: [
-        Image.asset(iconPath, width: 40, height: 40),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white)),
-              const SizedBox(height: 4),
-              Stack(
-                children: [
-                  LinearProgressIndicator(
-                    value: progress,
-                    backgroundColor: Colors.grey[700],
-                    valueColor: const AlwaysStoppedAnimation<Color>(Colors.amberAccent),
-                    minHeight: 12,
-                  ),
-                  if (unlockAt != null)
-                    Positioned.fill(
-                      child: FractionallySizedBox(
-                        alignment: Alignment.centerLeft,
-                        widthFactor: unlockAt / 48.0,
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: Container(width: 3, color: Colors.white),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Row(
-                children: [
-                  Text('$currentValue / 48', style: const TextStyle(fontSize: 12, color: Colors.white70)),
-                  if (unlockAt != null) ...[
-                    const SizedBox(width: 10),
-                    Icon(unlockIcon, size: 14, color: Colors.white),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        unlockText,
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-        ),
-        if (unallocated > 0)
-          IconButton(
-            icon: const Icon(Icons.add_circle, color: Colors.amberAccent, size: 32),
-            onPressed: onPlus,
-            tooltip: 'Add 1 point',
-          ),
-      ],
     );
   }
 }

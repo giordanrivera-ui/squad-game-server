@@ -17,6 +17,10 @@ const TOP_RANK_UPPER_BOUND = 68500;
 const MIN_BULLETS_BEGGAR = 2000; // target is a Beggar
 const MIN_BULLETS = 3000;        // target is any higher rank
 
+// Fewer bullets needed for each of the attacker's marksmanship points, on top of
+// the weapon power they add. 0.006 = 0.6%, so 48 points take off 28.8%.
+const MARKSMANSHIP_BULLETS_PER_POINT = 0.006;
+
 // Extra bullets needed for each defense point of the gear the target is wearing
 // (headwear + armor + footwear). 0.004 = 0.4%, so 50 defense adds 20%.
 const ARMOR_BULLETS_PER_DEFENSE = 0.004;
@@ -294,10 +298,14 @@ async function runKillAttempt(db, socket, data, deps) {
   const k = getUpperBound(target.experience || 0);
   let b = calculateBulletsNeeded(p, o, k);
 
+  // Before the minimum, so it never makes low ranks cheaper to kill than that.
+  b *= 1 - Math.max(0, attacker.marksmanship || 0) * MARKSMANSHIP_BULLETS_PER_POINT;
+
   const targetRank = getRankTitle(target.experience || 0);
   b = Math.max(b, targetRank === 'Beggar' ? MIN_BULLETS_BEGGAR : MIN_BULLETS);
 
   // The target's armor adds bullets on top, so it also helps at the minimum.
+  b = Math.round(b);
   const bulletsWithoutArmor = b;
   b = Math.round(b * (1 + getWornDefense(target) * ARMOR_BULLETS_PER_DEFENSE));
 
