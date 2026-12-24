@@ -29,6 +29,7 @@ function updateMaxHealth(player) {
 
   const tier = MAX_HEALTH_BY_STRENGTH.find(t => strength >= t.minStrength);
   player.maxHealth = (tier ? tier.maxHealth : BASE_MAX_HEALTH)
+    + (player.innateMaxHealth || 0) // from an active gene (dna.js)
     + (player.maxHealthBoost || 0); // temporary, from BPC-157 (use_bpc157.js)
 
   // Top up current health when max health increases
@@ -46,7 +47,7 @@ const TRAINING_COOLDOWN_MS = 2000;
 function registerFitnessHandlers(socket, { db, logTransaction, checkGene }) {
   socket.on('perform-training', async (data) => {
     const email = socket.data.email;
-    if (!email || !data.type) return;
+    if (!email || !data?.type) return;
 
     // Rate limit: 1 training every 2 seconds
     const now = Date.now();
@@ -156,7 +157,7 @@ function registerFitnessHandlers(socket, { db, logTransaction, checkGene }) {
 
   socket.on('select-martial-art', async (data) => {
     const email = socket.data.email;
-    if (!email || !data.martialArt) return;
+    if (!email || !data?.martialArt) return;
 
     const docRef = db.collection('players').doc(email);
     await docRef.update({ martialArt: data.martialArt });

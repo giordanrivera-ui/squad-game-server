@@ -707,7 +707,9 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
   // Chance (0-1) that using this item works, or null if it can't be used.
   double? _useChance(Map<String, dynamic> item) {
     final chances = _useRules(item)['successChance'];
-    return chances is Map ? (chances['${item['quality'] ?? 1}'] as num?)?.toDouble() : null;
+    final chance = chances is Map ? (chances['${item['quality'] ?? 1}'] as num?)?.toDouble() : null;
+    if (chance != null && _stats['reliableItemUse'] == true) return SocketService().reliableUseChance ?? chance;
+    return chance;
   }
 
   // Whether an earlier one is still working.

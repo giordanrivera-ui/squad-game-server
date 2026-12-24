@@ -28,7 +28,7 @@ class OwnershipService {
     const email = socket.data.email;
     const displayName = socket.data.displayName;
 
-    if (!email || !displayName || typeof data.location !== 'string' || typeof data.index !== 'number') {
+    if (!email || !displayName || typeof data?.location !== 'string' || typeof data.index !== 'number') {
       socket.emit('hospital-claim-result', { success: false, message: 'Invalid request.' });
       return;
     }
@@ -112,7 +112,7 @@ class OwnershipService {
 
   async releaseHospital(socket, data) {
     const email = socket.data.email;
-    const { docId } = data;
+    const { docId } = data ?? {};
     if (!email || !docId) return;
 
     const hospital = hospitalRepository.get(docId);
@@ -171,7 +171,7 @@ class OwnershipService {
 
   async updateHospitalService(socket, data, { db }) {
     const email = socket.data.email;
-    const { docId, field, value } = data;
+    const { docId, field, value } = data ?? {};
 
     if (!email || !docId || !field || typeof value !== 'boolean') {
       socket.emit('error', { message: 'Invalid hospital service update.' });
@@ -244,7 +244,7 @@ class OwnershipService {
 
   async updateHealCost(socket, data) {
     const email = socket.data.email;
-    const { docId, newCost } = data;
+    const { docId, newCost } = data ?? {};
 
     if (!email || !docId || typeof newCost !== 'number' || newCost < 1) {
       socket.emit('error', { message: 'Invalid heal cost.' });
@@ -275,7 +275,7 @@ class OwnershipService {
 
   async updateHealingDuration(socket, data) {
     const email = socket.data.email;
-    const { docId, healingDurationMs } = data;
+    const { docId, healingDurationMs } = data ?? {};
 
     if (!email || !docId || typeof healingDurationMs !== 'number') {
       socket.emit('error', { message: 'Invalid healing duration.' });
@@ -316,7 +316,7 @@ class OwnershipService {
 
   async updateStaminaCost(socket, data) {
     const email = socket.data.email;
-    const { docId, newCost } = data;
+    const { docId, newCost } = data ?? {};
 
     if (!email || !docId || typeof newCost !== 'number' || newCost < 1) {
       socket.emit('error', { message: 'Invalid stamina cost.' });
@@ -347,7 +347,7 @@ class OwnershipService {
 
   async updateConstitutionCost(socket, data) {
     const email = socket.data.email;
-    const { docId, newCost } = data;
+    const { docId, newCost } = data ?? {};
 
     if (!email || !docId || typeof newCost !== 'number' || newCost < 1) {
       socket.emit('error', { message: 'Invalid constitution cost.' });
@@ -378,7 +378,7 @@ class OwnershipService {
 
   async setSelectedEpinephrineQuality(socket, data) {
     const email = socket.data.email;
-    const { hospitalDocId, quality } = data;
+    const { hospitalDocId, quality } = data ?? {};
 
     if (!email || !hospitalDocId) return;
 

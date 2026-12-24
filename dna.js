@@ -19,19 +19,29 @@ const DNA_SEQUENCES = Object.keys(GENE_BY_DNA);
 
 // What a character needs, at the same time, to activate each gene (at least this
 // much of every stat). A gene that isn't listed can't be activated yet.
+//   bpc157Uses, epinephrineUses: successful uses on themselves from the inventory,
+//   counted in use_consumable.js. Hospital treatments don't count.
 const GENE_CONDITIONS = {
   Polymath: { skill: 12, intelligence: 12, marksmanship: 12, strength: 30, stealth: 30 },
+  Superhuman: { strength: 52, bpc157Uses: 15, epinephrineUses: 15 },
 };
 
 // What a character gets, once, when their gene becomes active.
-//   crewLeaderBonus: gives the special ops they lead CREW_LEADER_BONUS
+//   maxHealth:        permanent, and current health rises with it
+//   crewLeaderBonus:  gives the special ops they lead CREW_LEADER_BONUS
+//   reliableItemUse:  epinephrine and BPC-157 they use on themselves work with
+//                     RELIABLE_USE_CHANCE, whatever the quality
 const GENE_REWARDS = {
   Polymath: { attributePoints: 3, strength: 3, stealth: 3, crewLeaderBonus: true },
+  Superhuman: { maxHealth: 25, strength: 8, reliableItemUse: true },
 };
 
 // Extra overall power (0-1) for the crew of a leader with crewLeaderBonus. It is
 // multiplied with Team Synergy (see calculatePartyOverallPower).
 const CREW_LEADER_BONUS = 0.08;
+
+// Chance (0-1) for characters with reliableItemUse (see use_consumable.js).
+const RELIABLE_USE_CHANCE = 0.90;
 
 function meetsGeneConditions(gene, player) {
   const conditions = GENE_CONDITIONS[gene];
@@ -94,18 +104,29 @@ async function activateGeneIfReady(db, email, player) {
       const reward = GENE_REWARDS[gene];
       const changes = {
         innatePower: true,
-        unallocatedAttributePoints: (Number(p.unallocatedAttributePoints) || 0) + reward.attributePoints,
-        // Not training, so the price of the next training stays the same
-        strength: (Number(p.strength) || 0) + reward.strength,
-        stealth: (Number(p.stealth) || 0) + reward.stealth,
-        crewLeaderBonus: reward.crewLeaderBonus,
         innatePowerIntro: {
-          attributePoints: reward.attributePoints,
-          strength: reward.strength,
-          stealth: reward.stealth,
+          attributePoints: reward.attributePoints || 0,
+          maxHealth: reward.maxHealth || 0,
+          strength: reward.strength || 0,
+          stealth: reward.stealth || 0,
           crewPowerPercent: reward.crewLeaderBonus ? Math.round(CREW_LEADER_BONUS * 100) : 0,
+          itemUsePercent: reward.reliableItemUse ? Math.round(RELIABLE_USE_CHANCE * 100) : 0,
         },
       };
+      const add = (field, amount, from = 0) => {
+        if (amount) changes[field] = (Number(p[field]) || from) + amount;
+      };
+      add('unallocatedAttributePoints', reward.attributePoints);
+      // Not training, so the price of the next training stays the same
+      add('strength', reward.strength);
+      add('stealth', reward.stealth);
+      if (reward.maxHealth) {
+        changes.innateMaxHealth = reward.maxHealth;   // counted by updateMaxHealth (fitness.js)
+        add('maxHealth', reward.maxHealth, 100);
+        changes.health = (p.health ?? 100) + reward.maxHealth;
+      }
+      if (reward.crewLeaderBonus) changes.crewLeaderBonus = true;
+      if (reward.reliableItemUse) changes.reliableItemUse = true;
       t.update(playerRef, changes);
       if (!saved.geneActive) t.set(dnaRef, { ...saved, geneActive: true, geneActivatedAt: Date.now() });
       return changes;
@@ -117,4 +138,4 @@ async function activateGeneIfReady(db, email, player) {
   }
 }
 
-module.exports = { DNA_SEQUENCES, GENE_BY_DNA, getDna, getGene, activateGeneIfReady, CREW_LEADER_BONUS };
+module.exports = { DNA_SEQUENCES, GENE_BY_DNA, getDna, getGene, activateGeneIfReady, CREW_LEADER_BONUS, RELIABLE_USE_CHANCE };

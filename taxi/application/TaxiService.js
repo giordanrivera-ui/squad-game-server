@@ -665,7 +665,7 @@ class TaxiService {
 
   async handleAssignDriverToVehicle(db, socket, data) {
     const email = socket.data.email;
-    if (!email || !data.vehicle || data.contractHours == null) {
+    if (!email || !data?.vehicle || data.contractHours == null) {
       socket.emit('fleet-result', {
         success: false,
         message: 'Missing vehicle or contract length',
@@ -736,7 +736,7 @@ class TaxiService {
 
   async handleUnassignDriverFromVehicle(db, socket, data) {
     const email = socket.data.email;
-    if (!email || (!data.driverId && !data.driverName)) return;
+    if (!email || (!data?.driverId && !data?.driverName)) return;
 
     try {
       await this._withLock(email, async () => {

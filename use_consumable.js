@@ -6,6 +6,7 @@
 //   name        item name in the inventory
 //   label       how messages call it
 //   event       socket event, answered with `<event>-result`
+//   countField  player field that counts the successful uses
 //   settings    { successChance: { quality: 0-1 }, failDamage }
 //   checkActive (p, now) => a message if it can't be used now because it still works
 //   applySuccess(p, now) changes p and returns the changed fields
@@ -15,6 +16,7 @@
 const { prepareForClient } = require('./utils');
 const { markPlayerAsDead } = require('./combat.js');
 const { takeDamage } = require('./guard_decision');
+const { RELIABLE_USE_CHANCE } = require('./dna.js');
 
 class UseError extends Error {}
 
@@ -25,7 +27,7 @@ async function useConsumable(db, email, quality, item, { random = Math.random } 
   if (chance === null) throw new UseError(`That ${item.label} cannot be used.`);
 
   // Rolled once, so a retried transaction can't change the result.
-  const success = random() < chance;
+  const roll = random();
   const docRef = db.collection('players').doc(email);
 
   return db.runTransaction(async (t) => {
@@ -33,6 +35,7 @@ async function useConsumable(db, email, quality, item, { random = Math.random } 
     if (!doc.exists) throw new UseError('Your player profile was not found.');
     const p = doc.data();
     const now = Date.now();
+    const success = roll < (p.reliableItemUse ? RELIABLE_USE_CHANCE : chance);
 
     if (p.dead) throw new UseError('You are dead.');
     const activeMessage = item.checkActive(p, now);
@@ -54,6 +57,8 @@ async function useConsumable(db, email, quality, item, { random = Math.random } 
     let died = false;
     if (success) {
       Object.assign(update, item.applySuccess(p, now));
+      p[item.countField] = (Number(p[item.countField]) || 0) + 1;
+      update[item.countField] = p[item.countField];
     } else {
       p.health = p.health ?? 100;
       died = takeDamage(p, failDamage);
@@ -65,7 +70,7 @@ async function useConsumable(db, email, quality, item, { random = Math.random } 
   });
 }
 
-function registerUseHandler(socket, item, { db, io, removeFromOnlineList }) {
+function registerUseHandler(socket, item, { db, io, removeFromOnlineList, checkGene }) {
   socket.on(item.event, async (data) => {
     const email = socket.data.email;
     if (!email) return;
@@ -78,6 +83,7 @@ function registerUseHandler(socket, item, { db, io, removeFromOnlineList }) {
         message: success ? item.successMessage : `Bad reaction! You lost ${item.settings.failDamage} health.`,
       });
       socket.emit('update-stats', prepareForClient(player));
+      if (success) await checkGene(socket, email, player);
 
       if (died) {
         removeFromOnlineList(displayName);

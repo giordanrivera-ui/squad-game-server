@@ -42,7 +42,7 @@ function handleRequestArmor(socket) {
 
 async function handlePurchaseArmor(db, socket, data) {
   const email = socket.data.email;
-  if (!email || !Array.isArray(data.items) || typeof data.totalCost !== 'number' || data.totalCost < 0) {
+  if (!email || !Array.isArray(data?.items) || typeof data.totalCost !== 'number' || data.totalCost < 0) {
     socket.emit('purchase-result', { success: false, message: 'Invalid request' });
     return;
   }

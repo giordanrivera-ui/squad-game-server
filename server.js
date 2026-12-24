@@ -2,10 +2,12 @@ const { UPGRADE_COSTS, UPGRADE_BOOSTS } = require("./properties/constants");
 const { getNextPayouts } = require("./properties/PropertyCalculator");
 const { getNextPropertyTaxBillAt, getCurrentPeriodPropertyIncome } = require("./properties/PropertyTaxCalculator");
 const { handleAllocateAttribute } = require('./attributes.js');
+const { protectSocket, protectBackgroundWork } = require('./safety_net.js');
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const admin = require('firebase-admin');
+protectBackgroundWork();
 const app = express();
 const server = http.createServer(app);
 
@@ -42,7 +44,7 @@ const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
 const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt, handleGiveTestWeapon, handleResetSpecialOpCooldown } = require('./test_handlers');
 const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
-const { getDna, activateGeneIfReady } = require('./dna.js');
+const { getDna, activateGeneIfReady, RELIABLE_USE_CHANCE } = require('./dna.js');
 const { registerSellHandlers } = require('./sell.js');
 const { registerBlackjackHandlers } = require('./blackjack.js');
 const { startBlackjackGames } = require('./blackjackGame.js');
@@ -318,6 +320,8 @@ setInterval(() => {
 }, 30000);
 
 io.on('connection', (socket) => {
+  protectSocket(socket); // must stay first: covers every socket.on below
+
   socket.on('register', async (data) => {
   try {
     // ==================== TOKEN VERIFICATION ====================
@@ -706,6 +710,7 @@ io.on('connection', (socket) => {
       // Using epinephrine from the inventory (single source: use_epinephrine.js)
       epinephrineUse: EPINEPHRINE_USE,
       bpc157Use: BPC157_USE,
+      reliableUseChance: RELIABLE_USE_CHANCE,   // instead, for players with reliableItemUse
       consumablePrices: CONSUMABLE_PRICES
     });
     socket.emit('time', timeFormatter.format(new Date()));
@@ -816,8 +821,8 @@ io.on('connection', (socket) => {
     }
   });
   registerSellHandlers(socket, { db, logTransaction });
-  registerUseEpinephrineHandler(socket, { db, io, removeFromOnlineList });
-  registerUseBpc157Handler(socket, { db, io, removeFromOnlineList });
+  registerUseEpinephrineHandler(socket, { db, io, removeFromOnlineList, checkGene });
+  registerUseBpc157Handler(socket, { db, io, removeFromOnlineList, checkGene });
   // Watch an ad to take 2 hours off a sell ban (no limit per ban). This only hands
   // out an ad session; the reward is applied when Google confirms the ad (GET /admob/ssv).
   socket.on('sell-ban-ad-start', () => handleSellBanAdStart(db, socket));
@@ -842,7 +847,7 @@ io.on('connection', (socket) => {
   // ==================== PLACE HIT (BOUNTY) ====================
   socket.on('place-hit', async (data) => {
     const posterEmail = socket.data.email;
-    if (!posterEmail || typeof data.target !== 'string' || typeof data.reward !== 'number' || data.reward < 1000) {
+    if (!posterEmail || typeof data?.target !== 'string' || typeof data.reward !== 'number' || data.reward < 1000) {
       socket.emit('hit-result', { success: false, message: 'Invalid hit details.' });
       return;
     }
@@ -1067,7 +1072,7 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
   socket.on('buy-property', async (propertyName) => {await handleBuyProperty(db, socket, propertyName);});
 
   socket.on('buy-upgrade', async (data) => {
-    const { propertyName, upgradeName } = data;
+    const { propertyName, upgradeName } = data ?? {};
     await handleBuyUpgrade(db, socket, propertyName, upgradeName);
   });
 

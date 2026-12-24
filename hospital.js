@@ -156,15 +156,15 @@ function registerHospitalHandlers(socket, deps) {
   });
 
   socket.on('claim-hospital', (data) => {
-    hospitalManager.claimHospital(socket, data);
+    return hospitalManager.claimHospital(socket, data);
   });
 
   socket.on('release-hospital', (data) => {
-    hospitalManager.releaseHospital(socket, data);
+    return hospitalManager.releaseHospital(socket, data);
   });
 
   socket.on('update-hospital-service', (data) => {
-    hospitalManager.updateHospitalService(socket, data, { hospitalOwnershipRef, db });
+    return hospitalManager.updateHospitalService(socket, data, { hospitalOwnershipRef, db });
   });
 
   socket.on('start-private-healing', async (data) => {
@@ -176,43 +176,43 @@ function registerHospitalHandlers(socket, deps) {
   });
 
   socket.on('update-hospital-heal-cost', (data) => {
-    hospitalManager.updateHealCost(socket, data);
+    return hospitalManager.updateHealCost(socket, data);
   });
 
   socket.on('update-hospital-healing-duration', (data) => {
-    hospitalManager.updateHealingDuration(socket, data);
+    return hospitalManager.updateHealingDuration(socket, data);
   });
 
   socket.on('start-efficient-doctors-research', async (data) => {
-    await hospitalManager.startEfficientDoctorsResearch(db, socket, data.hospitalDocId);
+    await hospitalManager.startEfficientDoctorsResearch(db, socket, data?.hospitalDocId);
   });
 
   socket.on('claim-efficient-doctors-research', async (data) => {
-    await hospitalManager.claimEfficientDoctorsResearch(db, socket, data.hospitalDocId);
+    await hospitalManager.claimEfficientDoctorsResearch(db, socket, data?.hospitalDocId);
   });
 
   socket.on('start-enhanced-stamina-research', async (data) => {
-    await hospitalManager.startEnhancedStaminaResearch(db, socket, data.hospitalDocId);
+    await hospitalManager.startEnhancedStaminaResearch(db, socket, data?.hospitalDocId);
   });
 
   socket.on('claim-enhanced-stamina-research', async (data) => {
-    await hospitalManager.claimEnhancedStaminaResearch(db, socket, data.hospitalDocId);
+    await hospitalManager.claimEnhancedStaminaResearch(db, socket, data?.hospitalDocId);
   });
 
   socket.on('start-enhanced-constitution-research', async (data) => {
-    await hospitalManager.startEnhancedConstitutionResearch(db, socket, data.hospitalDocId);
+    await hospitalManager.startEnhancedConstitutionResearch(db, socket, data?.hospitalDocId);
   });
 
   socket.on('claim-enhanced-constitution-research', async (data) => {
-    await hospitalManager.claimEnhancedConstitutionResearch(db, socket, data.hospitalDocId);
+    await hospitalManager.claimEnhancedConstitutionResearch(db, socket, data?.hospitalDocId);
   });
 
   socket.on('update-hospital-stamina-cost', (data) => {
-    hospitalManager.updateStaminaCost(socket, data);
+    return hospitalManager.updateStaminaCost(socket, data);
   });
 
   socket.on('update-hospital-constitution-cost', (data) => {
-    hospitalManager.updateConstitutionCost(socket, data);
+    return hospitalManager.updateConstitutionCost(socket, data);
   });
 
   socket.on('purchase-enhanced-stamina', async (data) => {
@@ -220,7 +220,7 @@ function registerHospitalHandlers(socket, deps) {
   });
 
   socket.on('set-selected-epinephrine-quality', (data) => {
-    hospitalManager.setSelectedEpinephrineQuality(socket, data);
+    return hospitalManager.setSelectedEpinephrineQuality(socket, data);
   });
 }
 

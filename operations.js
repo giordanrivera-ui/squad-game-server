@@ -336,7 +336,7 @@ async function handleExecuteOperation(db, socket, data, deps) {
     console.warn('[OPERATIONS] The Justice / Deliver Justice system will be DISABLED for this operation.');
   }
 
-  if (!email || typeof data.operation !== 'string') {
+  if (!email || typeof data?.operation !== 'string') {
     socket.emit('error', { message: 'Invalid request.' });
     return;
   }

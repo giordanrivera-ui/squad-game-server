@@ -458,7 +458,7 @@ function registerDeliverJusticeHandlers(socket, deps) {
   // ==================== DECIDE LOOT FATE ====================
   socket.on('decide-loot-fate', async (data) => {
     const witnessName = socket.data.displayName;
-    const { perpetrator, choice } = data;
+    const { perpetrator, choice } = data ?? {};
 
     if (!witnessName || !perpetrator || !['take', 'return'].includes(choice)) return;
 

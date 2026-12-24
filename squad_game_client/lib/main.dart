@@ -173,6 +173,7 @@ class SetDisplayNameScreen extends StatefulWidget {
 class _SetDisplayNameScreenState extends State<SetDisplayNameScreen> {
   final _nameController = TextEditingController();
   bool isLoading = false;
+  String? _error;
 
   String? _validateName(String name) {
     final trimmed = name.trim();
@@ -185,16 +186,18 @@ class _SetDisplayNameScreenState extends State<SetDisplayNameScreen> {
   }
 
   Future<void> saveDisplayName() async {
+    if (isLoading) return;
     final name = _nameController.text.trim();
     final error = _validateName(name);
     if (error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error), backgroundColor: Colors.red),
-      );
+      setState(() => _error = error);
       return;
     }
 
-    setState(() => isLoading = true);
+    setState(() {
+      isLoading = true;
+      _error = null;
+    });
 
     try {
       final playersQuery = await FirebaseFirestore.instance
@@ -207,67 +210,69 @@ class _SetDisplayNameScreenState extends State<SetDisplayNameScreen> {
           .get();
 
       if (playersQuery.docs.isNotEmpty || usedNamesQuery.docs.isNotEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Oops! That name is taken forever.')),
-        );
-        setState(() => isLoading = false);
+        if (mounted) setState(() => _error = 'That name is already taken. Try another one.');
         return;
       }
 
       await FirebaseAuth.instance.currentUser!.updateDisplayName(name);
       await FirebaseAuth.instance.currentUser!.reload();
 
+      if (!mounted) return;
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen()));
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      debugPrint('[NAME] $e');
+      if (mounted) setState(() => _error = 'Could not save your name. Check your connection and try again.');
+    } finally {
+      if (mounted) setState(() => isLoading = false);
     }
-    setState(() => isLoading = false);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Choose Your Display Name')),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Text(
-              'What should other players call you?',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
+    return AuthLayout(
+      subtitle: 'What should other players call you?',
+      child: Column(
+        children: [
+          TextField(
+            controller: _nameController,
+            enabled: !isLoading,
+            style: const TextStyle(color: Colors.white),
+            cursorColor: Colors.orange,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => saveDisplayName(),
+            maxLength: 22, // visual counter
+            maxLengthEnforcement: MaxLengthEnforcement.enforced,
+            inputFormatters: [
+              LengthLimitingTextInputFormatter(22), // hard limit 22 chars
+              FilteringTextInputFormatter.deny(RegExp(r'^[./\\]')), // block starting . / \
+            ],
+            decoration: authInputDecoration(
+              'Display name',
+              Icons.badge_outlined,
+              helper: r'Cannot start with . / \',
             ),
-            const SizedBox(height: 30),
-            TextField(
-              controller: _nameController,
-              decoration: const InputDecoration(
-                labelText: 'Display Name',
-                border: OutlineInputBorder(),
-                helperText: 'Max 22 characters • Cannot start with . / \\',
-              ),
-              textAlign: TextAlign.center,
-              maxLength: 22,                    // visual counter
-              maxLengthEnforcement: MaxLengthEnforcement.enforced,
-
-              // ==================== LIVE INPUT FILTERING ====================
-              inputFormatters: [
-                LengthLimitingTextInputFormatter(22),           // hard limit 22 chars
-                FilteringTextInputFormatter.deny(RegExp(r'^[./\\]')), // block starting . / \
-              ],
-              // =============================================================
-            ),
-            const SizedBox(height: 30),
-            ElevatedButton(
-              onPressed: isLoading ? null : saveDisplayName,
-              child: Text(isLoading ? 'Saving...' : 'Save Display Name'),
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Choose carefully. When a character dies, their name can never be used again.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
+          ),
+          const SizedBox(height: 20),
+          if (_error != null) AuthMessage(_error!),
+          AuthButton(label: 'Enter the game', loading: isLoading, onPressed: saveDisplayName),
+        ],
       ),
     );
   }
 }
+
 // ====================== GAME SCREEN ======================
 class GameScreen extends StatefulWidget {
   @override

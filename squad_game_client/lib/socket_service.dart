@@ -255,6 +255,10 @@ class SocketService {
   /// The same for BPC-157 (use_bpc157.js).
   Map<String, dynamic> bpc157Use = {};
 
+  /// Chance (0-1) that either of them works for players with `reliableItemUse`,
+  /// whatever the quality. From the server (`init`).
+  double? reliableUseChance;
+
   /// Full sale price of consumables by name and quality (consumable_prices.js).
   Map<String, dynamic> consumablePrices = {};
 
@@ -391,6 +395,7 @@ socket?.on(SocketEvents.init, (data) {
     if (data['consumablePrices'] is Map) {
       consumablePrices = Map<String, dynamic>.from(data['consumablePrices'] as Map);
     }
+    reliableUseChance = (data['reliableUseChance'] as num?)?.toDouble();
     if (data['bpc157Use'] is Map) {
       bpc157Use = Map<String, dynamic>.from(data['bpc157Use'] as Map);
     }

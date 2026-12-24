@@ -326,8 +326,8 @@ class HealingService {
   // ==================== PRIVATE HOSPITAL HEALING ====================
   async startPrivateHealing(db, socket, data, { onlineSockets }) {
     const patientEmail = socket.data.email;
-    const hospitalDocId = data.hospitalDocId;
-    const ownerEmail = data.ownerEmail;
+    const hospitalDocId = data?.hospitalDocId;
+    const ownerEmail = data?.ownerEmail;
 
     if (!patientEmail || !hospitalDocId || !ownerEmail) return;
 
@@ -569,8 +569,8 @@ class HealingService {
   // ==================== ENHANCED STAMINA PURCHASE ====================
   async purchaseEnhancedStamina(db, socket, data, { onlineSockets }) {
     const patientEmail = socket.data.email;
-    const hospitalDocId = data.hospitalDocId;
-    const ownerEmail = data.ownerEmail;
+    const hospitalDocId = data?.hospitalDocId;
+    const ownerEmail = data?.ownerEmail;
 
     if (!patientEmail || !hospitalDocId || !ownerEmail) return;
 

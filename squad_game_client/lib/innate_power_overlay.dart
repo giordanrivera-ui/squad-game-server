@@ -77,9 +77,11 @@ class _InnatePowerOverlayState extends State<InnatePowerOverlay> with SingleTick
     int n(String key) => (widget.rewards[key] as num?)?.toInt() ?? 0;
     return [
       if (n('attributePoints') > 0) '+${n('attributePoints')} attribute points to allocate',
+      if (n('maxHealth') > 0) '+${n('maxHealth')} max health',
       if (n('strength') > 0) '+${n('strength')} Strength',
       if (n('stealth') > 0) '+${n('stealth')} Stealth',
       if (n('crewPowerPercent') > 0) '+${n('crewPowerPercent')}% crew power when you lead special ops',
+      if (n('itemUsePercent') > 0) '${n('itemUsePercent')}% success when you use Epinephrine or BPC-157 on yourself',
     ];
   }
 

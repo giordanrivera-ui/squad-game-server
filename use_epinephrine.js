@@ -15,6 +15,7 @@ const EPINEPHRINE = {
   name: 'Epinephrine solution',
   label: 'epinephrine',
   event: 'use-epinephrine',
+  countField: 'epinephrineUses',
   settings: EPINEPHRINE_USE,
   successMessage: `It worked! Enhanced Stamina is active for ${EPINEPHRINE_USE.buffMinutes} minutes.`,
   checkActive: (p, now) => ((p.enhancedStaminaEndTime || 0) > now ? 'Enhanced Stamina is already active.' : null),

@@ -30,6 +30,7 @@ const BPC157 = {
   name: 'BPC-157',
   label: 'BPC-157',
   event: 'use-bpc157',
+  countField: 'bpc157Uses',
   settings: BPC157_USE,
   successMessage: `It worked! +${BPC157_USE.maxHealthBoost} max health for ${BPC157_USE.boostMinutes} minutes.`,
   checkActive: (p, now) => ((p.maxHealthBoostEndTime || 0) > now ? 'BPC-157 is already active.' : null),
