@@ -3,12 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart'; 
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'socket_service.dart';
+import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
+import 'player_lookup.dart';
 import 'constants.dart';
 import 'loading_screen.dart';
 import 'wake_up_overlay.dart';
+import 'death_screen.dart';
 import 'reconnect_cover.dart';
 import 'dart:async';
 import 'package:firebase_app_check/firebase_app_check.dart';
@@ -101,8 +103,9 @@ Future<void> _initMobileOnlyServices() async {
 
 final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
-// From the reconnect cover, when the server refused the login
-Future<void> _loginAgainFromCover() async {
+// Logs out and opens the login screen, whatever is on screen. Used by the
+// reconnect cover (when the server refused the login) and after a death.
+Future<void> _backToLogin() async {
   SocketService().disconnect();
   await FirebaseAuth.instance.signOut();
   _navigatorKey.currentState?.pushAndRemoveUntil(
@@ -118,7 +121,7 @@ class MyApp extends StatelessWidget {
       title: 'Squad Game',
       debugShowCheckedModeBanner: false,
       navigatorKey: _navigatorKey,
-      builder: (_, child) => ReconnectCover(onLoginAgain: _loginAgainFromCover, child: child!),
+      builder: (_, child) => ReconnectCover(onLoginAgain: _backToLogin, child: child!),
       home: AuthWrapper(),
     );
   }
@@ -186,19 +189,6 @@ class _SetDisplayNameScreenState extends State<SetDisplayNameScreen> {
     return null; // valid
   }
 
-  /// The server saves a player record at the first login and keeps it after a
-  /// death, so only a brand-new account has none yet.
-  Future<bool> _isNewAccount() async {
-    try {
-      final email = FirebaseAuth.instance.currentUser?.email;
-      final record = await FirebaseFirestore.instance.collection('players').doc(email).get();
-      return !record.exists;
-    } catch (e) {
-      debugPrint('[NAME] Could not check for a new account: $e');
-      return false; // never keep a player from entering the game over this
-    }
-  }
-
   Future<void> saveDisplayName() async {
     if (isLoading) return;
     final name = _nameController.text.trim();
@@ -214,26 +204,17 @@ class _SetDisplayNameScreenState extends State<SetDisplayNameScreen> {
     });
 
     try {
-      final playersQuery = await FirebaseFirestore.instance
-          .collection('players')
-          .where('displayName', isEqualTo: name)
-          .get();
-      final usedNamesQuery = await FirebaseFirestore.instance
-          .collection('usedNames')
-          .where('name', isEqualTo: name)
-          .get();
-
-      if (playersQuery.docs.isNotEmpty || usedNamesQuery.docs.isNotEmpty) {
+      final check = await const PlayerLookup().checkName(name);
+      if (check.taken) {
         if (mounted) setState(() => _error = 'That name is already taken. Try another one.');
         return;
       }
 
-      final firstTime = await _isNewAccount();
       await FirebaseAuth.instance.currentUser!.updateDisplayName(name);
       await FirebaseAuth.instance.currentUser!.reload();
 
       if (!mounted) return;
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen(firstTime: firstTime)));
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen(firstTime: check.newAccount)));
     } catch (e) {
       debugPrint('[NAME] $e');
       if (mounted) setState(() => _error = 'Could not save your name. Check your connection and try again.');
@@ -319,6 +300,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   // connection later in the game does not bring the loading screen back.
   bool _playerLoaded = false;
   bool _wakingUp = false; // the eye-opening animation is playing
+  bool _startingNewLife = false; // keeps the death screen up until the login screen opens
 
   bool _isTxHistoryMinimized = false;   // Controls minimize state
 
@@ -462,9 +444,43 @@ _socketService.socket?.on('loot-decision-result', (data) {
         _socketService.hitExpiredNotifier.value = null;  // Reset
       }
     });
-    _socketService.deathNotifier.addListener(() {
-      if (mounted) setState(() {});
-    });
+    _socketService.deathNotifier.addListener(_onDeathChanged);
+  }
+
+  void _onDeathChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (!_socketService.deathNotifier.value) return;
+    // Close screens and dialogs opened on top of the game, or they hide the death screen
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive && !route.isCurrent) {
+      Navigator.of(context).popUntil((r) => r == route);
+    }
+  }
+
+  // The server answers with a living character before the logout is done. The death
+  // screen stays until then, so nothing can be tapped in the meantime.
+  Future<void> _startNewLife() async {
+    if (_startingNewLife) return;
+    setState(() => _startingNewLife = true);
+    _socketService.deathNotifier.value = false;
+    _socketService.respawn();
+
+    // The server asks for a new name anyway if this doesn't work
+    const limit = Duration(seconds: 10);
+    try {
+      await FirebaseAuth.instance.currentUser?.updatePhotoURL(null).timeout(limit);
+    } catch (e) {
+      print('Error clearing photoURL: $e');
+    }
+    await clearFirebaseDisplayName().timeout(limit, onTimeout: () {});
+
+    try {
+      await _backToLogin();
+    } catch (e) {
+      print('Error logging out after death: $e');
+      if (mounted) setState(() => _startingNewLife = false); // the button comes back
+    }
   }
 
   void _onLoginStatus() {
@@ -627,41 +643,8 @@ Widget build(BuildContext context) {
     builder: (context, stats, child) {
       final bool isPlayerDead = (stats['dead'] == true) || (stats['health'] ?? 100) <= 0 || (_socketService.deathNotifier.value == true);
 
-      if (isPlayerDead) {
-        return Scaffold(
-          backgroundColor: Colors.black,
-          body: Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Text('YOU ARE DEAD!', style: TextStyle(fontSize: 48, color: Colors.red, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 30),
-                ElevatedButton(
-                  onPressed: () async {
-                    _socketService.deathNotifier.value = false;
-                    _socketService.respawn();
-
-                    final user = FirebaseAuth.instance.currentUser;
-                    if (user != null) {
-                      try {
-                        await user.updatePhotoURL(null);
-                        await user.reload();
-                      } catch (e) {
-                        print('Error clearing photoURL: $e');
-                      }
-                    }
-
-                    await clearFirebaseDisplayName();
-                    await FirebaseAuth.instance.signOut();
-                    _socketService.disconnect();
-                    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => AuthScreen()));
-                  },
-                  child: const Text('Logout & Start New Life'),
-                ),
-              ],
-            ),
-          ),
-        );
+      if (isPlayerDead || _startingNewLife) {
+        return DeathScreen(starting: _startingNewLife, onStartNewLife: _startNewLife);
       }
 
       // ==================== MAIN APP WITH BACK NAVIGATION HANDLING ====================
@@ -1660,6 +1643,7 @@ void _updateSightingsOverlay() {
   Future<void> _handleNeedsNewName() async {
     if (!_socketService.needsNewName.value) return;
     _socketService.needsNewName.value = false;
+    if (_startingNewLife) return; // the login screen asks for it
     await clearFirebaseDisplayName();
     if (!mounted) return;
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => SetDisplayNameScreen()));
@@ -1693,9 +1677,7 @@ void _updateSightingsOverlay() {
     _incomeTimer?.cancel();
     _globalIncomeTimer?.cancel();  // Cancel global timer
     _dashboardTimer?.cancel();
-    _socketService.deathNotifier.removeListener(() {
-      if (mounted) setState(() {});
-    });
+    _socketService.deathNotifier.removeListener(_onDeathChanged);
     super.dispose();
   }
 

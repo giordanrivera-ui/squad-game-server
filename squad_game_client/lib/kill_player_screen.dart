@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'player_lookup.dart';
 import 'socket_service.dart';
 import 'dart:async';
 import 'package:intl/intl.dart';
@@ -43,6 +43,7 @@ class _KillPlayerScreenState extends State<KillPlayerScreen> {
     super.initState();
     SocketService().socket?.on('kill-result', _handleKillResult);
     SocketService().socket?.on('hit-claimed', _handleHitClaimed);
+    SocketService().socket?.on('hit-result', _handleHitResult);
     _loadHitlist();
     SocketService().socket?.on('hitlist-update', _onHitlistUpdate);
 
@@ -57,26 +58,19 @@ class _KillPlayerScreenState extends State<KillPlayerScreen> {
     _bulletsController.dispose();
     SocketService().socket?.off('kill-result', _handleKillResult);
     SocketService().socket?.off('hit-claimed', _handleHitClaimed);
+    SocketService().socket?.off('hit-result', _handleHitResult);
     _hitlistTimer?.cancel();
     SocketService().socket?.off('hitlist-update', _onHitlistUpdate);
     super.dispose();
   }
 
   Future<void> _loadHitlist() async {
-    final snap = await FirebaseFirestore.instance
-        .collection('hitlist')
-        .where('active', isEqualTo: true)
-        .get();
-
-    setState(() {
-      _hitlist = snap.docs.map((doc) => {
-        'id': doc.id,
-        'target': doc.data()['target'],
-        'reward': doc.data()['reward'],
-        'endTime': doc.data()['endTime'],
-      }).where((hit) => hit['endTime'] > DateTime.now().millisecondsSinceEpoch)
-      .toList();
-    });
+    try {
+      final hits = await const PlayerLookup().activeHits();
+      if (mounted) setState(() => _hitlist = hits);
+    } on LookupException catch (e) {
+      debugPrint('Could not load the hitlist: $e');
+    }
   }
 
   Future<void> _searchPlayers(String query) async {
@@ -87,21 +81,22 @@ class _KillPlayerScreenState extends State<KillPlayerScreen> {
 
     setState(() => _isSearching = true);
 
-    final searchLower = query.toLowerCase();
-    final querySnap = await FirebaseFirestore.instance
-        .collection('players')
-        .where('displayNameLower', isGreaterThanOrEqualTo: searchLower)
-        .where('displayNameLower', isLessThan: searchLower + '\uf8ff')
-        .where('dead', isEqualTo: false)
-        .get();
-
-    setState(() {
-      _searchResults = querySnap.docs.map((doc) => {
-        'displayName': doc.data()['displayName'],
-      }).toList();
-      _isSearching = false;
-      _searchError = _searchResults.isEmpty ? 'No alive players found.' : '';
-    });
+    try {
+      final players = await const PlayerLookup().search(query, aliveOnly: true);
+      if (!mounted) return;
+      setState(() {
+        _searchResults = players;
+        _searchError = players.isEmpty ? 'No alive players found.' : '';
+      });
+    } on LookupException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searchResults = [];
+        _searchError = e.message;
+      });
+    } finally {
+      if (mounted) setState(() => _isSearching = false);
+    }
   }
 
   Future<void> _selectPlayer(String name) async {
@@ -159,9 +154,6 @@ class _KillPlayerScreenState extends State<KillPlayerScreen> {
 
                 SocketService().placeHit(target, reward, durationMinutes);
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Bounty placed on $target!')),
-                );
                 _searchController.clear();
                 setState(() => _searchResults = []);
               } else {
@@ -231,6 +223,15 @@ class _KillPlayerScreenState extends State<KillPlayerScreen> {
           _bulletsController.clear();
         });
       }
+    }
+  }
+
+  // Whether the bounty was placed, or why not
+  void _handleHitResult(dynamic data) {
+    if (data is Map && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${data['message'] ?? 'Something went wrong. Please try again.'}')),
+      );
     }
   }
 

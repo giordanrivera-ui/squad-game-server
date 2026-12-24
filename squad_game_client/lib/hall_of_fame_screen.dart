@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'player_lookup.dart';
 import 'socket_service.dart';
 import 'game_header.dart';
 
@@ -27,48 +27,9 @@ class _HallOfFameScreenState extends State<HallOfFameScreen> {
   }
 
   Future<List<Map<String, dynamic>>> _loadAllTimeRichest() async {
-    final List<Map<String, dynamic>> allPlayers = [];
-
-    // Live players
-    final liveSnapshot = await FirebaseFirestore.instance
-        .collection('players')
-        .where('displayName', isNotEqualTo: null)
-        .orderBy('balance', descending: true)
-        .limit(10)
-        .get();
-
-    for (var doc in liveSnapshot.docs) {
-      final data = doc.data();
-      allPlayers.add({
-        'name': data['displayName'] ?? 'Unknown',
-        'balance': (data['balance'] as num?)?.toInt() ?? 0,
-        'isDead': false,
-      });
-    }
-
-    // Dead profiles (final wealth)
-    final deadSnapshot = await FirebaseFirestore.instance
-        .collection('deadProfiles')
-        .orderBy('balance', descending: true)
-        .limit(10)
-        .get();
-
-    for (var doc in deadSnapshot.docs) {
-      final data = doc.data();
-      allPlayers.add({
-        'name': data['displayName'] ?? 'Unknown',
-        'balance': (data['balance'] as num?)?.toInt() ?? 0,
-        'isDead': true,
-      });
-    }
-
-    // Sort by wealth (richest first)
-    allPlayers.sort((a, b) => (b['balance'] as int).compareTo(a['balance'] as int));
-
-    // Take top 5
-    final top5 = allPlayers.take(5).toList();
+    final top5 = await const PlayerLookup().hallOfFame();
     while (top5.length < 5) {
-      top5.add({'name': '—', 'balance': 0, 'isDead': false});
+      top5.add({'name': '—', 'isDead': false});
     }
 
     return top5;

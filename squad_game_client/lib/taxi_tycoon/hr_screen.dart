@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../socket_service.dart';
+
+// Most drivers per scouting. The server checks this too (MAX_SCOUTED_DRIVERS
+// in taxi/constants.js).
+const int maxScoutedDrivers = 50;
 
 class HrScreen extends StatefulWidget {
   const HrScreen({super.key});
@@ -26,7 +31,7 @@ class _HrScreenState extends State<HrScreen> {
   void _updateCost() {
     final int count = int.tryParse(_scoutCountController.text) ?? 1;
     final int cost = count * 20;
-    setState(() => _totalCost = cost.clamp(20, 10000));
+    setState(() => _totalCost = cost.clamp(20, maxScoutedDrivers * 20));
   }
 
   void _scoutDrivers() {
@@ -269,9 +274,20 @@ class _HrScreenState extends State<HrScreen> {
               child: TextField(
                 controller: _scoutCountController,
                 keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  // A number above the limit becomes the limit
+                  TextInputFormatter.withFunction((oldValue, newValue) {
+                    if (newValue.text.isEmpty) return newValue;
+                    final count = int.tryParse(newValue.text);
+                    if (count != null && count <= maxScoutedDrivers) return newValue;
+                    const text = '$maxScoutedDrivers';
+                    return const TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+                  }),
+                ],
                 textAlign: TextAlign.center,
                 decoration: InputDecoration(
-                  labelText: 'Number of drivers',
+                  labelText: 'Drivers (max $maxScoutedDrivers)',
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                   contentPadding: const EdgeInsets.symmetric(vertical: 16),
                 ),

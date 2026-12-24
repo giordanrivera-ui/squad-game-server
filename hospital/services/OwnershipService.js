@@ -125,48 +125,67 @@ class OwnershipService {
     }
 
     try {
-      await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
-        if (currentData.ownerEmail !== email) {
-          throw new Error('You do not own this hospital.');
-        }
-
-        // Mirrors Hospital.applyRelease
-        return {
-          ownerEmail: null,
-          ownerDisplayName: null,
-          claimedAt: null,
-          customHealCost: DEFAULT_PRIVATE_HEAL_COST,
-          customHealingDuration: DEFAULT_PRIVATE_HEAL_DURATION_MS,
-          customStaminaCost: DEFAULT_STAMINA_COST,
-          customConstitutionCost: DEFAULT_CONSTITUTION_COST,
-          hasEfficientDoctors: false,
-          efficientDoctorsResearchEndTime: 0,
-          hasEnhancedStamina: false,
-          enhancedStaminaResearchEndTime: 0,
-          hasEnhancedConstitution: false,
-          enhancedConstitutionResearchEndTime: 0,
-          offerEnhancedStamina: false,
-          offerEnhancedConstitution: false,
-          selectedEpinephrineQuality: null,
-          nextResearchEndTime: 0,
-          nextMaintenanceTime: null
-          // Intentionally leave other service toggles as-is (matches original)
-        };
-      });
-
-      // Only reached if the transaction succeeded
-      timerService.cancelAllForHospital(docId);
-      maintenanceService.cancelMaintenance(docId);
-
-      const db = hospitalRepository.db;
-      if (db) {
-        await flushHospitalIncomeBufferForHospital(db, email, docId, null);
-      }
-
-      console.log(`[HOSPITAL] ${email} released hospital ${docId}`);
+      await this._release(docId, email);
     } catch (err) {
       socket.emit('error', { message: err.message || 'Release failed.' });
     }
+  }
+
+  /**
+   * Gives up every hospital of a player who died or deleted their account. The
+   * running server must know too, or nobody can claim them until it restarts.
+   */
+  async releaseAllOf(email) {
+    for (const [docId, hospital] of hospitalRepository.cache) {
+      if (!hospital.isOwnedBy(email)) continue;
+      try {
+        await this._release(docId, email);
+      } catch (err) {
+        console.error(`[HOSPITAL] Could not release ${docId}:`, err);
+      }
+    }
+  }
+
+  async _release(docId, email) {
+    await hospitalRepository.updateWithTransaction(docId, async (transaction, currentData) => {
+      if (currentData.ownerEmail !== email) {
+        throw new Error('You do not own this hospital.');
+      }
+
+      // Mirrors Hospital.applyRelease
+      return {
+        ownerEmail: null,
+        ownerDisplayName: null,
+        claimedAt: null,
+        customHealCost: DEFAULT_PRIVATE_HEAL_COST,
+        customHealingDuration: DEFAULT_PRIVATE_HEAL_DURATION_MS,
+        customStaminaCost: DEFAULT_STAMINA_COST,
+        customConstitutionCost: DEFAULT_CONSTITUTION_COST,
+        hasEfficientDoctors: false,
+        efficientDoctorsResearchEndTime: 0,
+        hasEnhancedStamina: false,
+        enhancedStaminaResearchEndTime: 0,
+        hasEnhancedConstitution: false,
+        enhancedConstitutionResearchEndTime: 0,
+        offerEnhancedStamina: false,
+        offerEnhancedConstitution: false,
+        selectedEpinephrineQuality: null,
+        nextResearchEndTime: 0,
+        nextMaintenanceTime: null
+        // Intentionally leave other service toggles as-is (matches original)
+      };
+    });
+
+    // Only reached if the transaction succeeded
+    timerService.cancelAllForHospital(docId);
+    maintenanceService.cancelMaintenance(docId);
+
+    const db = hospitalRepository.db;
+    if (db) {
+      await flushHospitalIncomeBufferForHospital(db, email, docId, null);
+    }
+
+    console.log(`[HOSPITAL] ${email} released hospital ${docId}`);
   }
 
   async updateHospitalService(socket, data, { db }) {

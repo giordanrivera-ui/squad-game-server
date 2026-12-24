@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'socket_service.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'dart:async';
 
 class InviteToSpecialOpScreen extends StatefulWidget {
@@ -84,13 +83,11 @@ class _InviteToSpecialOpScreenState extends State<InviteToSpecialOpScreen> {
 
     final stats = SocketService().statsNotifier.value;
     final String leaderName = stats['displayName']?.toString() ?? 'A player';
-    final String leaderEmail = FirebaseAuth.instance.currentUser?.email ?? ''; // safe
     final String operationName = stats['activeSpecialOperation']?.toString() ?? 'Special Operation';
 
     final inviteData = {
       'type': 'special_invite',
       'leader': leaderName,
-      'leaderEmail': leaderEmail,           // ← NEW
       'position': _selectedPosition,
       'operation': operationName,
       'target': widget.targetName,

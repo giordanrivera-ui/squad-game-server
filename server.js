@@ -54,7 +54,12 @@ const { CONSUMABLE_PRICES } = require('./consumable_prices.js');
 const { registerSquadHandlers } = require('./squads.js');
 const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
-const { startHitExpiry, scheduleHitExpiry } = require('./hitlistExpiry');
+const { startHitExpiry } = require('./hitlistExpiry');
+const { handlePlaceHit } = require('./bounties');
+const { isBeingDeleted, accountExists, handleDeleteAccount } = require('./accountDeletion');
+const { registerAccountDeletionPage } = require('./accountDeletionPage');
+const { registerPrivacyPolicyPage } = require('./privacyPolicyPage');
+const { registerPublicPlayerHandlers, hideEmailsInCrew } = require('./publicPlayers');
 const { registerDeliverJusticeHandlers, cleanupExpiredLootDecision, processLootDecision } = require('./deliver_justice');
 const registerPrivateMessaging = require('./privateMessages');
 const { handleUpdateProfile, handleUpdateVisibility } = require('./profile.js');
@@ -340,6 +345,7 @@ setInterval(() => {
 
 io.on('connection', (socket) => {
   protectSocket(socket); // must stay first: covers every socket.on below
+  hideEmailsInCrew(socket); // covers every socket.emit to this player
 
   socket.on('register', async (data) => {
   try {
@@ -371,6 +377,12 @@ io.on('connection', (socket) => {
     // Optional but recommended: reject unverified emails
     if (decoded.email_verified === false) {
       socket.emit('auth-error', { message: 'Email not verified' });
+      socket.disconnect(true);
+      return;
+    }
+
+    if (isBeingDeleted(email)) {
+      socket.emit('auth-error', { message: 'This account is being deleted' });
       socket.disconnect(true);
       return;
     }
@@ -455,6 +467,14 @@ io.on('connection', (socket) => {
         console.log(`[CLEANUP] Removed expired crime freeze data for ${playerData.displayName || email}`);
       }
     } else {
+      // A deleted account's login token still works for up to an hour. Without this
+      // it would create the player again.
+      if (!(await accountExists(decoded.uid))) {
+        socket.emit('auth-error', { message: 'This account was deleted' });
+        socket.disconnect(true);
+        return;
+      }
+
       const randomLocation = normalLocations[Math.floor(Math.random() * normalLocations.length)];
 
       playerData = {
@@ -795,6 +815,8 @@ io.on('connection', (socket) => {
 });
 
   registerRespawnHandler(socket, { db, normalLocations, getRankTitle });
+  registerPublicPlayerHandlers(socket, db);
+  socket.on('delete-account', (data) => handleDeleteAccount(accountDeletionDeps, socket, data));
 
   // ==================== DEVELOPER TOOLS (password protected) ====================
   // Each tool only works after this connection is unlocked with the developer
@@ -870,63 +892,7 @@ io.on('connection', (socket) => {
   });
 
   // ==================== PLACE HIT (BOUNTY) ====================
-  socket.on('place-hit', async (data) => {
-    const posterEmail = socket.data.email;
-    if (!posterEmail || typeof data?.target !== 'string' || typeof data.reward !== 'number' || data.reward < 1000) {
-      socket.emit('hit-result', { success: false, message: 'Invalid hit details.' });
-      return;
-    }
-
-    const posterDoc = await db.collection('players').doc(posterEmail).get();
-    if (!posterDoc.exists) return;
-
-    let poster = posterDoc.data();
-
-    // Clean up expired crime freeze data if needed
-    const wasCleaned = cleanupExpiredCrimeFreeze(poster);
-    if (wasCleaned) {
-      await posterDoc.ref.set(poster);
-    }
-
-    // ==================== Respect crime freeze ====================
-    if (getAvailableBalance(poster) < data.reward) {
-      socket.emit('hit-result', { 
-        success: false, 
-        message: 'Not enough money for the bounty (some funds may be temporarily frozen)' 
-      });
-      return;
-    }
-
-    const durationMinutes = data.durationDays || 5;
-    const durationMs = Math.max(durationMinutes * 60 * 1000, 5 * 60 * 1000);
-
-    const endTime = Date.now() + durationMs;
-    const hitId = `${posterEmail}-${Date.now()}`;
-
-    await db.collection('hitlist').doc(hitId).set({
-      target: data.target,
-      posterEmail,
-      reward: data.reward,
-      endTime,
-      active: true
-    });
-    scheduleHitExpiry(hitId, endTime);
-
-    // Deduct from poster
-    await posterDoc.ref.update({ balance: admin.firestore.FieldValue.increment(-data.reward) });
-    await logTransaction(socket, -data.reward, `Bounty Placed on ${data.target}`, posterDoc.data(), posterDoc.ref);
-
-    const updatedPoster = await posterDoc.ref.get();
-    const updatedPosterData = updatedPoster.data();
-    socket.emit('update-stats', prepareForClient(updatedPosterData));
-
-    socket.emit('hit-result', { 
-      success: true, 
-      message: `Bounty of $${data.reward} placed on ${data.target} for ${durationMinutes} minutes!` 
-    });
-
-    io.emit('hitlist-update');
-  });
+  socket.on('place-hit', (data) => handlePlaceHit(db, io, socket, data));
 
   // ==================== EXECUTE OPERATION ====================
   socket.on('execute-operation', async (data) => {
@@ -1333,6 +1299,11 @@ function findSocketByEmail(email) {
   }
   return null;
 }
+
+// ==================== ACCOUNT DELETION (see accountDeletion.js) ====================
+const accountDeletionDeps = { db, io, onlineSockets, removeFromOnlineList, lootDecisionWindows, crimeWitnessOpportunities };
+registerAccountDeletionPage(app, accountDeletionDeps);
+registerPrivacyPolicyPage(app);
 
 app.get('/admob/ssv', async (req, res) => {
   const q = req.originalUrl.indexOf('?');

@@ -41,11 +41,15 @@ class HospitalRepository {
     return this.cache.get(id) || null;
   }
 
-  /** Return plain object map { [id]: hospital.toJSON() } – exact original shape */
+  /**
+   * Return plain object map { [id]: hospital }, for the app. Without the owner's
+   * email: every player gets this. The app recognises its own by ownerDisplayName.
+   */
   getAllOwnership() {
     const ownership = {};
     for (const [id, hospital] of this.cache) {
-      ownership[id] = hospital.toJSON();
+      const { ownerEmail, ...visible } = hospital.toJSON();
+      ownership[id] = visible;
     }
     return ownership;
   }

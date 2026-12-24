@@ -5,7 +5,6 @@ import 'hospital_manager/hospital_manager_screen.dart';
 import 'socket_service.dart';
 import 'game_header.dart';
 import 'hospital_manager/owned_hospitals_screen.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 class HospitalScreen extends StatelessWidget {
@@ -20,15 +19,10 @@ class HospitalScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final currentUserEmail = FirebaseAuth.instance.currentUser?.email ?? '';
-
     return ValueListenableBuilder<Map<String, dynamic>>(
       valueListenable: SocketService().hospitalOwnershipNotifier,
       builder: (context, ownership, child) {
-        final ownsHospital = ownership.values.any((h) {
-          final data = h as Map<String, dynamic>;
-          return data['ownerEmail'] == currentUserEmail;
-        });
+        final ownsHospital = ownership.values.any((h) => SocketService().ownsHospital(h as Map));
 
         return Scaffold(
           body: Container(
@@ -132,9 +126,8 @@ Padding(
                               final key = '$currentLocation-hospital-$hospitalIndex';
                               final hospitalData = ownership[key] as Map<String, dynamic>? ?? {};
 
-                              final ownerEmail = hospitalData['ownerEmail'] as String?;
                               final ownerName = hospitalData['ownerDisplayName'] as String?;
-                              final isOwnedByMe = ownerEmail == currentUserEmail;
+                              final isOwnedByMe = SocketService().ownsHospital(hospitalData);
 
                               // Active services
                               final List<String> activeServices = [];

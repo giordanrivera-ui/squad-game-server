@@ -15,6 +15,9 @@ const MAX_TRANSACTIONS_PER_BATCH = 40;      // safety limit inside one Firestore
 // Taxi – Fleet & Contracts
 // ------------------------------------------------------------------
 const MAX_FLEET_SIZE = 10;
+// Most drivers a player can have scouted and waiting, so also the most per request.
+// The app has the same number (maxScoutedDrivers in hr_screen.dart).
+const MAX_SCOUTED_DRIVERS = 50;
 const MAX_CYCLES_PER_VEHICLE = 110;         // max jobs one vehicle can advance in a single catch-up
 const CONTRACT_OPTIONS_HOURS = [1, 2, 4, 8, 12, 24];
 
@@ -47,6 +50,7 @@ module.exports = {
 
   // Fleet & contracts
   MAX_FLEET_SIZE,
+  MAX_SCOUTED_DRIVERS,
   MAX_CYCLES_PER_VEHICLE,
   CONTRACT_OPTIONS_HOURS,
 

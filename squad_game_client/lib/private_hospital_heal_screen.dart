@@ -161,7 +161,6 @@ class _PrivateHospitalHealScreenState extends State<PrivateHospitalHealScreen> {
                                 setState(() => _isHealingRequested = true);
                                 SocketService().socket?.emit('start-private-healing', {
                                   'hospitalDocId': docId,
-                                  'ownerEmail': freshHospital['ownerEmail'],
                                 });
                                 Future.delayed(const Duration(seconds: 3), () {
                                   if (mounted) setState(() => _isHealingRequested = false);
@@ -186,7 +185,6 @@ class _PrivateHospitalHealScreenState extends State<PrivateHospitalHealScreen> {
                           onTap: () {
                             SocketService().socket?.emit('purchase-enhanced-stamina', {
                               'hospitalDocId': docId,
-                              'ownerEmail': freshHospital['ownerEmail'],
                             });
                           },
                         ),

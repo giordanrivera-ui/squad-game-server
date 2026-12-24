@@ -1,0 +1,21 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Everything that is not listed here is closed to the app: player records,
+    // names, dead profiles, bounties and all the rest. The app asks the server
+    // instead, which sends only what a screen shows (publicPlayers.js).
+
+    // Announcements: every logged-in player can read them
+    match /announcements/{annId} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
+    // Transaction history: only your own
+    match /players/{email}/transactions/{txId} {
+      allow read: if request.auth != null && request.auth.token.email == email;
+      allow write: if false;
+    }
+  }
+}

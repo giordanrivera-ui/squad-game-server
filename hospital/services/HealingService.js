@@ -327,7 +327,7 @@ class HealingService {
   async startPrivateHealing(db, socket, data, { onlineSockets }) {
     const patientEmail = socket.data.email;
     const hospitalDocId = data?.hospitalDocId;
-    const ownerEmail = data?.ownerEmail;
+    const ownerEmail = hospitalRepository.get(hospitalDocId)?.ownerEmail;
 
     if (!patientEmail || !hospitalDocId || !ownerEmail) return;
 
@@ -570,7 +570,7 @@ class HealingService {
   async purchaseEnhancedStamina(db, socket, data, { onlineSockets }) {
     const patientEmail = socket.data.email;
     const hospitalDocId = data?.hospitalDocId;
-    const ownerEmail = data?.ownerEmail;
+    const ownerEmail = hospitalRepository.get(hospitalDocId)?.ownerEmail;
 
     if (!patientEmail || !hospitalDocId || !ownerEmail) return;
 
@@ -598,6 +598,10 @@ class HealingService {
         if (!hospitalDoc.exists) throw new Error('Hospital not found');
 
         const hospitalData = hospitalDoc.data();
+
+        if (hospitalData.ownerEmail !== ownerEmail) {
+          throw new Error('Hospital owner not found');
+        }
 
         if (!hospitalData.offerEnhancedStamina) {
           throw new Error('This hospital is not offering Enhanced Stamina');

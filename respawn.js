@@ -1,6 +1,7 @@
 const admin = require('firebase-admin');
 const { prepareForClient } = require('./utils');
 const { taxiService } = require('./taxi/application/TaxiService');
+const { stopBountyRefunds } = require('./bounties');
 
 function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cleanupJusticeDecisionsForDeadCriminal }) {
   
@@ -50,6 +51,9 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
       } catch (err) {
         console.error('[RESPAWN] Error clearing taxi business:', err);
       }
+
+      // Bounties of the old character must not pay out to the new one
+      await stopBountyRefunds(db, email);
 
       // Wipe old transaction history
       const txSnapshot = await docRef.collection('transactions').get();

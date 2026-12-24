@@ -3,7 +3,7 @@ import 'chat_screen.dart';
 import 'view_profile.dart';
 import 'socket_service.dart';
 import 'invite_to_special_op_screen.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'player_lookup.dart';
 import 'game_header.dart';
 
 class OnlinePlayersScreen extends StatefulWidget {
@@ -49,37 +49,17 @@ class _OnlinePlayersScreenState extends State<OnlinePlayersScreen> {
     });
 
     try {
-      final searchLower = query.toLowerCase();
-
-      final playersQuery = await FirebaseFirestore.instance
-          .collection('players')
-          .where('displayNameLower', isGreaterThanOrEqualTo: searchLower)
-          .where('displayNameLower', isLessThan: searchLower + '\uf8ff')
-          .get();
-
-      final deadQuery = await FirebaseFirestore.instance
-          .collection('deadProfiles')
-          .where('displayNameLower', isGreaterThanOrEqualTo: searchLower)
-          .where('displayNameLower', isLessThan: searchLower + '\uf8ff')
-          .get();
-
+      final players = await const PlayerLookup().search(query);
+      if (!mounted) return;
       setState(() {
-        _searchResults = [
-          ...playersQuery.docs.map((doc) => {
-                'displayName': doc.data()['displayName'],
-                'type': 'alive'
-              }),
-          ...deadQuery.docs.map((doc) => {
-                'displayName': doc.data()['displayName'],
-                'type': 'dead'
-              }),
-        ];
+        _searchResults = players;
         _isSearching = false;
-        if (_searchResults.isEmpty) _searchError = 'No players found.';
+        if (players.isEmpty) _searchError = 'No players found.';
       });
-    } catch (e) {
+    } on LookupException catch (e) {
+      if (!mounted) return;
       setState(() {
-        _searchError = 'Error searching: $e';
+        _searchError = e.message;
         _isSearching = false;
       });
     }

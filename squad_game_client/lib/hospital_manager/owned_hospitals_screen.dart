@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../socket_service.dart';
 import '../status_app_bar.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'hospital_manager_screen.dart';
 
 class OwnedHospitalsScreen extends StatelessWidget {
@@ -9,8 +8,6 @@ class OwnedHospitalsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final String? myEmail = FirebaseAuth.instance.currentUser?.email;
-
     return ValueListenableBuilder<Map<String, dynamic>>(
       valueListenable: SocketService().hospitalOwnershipNotifier,
       builder: (context, ownership, child) {
@@ -18,7 +15,7 @@ class OwnedHospitalsScreen extends StatelessWidget {
 
         ownership.forEach((docId, data) {
           final hospitalData = data as Map<String, dynamic>;
-          if (hospitalData['ownerEmail'] == myEmail) {
+          if (SocketService().ownsHospital(hospitalData)) {
             myHospitals.add({
               'docId': docId,
               ...hospitalData,

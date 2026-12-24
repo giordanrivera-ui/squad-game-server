@@ -6,6 +6,7 @@ const { scheduler } = require('../infrastructure/Scheduler');
 const { TaxiRepository } = require('../infrastructure/TaxiRepository');
 const {
   CONTRACT_OPTIONS_HOURS,
+  MAX_SCOUTED_DRIVERS,
   TAXI_OFFLINE_FLUSH_INTERVAL_MS,
   TAXI_OFFLINE_FLUSH_BATCH_SIZE,
   PROCESS_CONCURRENCY,
@@ -544,7 +545,15 @@ class TaxiService {
 
   async handleScoutDrivers(db, socket, count) {
     const email = socket.data.email;
-    if (!email || typeof count !== 'number' || count < 1) return;
+    if (!email) return;
+    // Checked before any driver is made: a huge number would use up the server's memory.
+    if (!Number.isInteger(count) || count < 1 || count > MAX_SCOUTED_DRIVERS) {
+      socket.emit('fleet-result', {
+        success: false,
+        message: `You can scout 1 to ${MAX_SCOUTED_DRIVERS} drivers at a time.`,
+      });
+      return;
+    }
 
     const playerSnap = await this.db.collection('players').doc(email).get();
     if (!playerSnap.exists) return;
@@ -581,6 +590,14 @@ class TaxiService {
     try {
       await this._withLock(email, async () => {
         const runtime = await this.getOrCreateRuntime(email, socket.data.displayName);
+
+        if (runtime.scoutedDrivers.length + count > MAX_SCOUTED_DRIVERS) {
+          socket.emit('fleet-result', {
+            success: false,
+            message: `You can have up to ${MAX_SCOUTED_DRIVERS} scouted drivers waiting. Hire or clear them first.`,
+          });
+          return;
+        }
 
         const newDrivers = [];
         for (let i = 0; i < count; i++) {

@@ -47,6 +47,7 @@ dependencies:
   google_mobile_ads: ^8.0.0
   just_audio: ^0.9.36
   google_fonts: ^6.2.1
+  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:

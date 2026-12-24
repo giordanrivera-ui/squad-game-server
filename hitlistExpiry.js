@@ -44,7 +44,8 @@ function cancelHitExpiry(hitId) {
 }
 
 // Ends the hit and refunds the poster, in one transaction. Does nothing if the
-// hit is gone or was already claimed.
+// hit is gone or was already claimed. No refund if the character who placed it
+// has died (posterDied is set when they start a new life, see bounties.js).
 async function expireHit(hitId, endTime) {
   if (!deps) return;
   const { db, io, onlineSockets } = deps;
@@ -62,10 +63,11 @@ async function expireHit(hitId, endTime) {
       const posterSnap = await tx.get(posterRef);
 
       tx.update(hitRef, { active: false });
-      if (posterSnap.exists) {
+      const refunded = posterSnap.exists && !posterSnap.data().dead && !hit.posterDied;
+      if (refunded) {
         tx.update(posterRef, { balance: admin.firestore.FieldValue.increment(hit.reward) });
       }
-      return { hit, posterRef, refunded: posterSnap.exists };
+      return { hit, posterRef, refunded };
     });
 
     if (!result) return;

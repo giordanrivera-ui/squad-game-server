@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'main.dart';
+import 'privacy_policy_link.dart';
 
 // ==================== SETTINGS (adjust these) ====================
 const int _minPasswordLength = 6; // Firebase refuses anything shorter
@@ -504,6 +505,7 @@ class _AuthScreenState extends State<AuthScreen> {
               const SizedBox(height: 4),
               _link('Forgot password?', _forgotPassword),
             ],
+            const PrivacyPolicyLink(),
           ],
         ),
       ),

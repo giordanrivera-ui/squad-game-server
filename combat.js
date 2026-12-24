@@ -1,6 +1,6 @@
 const admin = require('firebase-admin');
 const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer, prepareForClient, RANK_THRESHOLDS, getRankIndex } = require('./utils');
-const { getAllHospitalOwnership } = require('./hospital_research');
+const { ownershipService } = require('./hospital/services/OwnershipService');
 const { unregisterPlayerBonds } = require('./bonds.js');
 const { taxiService } = require('./taxi/application/TaxiService');
 const { cancelHitExpiry } = require('./hitlistExpiry');
@@ -96,31 +96,13 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
     takenAt: admin.firestore.FieldValue.serverTimestamp()
   });
 
+  // Whose name it was, only for deleting the account later (accountDeletion.js).
+  // Kept apart because players can see deadProfiles.
+  await db.collection('accountNames').doc(targetDisplayName.toLowerCase()).set({ email: targetEmail });
+
   // ==================== RELEASE ALL PRIVATE HOSPITALS OWNED BY THIS PLAYER ====================
   try {
-    const hospitalsSnapshot = await db.collection('hospitals')
-      .where('ownerEmail', '==', targetEmail)
-      .get();
-
-    if (!hospitalsSnapshot.empty) {
-      const batch = db.batch();
-      hospitalsSnapshot.docs.forEach((doc) => {
-        batch.update(doc.ref, {
-          ownerEmail: null,
-          ownerDisplayName: null,
-          claimedAt: null
-        });
-      });
-      await batch.commit();
-
-      console.log(`[DEATH] Released ${hospitalsSnapshot.size} private hospital(s) owned by ${targetDisplayName}`);
-
-      // Live update to all clients
-      if (io) {
-        const freshOwnership = await getAllHospitalOwnership(db.collection('hospitals'));
-        io.emit('hospital-ownership-update', freshOwnership);
-      }
-    }
+    await ownershipService.releaseAllOf(targetEmail); // also tells every player
   } catch (error) {
     console.error('[DEATH] Error releasing hospitals:', error);
   }

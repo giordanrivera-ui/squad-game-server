@@ -1,7 +1,6 @@
 // view_profile.dart (UPDATED - Combined message when BOTH weapon and armor are hidden)
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'socket_service.dart';
+import 'player_lookup.dart';
 
 class ViewProfileScreen extends StatefulWidget {
   final String displayName;
@@ -28,66 +27,12 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
 
   Future<void> _loadProfile() async {
     try {
-      DocumentSnapshot doc;
-      if (widget.isDead) {
-        doc = await FirebaseFirestore.instance
-            .collection('deadProfiles')
-            .doc(widget.displayName.toLowerCase())
-            .get();
-      } else {
-        final query = await FirebaseFirestore.instance
-            .collection('players')
-            .where('displayName', isEqualTo: widget.displayName)
-            .limit(1)
-            .get();
-        if (query.docs.isEmpty) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Profile not found.')),
-          );
-          return;
-        }
-        doc = query.docs.first;
-      }
-
-      if (doc.exists) {
-        setState(() => _profileData = doc.data() as Map<String, dynamic>?);
-        } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Profile not found.')),
-        );
-      }
-    } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error loading profile: $e')),
-      );
+      final profile = await const PlayerLookup().profile(widget.displayName, isDead: widget.isDead);
+      if (mounted) setState(() => _profileData = profile);
+    } on LookupException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
     }
-  }
-
-  // Rank boundaries come from the server (RANK_THRESHOLDS); until they
-  // arrive, use the rank saved on the viewed player's profile.
-  String _getRankTitle(int exp) {
-    return SocketService().rankTitleFor(
-      exp,
-      fallback: _profileData?['rank']?.toString() ?? '',
-    );
-  }
-
-  String _getWealthTitle(int balance) {
-    if (balance <= 800) return 'Destitute';
-    if (balance <= 1600) return 'Skint';
-    if (balance <= 4500) return 'Poor';
-    if (balance <= 12000) return 'Modest';
-    if (balance <= 25000) return 'Middle Class';
-    if (balance <= 50000) return 'Upper Class';
-    if (balance <= 120000) return 'Affluent';
-    if (balance <= 250000) return 'Wealthy';
-    if (balance <= 500000) return 'Rich';
-    if (balance <= 999999) return 'Elite';
-    if (balance <= 1999999) return 'Millionaire';
-    if (balance <= 999999999) return 'Multi-Millionaire';
-    if (balance <= 1999999999) return 'Billionaire';
-    if (balance <= 10000000000) return 'Multi-Billionaire';
-    return 'Lord';
   }
 
   String _getEquippedImage(String slot, String emptyAsset) {
@@ -107,10 +52,8 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
       );
     }
 
-    final exp = _profileData!['experience'] ?? 0;
-    final balance = _profileData!['balance'] ?? 0;
-    final rank = _getRankTitle(exp);
-    final wealth = _getWealthTitle(balance);
+    final rank = '${_profileData!['rank'] ?? ''}';
+    final wealth = '${_profileData!['wealth'] ?? ''}';
 
     final bool showWeapon = _profileData!['showWeapon'] ?? true;
     final bool showArmor = _profileData!['showArmor'] ?? true;

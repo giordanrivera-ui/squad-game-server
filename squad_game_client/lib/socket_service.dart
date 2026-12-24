@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'constants.dart';
+import 'player_lookup.dart';
 import 'dart:async';
 
 /// How far the login at app start is. See [SocketService.loginStatus].
@@ -102,6 +103,12 @@ class SocketService {
   final ValueNotifier<List<Map<String, dynamic>>> armorListNotifier = ValueNotifier([]);
 
   final ValueNotifier<Map<String, dynamic>> hospitalOwnershipNotifier = ValueNotifier({});
+
+  /// Whether this player owns the hospital. Living players' names are unique.
+  bool ownsHospital(Map hospital) {
+    final owner = hospital['ownerDisplayName'];
+    return owner != null && owner == statsNotifier.value['displayName'];
+  }
 
   String? _currentEmail;
   /// Name this socket should register with. Reconnects must reuse this,
@@ -830,26 +837,14 @@ socket?.on(SocketEvents.updateStats, (data) {
     Set<dynamic> readAnnouncementIds = {};
     Set<dynamic> deletedAnnouncementIds = {};
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('players')
-          .doc(_currentEmail)
-          .get();
-
-      if (doc.exists && doc.data() != null) {
-        final data = doc.data()!;
-        readAnnouncementIds = List.from(data['readAnnouncementIds'] ?? []).toSet();
-        deletedAnnouncementIds = List.from(data['deletedAnnouncementIds'] ?? []).toSet();
-        if (data['messages'] != null) {
-          final loaded = (data['messages'] as List<dynamic>)
-              .map((m) => Map<String, dynamic>.from(m as Map<dynamic, dynamic>))
-              .toList();
-
-          loaded.sort((a, b) =>
-              (b['timestamp'] ?? '').compareTo(a['timestamp'] ?? ''));
-
-          inboxNotifier.value = loaded;
-        }
-      }
+      final data = await const PlayerLookup().inbox();
+      readAnnouncementIds = List.from(data['readAnnouncementIds'] ?? []).toSet();
+      deletedAnnouncementIds = List.from(data['deletedAnnouncementIds'] ?? []).toSet();
+      final loaded = [
+        for (final m in data['messages'] as List? ?? []) Map<String, dynamic>.from(m as Map),
+      ];
+      loaded.sort((a, b) => (b['timestamp'] ?? '').compareTo(a['timestamp'] ?? ''));
+      inboxNotifier.value = loaded;
 
       // NEW: Load big announcements from special box
       final annSnap = await FirebaseFirestore.instance
