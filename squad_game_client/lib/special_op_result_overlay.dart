@@ -33,6 +33,9 @@ class SpecialOpResultOverlay extends StatefulWidget {
   final List<String> brokenBones;
   // Damage each crew member took.
   final List<SpecialOpDamage> damageTaken;
+
+  // Worn armor that ran out of Armor Health, e.g. "Bob's Flak Jacket".
+  final List<String> armorDestroyed;
   // One entry per stolen gun: {'recipient': name, 'weapon': weapon name}.
   final List<Map<String, String>> lootItems;
   final VoidCallback onDismiss;
@@ -48,6 +51,7 @@ class SpecialOpResultOverlay extends StatefulWidget {
     this.xpReward = 0,
     this.brokenBones = const [],
     this.damageTaken = const [],
+    this.armorDestroyed = const [],
     this.lootItems = const [],
   });
 
@@ -371,6 +375,19 @@ class _SpecialOpResultOverlayState extends State<SpecialOpResultOverlay>
                                   style: const TextStyle(
                                     fontSize: 17,
                                     color: Colors.orangeAccent,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            if (widget.armorDestroyed.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(
+                                  '🛡️ Armor destroyed: ${widget.armorDestroyed.join(', ')}',
+                                  style: const TextStyle(
+                                    fontSize: 17,
+                                    color: Colors.redAccent,
                                     fontWeight: FontWeight.w600,
                                   ),
                                   textAlign: TextAlign.center,

@@ -1,10 +1,11 @@
 const admin = require('firebase-admin');
 const crypto = require('crypto');
-const { getRankTitle, prepareForClient, addExperienceAndGrantPoints } = require('./utils.js');
+const { getRankTitle, prepareForClient, addExperienceAndGrantPoints, isItemFrozen } = require('./utils.js');
 const { weaponTemplates } = require('./weapons.js');
 const { armorTemplates } = require('./armor.js');
 const { markPlayerAsDead } = require('./combat.js');
 const { CREW_LEADER_BONUS } = require('./dna.js');
+const { MAX_ARMOR_HEALTH, wearArmor } = require('./armor_health');
 
 // ====================== SPECIAL OPERATIONS MODULE ======================
 const specialOperationConfigs = {
@@ -873,14 +874,18 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
 
   // Find and remove weapon from inventory
   const weaponToAssign = data.weapon;
-  const index = p.inventory.findIndex(i =>
+  const isWanted = (i) =>
     i.name === weaponToAssign.name &&
     i.type === 'weapon' &&
-    i.power === weaponToAssign.power
-  );
+    i.power === weaponToAssign.power;
+  const index = p.inventory.findIndex(i => isWanted(i) && !isItemFrozen(i));
 
   if (index === -1) {
-    socket.emit('error', { message: 'Weapon not found in inventory.' });
+    socket.emit('error', {
+      message: p.inventory.some(isWanted)
+        ? 'You cannot use a weapon stolen from a recent crime yet.'
+        : 'Weapon not found in inventory.'
+    });
     return;
   }
 
@@ -1405,10 +1410,10 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
             // Each winner rolls their own gun type.
             const weapon = pickSpecialOpLootWeapon(party.operation, overallPower);
             if (!weapon) continue;
-            // Gear (boots etc.) gets full durability, the same as when bought.
+            // Gear (boots etc.) gets full Armor Health, the same as when bought.
             const isGear = armorTemplates.some(a => a.name === weapon.name);
             const item = isGear
-              ? { ...weapon, value: weapon.cost || 0, durability: 100 }
+              ? { ...weapon, value: weapon.cost || 0, armorHealth: MAX_ARMOR_HEALTH }
               : { ...weapon, value: weapon.cost || 0 };
             addToInventory(winner.email, item);
             items.push({ recipient: winner.displayName, weapon: { name: weapon.name, power: weapon.power ?? null, defense: weapon.defense ?? null } });
@@ -1451,6 +1456,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       const damageRange = SPECIAL_OP_DAMAGE[party.operation] || null;
       const damageTaken = []; // { name, damage, died } per crew member
       const deaths = [];      // { email, displayName } of crew who died
+      const armorDestroyed = []; // { name, item } per worn piece that ran out of Armor Health
       const applyDamage = (playerData, playerEmail, displayName) => {
         if (!damageRange || playerData.dead) return false;
         const footwearName = playerData.footwear?.name;
@@ -1458,6 +1464,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
         const rawDamage = min + Math.floor(Math.random() * (damageRange.max - min + 1));
         const defense = getTotalDefense(playerData);
         const damage = Math.max(0, rawDamage - defense);
+        for (const item of wearArmor(playerData)) armorDestroyed.push({ name: displayName, item });
         const healthBefore = Number.isFinite(Number(playerData.health)) ? Math.max(0, Number(playerData.health)) : 100;
         const died = healthBefore - damage <= 0;
         if (died) {
@@ -1552,6 +1559,12 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
             const name = crew.find(c => c.email === playerEmail).displayName;
             const died = applyDamage(data, playerEmail, name);
             if (damageRange && data.health !== undefined) update.health = data.health;
+            if (damageRange) {
+              update.headwear = data.headwear || null;
+              update.armor = data.armor || null;
+              update.footwear = data.footwear || null;
+              update.defense = data.defense || 0;
+            }
             if (died) {
               update.dead = true;
               update.displayName = null;
@@ -1564,7 +1577,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
         transaction.update(db.collection('players').doc(playerEmail), update);
       }
 
-      return { party, overallPower, successChance, success, loot, xpReward, money, brokenBones, damageTaken, deaths, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
+      return { party, overallPower, successChance, success, loot, xpReward, money, brokenBones, damageTaken, armorDestroyed, deaths, leaderData, cooldownUntil, refreshEmails: [...otherDocs.keys()] };
     });
   } catch (err) {
     const messages = {
@@ -1582,7 +1595,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
     return;
   }
 
-  const { party, overallPower, successChance, success, loot, xpReward, money, brokenBones, damageTaken, deaths, leaderData, cooldownUntil, refreshEmails } = result;
+  const { party, overallPower, successChance, success, loot, xpReward, money, brokenBones, damageTaken, armorDestroyed, deaths, leaderData, cooldownUntil, refreshEmails } = result;
 
   // Sockets of crew members, looked up by email before anyone who died is
   // removed from the online list (their displayName is cleared on death).
@@ -1611,6 +1624,8 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
     brokenBones,
     // Damage each crew member took after armor: [{ name, damage, rawDamage, defense, died }].
     damageTaken,
+    // Worn armor that ran out of Armor Health: [{ name, item }].
+    armorDestroyed,
     // Same for every crew member: who stole which gun.
     lootItems: loot?.items || [],
     lootRoll: loot?.roll ?? null,
@@ -1619,6 +1634,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       : `${party.operation} failed. Your crew was forced to retreat.`)
       + damageText
       + (brokenBones.length ? ` 🦴 ${brokenBones.join(', ')} broke a bone.` : '')
+      + (armorDestroyed.length ? ` 🛡️ ${armorDestroyed.map(a => `${a.name}'s ${a.item}`).join(', ')} wore out.` : '')
   };
 
   // Notify every online crew member and clear their party UI.

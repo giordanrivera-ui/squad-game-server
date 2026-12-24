@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:intl/intl.dart';
 import 'package:flutter/services.dart';
 import 'game_header.dart';
+import 'stolen_items.dart';
 
 class KillPlayerScreen extends StatefulWidget {
   final String time;
@@ -195,7 +196,9 @@ class _KillPlayerScreenState extends State<KillPlayerScreen> {
                     final item = weapons[index];
                     return ListTile(
                       title: Text(item['name'] as String),
+                      trailing: recentlyStolenIcon(item),
                       onTap: () {
+                        if (blockedAsRecentlyStolen(context, item)) return;
                         SocketService().equipArmor('weapon', item);
                         Navigator.pop(ctx);
                       },

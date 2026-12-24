@@ -3,16 +3,12 @@
  * bornFrozenLastClaim is now used by buyProperty.
  */
 
-const { rebuildTax } = require('./PropertyTaxCalculator');
+const { rebuildTax, activeFreezeAt } = require('./PropertyTaxCalculator');
 const { CLAIM_INTERVAL_MS } = require('./constants');
 const { estateIncome } = require('./PropertyCalculator');
 
 function bornFrozenLastClaim(player, now = Date.now()) {
-  const freezeAt = player.propertyTaxFreezeAt;
-  if (freezeAt && now >= freezeAt) {
-    return freezeAt;
-  }
-  return null;
+  return activeFreezeAt(player, now);
 }
 
 function applyTaxRebuild(player, now = Date.now()) {
@@ -53,9 +49,7 @@ function applyTaxRebuild(player, now = Date.now()) {
 }
 
 function incomeCapTime(player, now = Date.now()) {
-  const freezeAt = player.propertyTaxFreezeAt;
-  if (freezeAt && now >= freezeAt) return freezeAt;
-  return now;
+  return activeFreezeAt(player, now) ?? now;
 }
 
 function buildPaymentUpdates(player, availableBalance) {

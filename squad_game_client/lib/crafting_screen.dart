@@ -3,10 +3,10 @@ import 'game_header.dart';
 import 'socket_service.dart';
 
 /// Skill needed before Crafting appears in the side menu.
-const int craftingSkillRequired = 9;
+const int craftingSkillRequired = 12;
 
 /// From this much Skill, the profile's Skill bar shows where Crafting unlocks.
-const int craftingHintFromSkill = 6;
+const int craftingHintFromSkill = 9;
 
 // Crafting screen (side menu → Crafting). Empty for now.
 class CraftingScreen extends StatelessWidget {

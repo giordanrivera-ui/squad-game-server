@@ -260,6 +260,27 @@ check('Zero-income week still freezes at deadline',
   r => r.freezeActive === true && r.unpaidBill === 0
 );
 
+// The bill is written at the first payment after 7:00am, so the 3:00pm deadline
+// has to be noticed later, when that week was already processed.
+const billedPlayer = (overrides = {}) => makePlayer({
+  propertyClaims: [{ name: 'Micropod', lastClaim: london('2026-12-13T13:00:00'), rate: 840, rateRaw: 840 }],
+  propertyTaxUnpaidBill: 500,
+  propertyTaxLastProcessedWeek: '2026-12-06',
+  ...overrides
+});
+check('Unpaid bill written earlier does not freeze before 3:00pm',
+  billedPlayer(), london('2026-12-13T14:59:59'),
+  r => r.freezeActive === false && r.freezeAt === null
+);
+check('Unpaid bill written earlier freezes at 3:00pm',
+  billedPlayer(), london('2026-12-13T17:00:00'),
+  r => r.freezeActive === true && r.freezeAt === london('2026-12-13T15:00:00') && r.unpaidBill === 500
+);
+check('Bill paid before 3:00pm does not freeze',
+  billedPlayer({ propertyTaxUnpaidBill: 0 }), london('2026-12-13T17:00:00'),
+  r => r.freezeActive === false
+);
+
 // Post-payment: after freeze cleared, new income belongs to next week
 // (simulated by clearing freeze fields and advancing time)
 check('After payment, new ticks belong to following week',

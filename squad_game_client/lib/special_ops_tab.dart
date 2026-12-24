@@ -4,6 +4,7 @@ import 'socket_service.dart';
 import 'ad_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'dart:async';
+import 'stolen_items.dart';
 
 class SpecialOpsTab extends StatefulWidget {
   const SpecialOpsTab({super.key});
@@ -405,7 +406,9 @@ class _SpecialOpsTabState extends State<SpecialOpsTab> {
                 ),
                 title: Text(weapon['name'] as String),
                 subtitle: Text('Power: ${weapon['power'] ?? 0}'),
+                trailing: recentlyStolenIcon(weapon),
                 onTap: () {
+                  if (blockedAsRecentlyStolen(context, weapon)) return;
                   SocketService().socket?.emit('assign-special-weapon', {
                     'position': positionTitle,
                     'weapon': weapon,

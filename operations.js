@@ -8,6 +8,7 @@ const { handleBrokenBone } = require('./operations_broken_bones');
 const { applySuccessLoot } = require('./operations_success_loot');
 const { DECISION_MS, MOTORBIKE, decisionFor, isLowRank, createPendingDecision, createMotorbikeDecision, startGuardDecision, recoverGuardDecision } = require('./guard_decision');
 const { DEFAULT_ENHANCED_STAMINA_SECONDS } = require('./hospital_constants');
+const { wearArmor, destroyedArmorText } = require('./armor_health');
 
 const lowLevelOps = ["Mug a passerby", "Loot a grocery store", "Rob a bank", "Loot weapons store"];
 const midLevelOps = ["Attack military barracks", "Storm a laboratory", "Attack central issue facility"];
@@ -529,6 +530,16 @@ async function handleExecuteOperation(db, socket, data, deps) {
       // Call the extracted function (pure)
       const outcome = resolveOperation(p, operation, level, exp, guardGun, foundMotorbike);
 
+      // Worn armor loses Armor Health when it took part of the damage. With the
+      // motorbike, damage waits for the player's choice (see guard_decision.js).
+      if (!outcome.isCaught && !foundMotorbike) {
+        const destroyed = wearArmor(p);
+        if (!outcome.shouldDie) {
+          outcome.armorNotice = destroyedArmorText(destroyed);
+          outcome.message += outcome.armorNotice;
+        }
+      }
+
       // The reward waits until the player has chosen
       let pendingDecision = null;
       if (!outcome.isCaught && !outcome.shouldDie) {
@@ -724,6 +735,7 @@ opportunities.set(p.displayName, opportunityObj);
       actualDamage: outcome.actualDamage,
       totalDefense: outcome.isCaught ? 0 : outcome.totalDefense,
       message: outcome.message,
+      armorNotice: outcome.armorNotice || '', // on its own too: the app writes its own text for muggings
       isCaught: outcome.isCaught,
       prisonEndTime,
       stolenWeapon: outcome.stolenWeapon,

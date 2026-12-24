@@ -46,7 +46,7 @@ const {
   buildPaymentUpdates,
   bornFrozenLastClaim
 } = require('./propertyTaxIntegration');
-const { getNextPropertyTaxBillAt, getCurrentPeriodPropertyIncome } = require('./PropertyTaxCalculator');
+const { getNextPropertyTaxBillAt, getCurrentPeriodPropertyIncome, activeFreezeAt, unpaidBillDeadline } = require('./PropertyTaxCalculator');
 
 
 function withEstateRates(player, now = Date.now()) {
@@ -174,6 +174,12 @@ function buildPropertyIncomeHistory(details, player) {
   }));
 }
 
+// A dead character keeps its properties until the player starts a new life, but
+// they no longer pay out, and nothing can be bought, upgraded or paid for them.
+function isDead(player) {
+  return player.dead === true || (player.health ?? 100) <= 0;
+}
+
 function getSocketEmail(socket) {
   return (socket && socket.data && socket.data.email) || socket.email || null;
 }
@@ -226,6 +232,37 @@ function unregisterPlayer(email) {
   pending.delete(email);
 }
 
+// Wakes up for the player's next payment, or for the tax deadline if that comes
+// first, so an unpaid bill freezes their properties exactly on time.
+function schedulePlayer(email, player, nextClaimTime) {
+  if (!nextClaimTime || activeFreezeAt(player)) {
+    unregisterPlayer(email);
+    return;
+  }
+  const deadline = unpaidBillDeadline(player);
+  registerPlayer(email, deadline ? Math.min(nextClaimTime, deadline) : nextClaimTime);
+}
+
+// Pays what is due up to `capTime` and brings the tax up to date. Changes `player`.
+function settleIncome(player, capTime, now) {
+  const awardResult = calculateClaimAward(player, capTime);
+  player.propertyClaims = awardResult.updatedClaims;
+
+  if (awardResult.ticks && awardResult.ticks.length > 0) {
+    const existing = Array.isArray(player.propertyIncomeTicks) ? player.propertyIncomeTicks : [];
+    player.propertyIncomeTicks = pruneTicks(
+      [...existing, ...awardResult.ticks],
+      player.propertyTaxLastProcessedWeek,
+      now,
+      !!player.propertyTaxTrailingAlreadyAdded
+    );
+  }
+
+  const taxUpdates = applyTaxRebuild(player, now);
+  Object.assign(player, taxUpdates);
+  return { player, awardResult, taxUpdates };
+}
+
 async function processDueProperties(now = Date.now()) {
   const due = [];
   for (const [email, nextTime] of pending) {
@@ -260,6 +297,10 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
       }
 
       let player = snap.data();
+      if (isDead(player)) {
+        pending.delete(email);
+        return null;
+      }
       const owned = Array.isArray(player.ownedProperties) ? player.ownedProperties : [];
 
       if (owned.length === 0) {
@@ -273,23 +314,15 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
       }
 
       const capTime = incomeCapTime(player, now);
-      const awardResult = calculateClaimAward(player, capTime);
+      let settled = settleIncome(player, capTime, now);
+      // After downtime, the bill and its deadline can both lie in the past. Then
+      // start over and pay only up to the freeze.
+      const frozeAt = settled.taxUpdates.propertyTaxFreezeAt;
+      if (frozeAt && frozeAt < capTime) settled = settleIncome(snap.data(), frozeAt, now);
+
+      player = settled.player;
+      const { awardResult, taxUpdates } = settled;
       const totalAward = awardResult.totalAward || 0;
-
-      player.propertyClaims = awardResult.updatedClaims;
-
-      if (awardResult.ticks && awardResult.ticks.length > 0) {
-        const existing = Array.isArray(player.propertyIncomeTicks) ? player.propertyIncomeTicks : [];
-        player.propertyIncomeTicks = pruneTicks(
-          [...existing, ...awardResult.ticks],
-          player.propertyTaxLastProcessedWeek,
-          now,
-          !!player.propertyTaxTrailingAlreadyAdded
-        );
-      }
-
-      const taxUpdates = applyTaxRebuild(player, now);
-      Object.assign(player, taxUpdates);
 
       const nextClaimTime = getEarliestNextClaimTime(player.propertyClaims, owned);
       const newBalance = Math.round((player.balance || 0) + totalAward);
@@ -359,12 +392,7 @@ async function processPlayerPropertyIncome(email, now = Date.now()) {
     processing.delete(email);
     if (!result) return;
 
-    const freezeAt = result.taxUpdates?.propertyTaxFreezeAt;
-    if (result.nextClaimTime && !(freezeAt && Date.now() >= freezeAt)) {
-      registerPlayer(email, result.nextClaimTime);
-    } else {
-      unregisterPlayer(email);
-    }
+    schedulePlayer(email, result.updatedPlayer, result.nextClaimTime);
 
     const socket = getOnlineSocket(onlineSockets, result.displayName, email);
     if (socket) {
@@ -408,6 +436,7 @@ async function buyProperty(db, socket, propertyName) {
       if (!snap.exists) return null;
 
       const player = snap.data();
+      if (isDead(player)) return { skip: true };
       const wasCleaned = cleanupExpiredCrimeFreeze(player);
 
       const validation = validateBuyProperty(player, propertyName);
@@ -504,12 +533,7 @@ async function buyProperty(db, socket, propertyName) {
 
     if (!result || result.skip) return;
 
-    const freezeAt = result.propertyTaxFreezeAt;
-    if (result.nextClaimTime && !(freezeAt && Date.now() >= freezeAt)) {
-      registerPlayer(email, result.nextClaimTime);
-    } else {
-      unregisterPlayer(email);
-    }
+    schedulePlayer(email, result.updatedPlayer, result.nextClaimTime);
 
     const txPayload = {
       amount: -result.cost,
@@ -548,6 +572,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
       if (!snap.exists) return null;
 
       let player = snap.data();
+      if (isDead(player)) return { skip: true };
       const wasCleaned = cleanupExpiredCrimeFreeze(player);
 
       const validation = validateBuyUpgrade(player, propertyName, upgradeName);
@@ -687,12 +712,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
 
     if (!result || result.skip) return;
 
-    const freezeAt = result.propertyTaxFreezeAt;
-    if (result.nextClaimTime && !(freezeAt && Date.now() >= freezeAt)) {
-      registerPlayer(email, result.nextClaimTime);
-    } else {
-      unregisterPlayer(email);
-    }
+    schedulePlayer(email, result.updatedPlayer, result.nextClaimTime);
 
     for (const entry of result.historyEntries || []) {
       const txPayload = {
@@ -746,6 +766,7 @@ async function payPropertyTax(db, socket) {
       if (!snap.exists) return { error: 'player_not_found' };
 
       let player = snap.data();
+      if (isDead(player)) return { error: 'dead' };
       const available = getAvailableBalance(player);
       const payment = buildPaymentUpdates(player, available);
 
@@ -753,8 +774,8 @@ async function payPropertyTax(db, socket) {
         return { error: payment.error };
       }
 
-      const freezeAt = player.propertyTaxFreezeAt || null;
       const now = Date.now();
+      const freezeAt = activeFreezeAt(player, now);
 
       // Pause-resume: for any cycle that was still open when the freeze started,
       // advance lastClaim by the frozen duration so remaining time is preserved
@@ -767,7 +788,7 @@ async function payPropertyTax(db, socket) {
           const last = claim.lastClaim;
           // Open cycle at freeze time (frozenLastClaim left lastClaim unchanged)
           if (last + intervalMs > freezeAt) {
-            const elapsedBeforeFreeze = freezeAt - last;
+            const elapsedBeforeFreeze = Math.max(0, freezeAt - last);
             return {
               ...claim,
               lastClaim: now - elapsedBeforeFreeze
@@ -858,7 +879,8 @@ async function payPropertyTax(db, socket) {
     const messages = {
       no_bill: 'You have no unpaid property tax.',
       insufficient_funds: 'Not enough available money to pay the tax.',
-      player_not_found: 'Player not found.'
+      player_not_found: 'Player not found.',
+      dead: 'You are dead.'
     };
     socket.emit('error', { message: messages[result?.error] || 'Payment failed.' });
     return;
@@ -875,11 +897,7 @@ async function payPropertyTax(db, socket) {
   }
   socket.emit('new-transaction', taxPayload);
 
-  if (result.nextClaimTime) {
-    registerPlayer(email, result.nextClaimTime);
-  } else {
-    unregisterPlayer(email);
-  }
+  schedulePlayer(email, result.updatedPlayer, result.nextClaimTime);
 }
 
 async function rebuildPropertyScheduler(db) {
@@ -893,13 +911,13 @@ async function rebuildPropertyScheduler(db) {
   for (const doc of snap.docs) {
     const data = doc.data();
     const owned = Array.isArray(data.ownedProperties) ? data.ownedProperties : [];
-    if (owned.length === 0) continue;
+    if (owned.length === 0 || isDead(data)) continue;
 
     const claims = Array.isArray(data.propertyClaims) ? data.propertyClaims : [];
     const earliest = getEarliestNextClaimTime(claims, owned);
-    const freezeAt = data.propertyTaxFreezeAt;
-    if (earliest && !(freezeAt && Date.now() >= freezeAt)) {
-      registerPlayer(doc.id, earliest);
+    // A deadline that passed while the server was down still needs one run.
+    if (earliest && !data.propertyTaxFreezeAt) {
+      registerPlayer(doc.id, Math.min(earliest, unpaidBillDeadline(data) ?? earliest));
     }
   }
 }
@@ -936,6 +954,7 @@ async function restampPlayerEstateRates(db, email, onlineSockets) {
       if (!snap.exists) return null;
 
       let player = snap.data();
+      if (isDead(player)) return null;
       const now = Date.now();
 
       const restamped = withEstateRates(player, now);
@@ -980,12 +999,7 @@ async function restampPlayerEstateRates(db, email, onlineSockets) {
 
     if (!result) return;
 
-    const freezeAt = result.propertyTaxFreezeAt;
-    if (result.nextClaimTime && !(freezeAt && Date.now() >= freezeAt)) {
-      registerPlayer(email, result.nextClaimTime);
-    } else {
-      unregisterPlayer(email);
-    }
+    schedulePlayer(email, result.updatedPlayer, result.nextClaimTime);
 
     const socket = getOnlineSocket(onlineSockets, result.displayName, email);
     if (socket) {

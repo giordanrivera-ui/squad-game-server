@@ -1,17 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'socket_service.dart';
 
 // Achievements tab of the profile screen: a grid of squares, one per
 // achievement, greyed out until it is achieved. Tapping one explains it.
 //
-// Progress comes from the player's stats: strength, stealth, and two counts
-// kept by the server: specialOpsCompleted (specialOperations.js) and
-// locationVisits (travel.js).
+// Progress comes from the player's stats: strength, stealth, and what the
+// server keeps: specialOpsCompleted (specialOperations.js), locationVisits
+// (travel.js) and biggestBlackjackWin (blackjackGame.js).
 
 // ==================== TARGETS (change them here) ====================
 const int _shinobiStealth = 40;
 const int _titanStrength = 40;
 const int _maraudersOps = 15;
+const int _bigPlayerBet = 250000; // one winning bet, not a total
 const int _travellerVisits = 2; // per location
 const Set<String> _travellerExcluded = {'Cawayan Heights'};
 
@@ -52,6 +54,9 @@ List<_Achievement> _achievementsFor(Map<String, dynamic> stats) {
     _Achievement('Marauders', 'assets/achievement_marauders.jpeg',
         'Successfully complete $_maraudersOps special operations.',
         count(stats['specialOpsCompleted']), _maraudersOps),
+    _Achievement('Big Player', 'assets/achievement_bigplayer.jpg',
+        'Win a single blackjack bet of \$${NumberFormat('#,###').format(_bigPlayerBet)} or more.',
+        count(stats['biggestBlackjackWin']) >= _bigPlayerBet ? 1 : 0, 1),
   ];
 }
 

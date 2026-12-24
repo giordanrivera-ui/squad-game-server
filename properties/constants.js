@@ -168,12 +168,8 @@ const UPGRADE_BOOSTS = {
   },
 };
 
-/**
- * Claim interval. Production default is 4 hours.
- * In non-production environments the original 2-minute test value is used
- * so existing development / QA behaviour is preserved.
- */
-const CLAIM_INTERVAL_MS = 6 * 60 * 1000; // 6 minutes — testing only
+/** How often each property pays out. For quick testing, lower this for a while. */
+const CLAIM_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
 
 /** Properties whose due times fall within this window are merged for Basic Bookkeeping. */
 const PROPERTY_INCOME_BATCH_WINDOW_MS = 60 * 1000;

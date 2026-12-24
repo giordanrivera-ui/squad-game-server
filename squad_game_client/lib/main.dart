@@ -1222,6 +1222,7 @@ Builder(
         xpReward: (data['xpReward'] as num?)?.toInt() ?? 0,
         brokenBones: (data['brokenBones'] as List?)?.map((name) => name.toString()).toList() ?? const [],
         damageTaken: (data['damageTaken'] as List?)?.whereType<Map>().map(SpecialOpDamage.fromMap).toList() ?? const [],
+        armorDestroyed: (data['armorDestroyed'] as List?)?.whereType<Map>().map((a) => "${a['name']}'s ${a['item']}").toList() ?? const [],
         lootItems: (data['lootItems'] as List?)
                 ?.whereType<Map>()
                 .map((item) => {

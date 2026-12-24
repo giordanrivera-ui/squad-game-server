@@ -92,6 +92,7 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         lastMidLevelOp: 0,
         lastHighLevelOp: 0,
         sellBanEndTime: 0,
+        armorRepairCooldownUntil: 0,
         prisonEndTime: 0,
         ownedBonds: [],
         ownedProperties: [],
@@ -125,6 +126,7 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         completedCourses: [],
         locationVisits: {},              // achievements start over with a new character
         specialOpsCompleted: 0,
+        biggestBlackjackWin: 0,
         martialArt: null,
         pendingLootDecision: null,
         // Clear property tax state so the new life starts clean

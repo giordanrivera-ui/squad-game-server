@@ -94,11 +94,35 @@ function reconstructTicks(claim, player, capTime, estateIncomeFn, intervalMs) {
   return ticks;
 }
 
+/**
+ * When an unpaid bill freezes the player's properties: 3:00pm on the Sunday
+ * the bill was written. Null when nothing is owed or they are already frozen.
+ * The bill is normally written hours before this, so it has to be checked
+ * again later and not only while the bill is being made.
+ */
+function unpaidBillDeadline(player) {
+  if (!player || player.propertyTaxFreezeAt) return null;
+  if (!((player.propertyTaxUnpaidBill || 0) > 0) || !player.propertyTaxLastProcessedWeek) return null;
+  const billedWeek = DateTime.fromISO(player.propertyTaxLastProcessedWeek, { zone: ZONE })
+    .set({ hour: 7, minute: 0, second: 0, millisecond: 0 })
+    .toMillis();
+  return graceDeadline(nextWeekStart(billedWeek));
+}
+
+/** The moment the player's properties froze, or null if they are not frozen at `now`. */
+function activeFreezeAt(player, now = Date.now()) {
+  const freezeAt = player?.propertyTaxFreezeAt || unpaidBillDeadline(player);
+  return freezeAt && now >= freezeAt ? freezeAt : null;
+}
+
 function frozenLastClaim(claim, freezeAt, intervalMs) {
   if (!claim || typeof claim.lastClaim !== 'number' || intervalMs <= 0) {
     return claim?.lastClaim ?? 0;
   }
   const last = claim.lastClaim;
+  // Already paid past the freeze (possible for bills from before the deadline was
+  // enforced): start a fresh interval, so they don't wait extra after paying.
+  if (last > freezeAt) return freezeAt;
   if (last + intervalMs > freezeAt) {
     return last;
   }
@@ -249,7 +273,7 @@ function rebuildTax(player, now, { estateIncome, intervalMs }) {
 
   const claims = (player.propertyClaims || []).filter(c => owned.includes(c.name));
 
-  const freezeAtExisting = player.propertyTaxFreezeAt || null;
+  const freezeAtExisting = player.propertyTaxFreezeAt || activeFreezeAt(player, now);
   const cap = (freezeAtExisting && freezeAtExisting < now) ? freezeAtExisting : now;
 
   const storedTicks = Array.isArray(player.propertyIncomeTicks) ? player.propertyIncomeTicks : [];
@@ -316,6 +340,11 @@ if (storedTicks.length > 0) {
     lastProcessedWeek = weekId(weekStart);
   }
 
+  // Freeze being switched on by the deadline check above: remember the grace income.
+  if (freezeActive && graceIncomeSnapshot == null) {
+    graceIncomeSnapshot = graceIncomeForTrailing(allTicks, freezeAt, null);
+  }
+
   const trailingResult = applyTrailingBill(
     unpaid,
     freezeAt,
@@ -359,6 +388,8 @@ module.exports = {
   weekId,
   billFromIncome,
   reconstructTicks,
+  unpaidBillDeadline,
+  activeFreezeAt,
   frozenLastClaim,
   rebuildTax,
   getNextPropertyTaxBillAt,

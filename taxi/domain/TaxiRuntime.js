@@ -401,13 +401,20 @@ class TaxiRuntime {
     return removed;
   }
 
-  hireDrivers(drivers) {
+  // Hires drivers from this player's scouted list. The request only says which
+  // ones: the server's own copy is used, so drivers can't be invented or changed.
+  hireDrivers(requested) {
     const now = Date.now();
-    const clean = drivers.map(d => ({
+    const available = [...this.scoutedDrivers];
+    const chosen = requested.map(wanted => {
+      const index = available.findIndex(d =>
+        ['name', 'drivingSkill', 'salary', 'potential'].every(key => d[key] === wanted?.[key]));
+      if (index === -1) throw new Error('Those drivers are no longer available. Scout again.');
+      return available.splice(index, 1)[0];
+    });
+    const clean = chosen.map(d => ({
       ...d,
-      driverId:
-        d.driverId ||
-        `driver_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      driverId: `driver_${now}_${Math.random().toString(36).slice(2)}`,
       hireTime: now,
       jobSatisfaction: DEFAULT_JOB_SATISFACTION,
       lastSatisfactionUpdate: now,

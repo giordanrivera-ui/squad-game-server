@@ -90,6 +90,7 @@ class _OperationsScreenState extends State<OperationsScreen>
         operation: data['operation'] ?? 'Operation',
         money: data['money'] ?? 0,
         message: data['message'] ?? 'Operation successful!',
+        armorNotice: data['armorNotice']?.toString() ?? '',
         actualDamage: data['actualDamage'] ?? 0,
         totalDefense: data['totalDefense'] ?? 0,
         stolenWeapon: data['stolenWeapon'],

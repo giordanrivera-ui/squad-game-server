@@ -6,6 +6,7 @@ const { taxiService } = require('./taxi/application/TaxiService');
 const { cancelHitExpiry } = require('./hitlistExpiry');
 const { releaseTablesOf } = require('./blackjack.js');
 const { armorTemplates } = require('./armor.js');
+const { wearArmor } = require('./armor_health');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
 // Supreme Commander has no XP ceiling, so the bullets formula uses this instead.
@@ -241,6 +242,27 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
   }
 }
 
+// The target's armor helped them survive, so it loses Armor Health.
+async function wearTargetArmor(db, targetDocRef, targetName, onlineSockets) {
+  const target = await db.runTransaction(async (t) => {
+    const doc = await t.get(targetDocRef);
+    const p = doc.exists ? doc.data() : null;
+    // They may have died (or started a new life) in the meantime
+    if (!p || p.dead || p.displayName !== targetName) return null;
+    if (!p.headwear && !p.armor && !p.footwear) return null;
+    wearArmor(p);
+    t.update(targetDocRef, {
+      headwear: p.headwear || null,
+      armor: p.armor || null,
+      footwear: p.footwear || null,
+      defense: p.defense || 0,
+    });
+    return p;
+  });
+  const targetSocket = target && onlineSockets.get(targetName);
+  if (targetSocket) targetSocket.emit('update-stats', prepareForClient(target));
+}
+
 // ==================== MAIN HANDLER ====================
 // One attempt at a time per player. Otherwise several sent at the same moment
 // would all pass the bullet check with the same bullets.
@@ -387,6 +409,11 @@ async function runKillAttempt(db, socket, data, deps) {
       ? "Kill unsuccessful. The target's armor saved them. Bullets deducted."
       : 'Kill unsuccessful. Bullets deducted.';
     attacker.bullets -= data.bullets;
+    try {
+      await wearTargetArmor(db, targetDocRef, data.target, onlineSockets);
+    } catch (err) {
+      console.error('[COMBAT] Could not wear down the target\'s armor:', err);
+    }
   }
 
     // Save attacker (bullets + kills only on success)

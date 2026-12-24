@@ -8,6 +8,8 @@ import 'inventory_page.dart';
 import 'achievements_tab.dart';
 import 'attribute_bars.dart';
 import 'game_header.dart';
+import 'stolen_items.dart';
+import 'armor_health.dart';
 
 class ProfileScreen extends StatefulWidget {
   final Map<String, dynamic> stats;
@@ -177,26 +179,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('$type Items'),
-        content: filtered.isEmpty
-            ? const Text('No items of this type.')
-            : SizedBox(
-                width: double.maxFinite,
-                child: ListView.builder(
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (currentEquipped is Map && isArmorItem(currentEquipped)) ...[
+                Text('Wearing: ${currentEquipped['name']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text(armorHealthText(currentEquipped)),
+                const SizedBox(height: 12),
+              ],
+              if (filtered.isEmpty)
+                const Text('No items of this type.')
+              else
+                Flexible(
+                  child: ListView.builder(
                   shrinkWrap: true,
                   itemCount: filtered.length,
                   itemBuilder: (context, index) {
                     final item = filtered[index];
                     return ListTile(
                       title: Text(item['name'] as String),
-                      subtitle: Text('Durability: ${item['durability']}'),
+                      subtitle: Text(isArmorItem(item) ? armorHealthText(item) : 'Power ${item['power'] ?? 0}'),
+                      trailing: recentlyStolenIcon(item),
                       onTap: () {
+                        if (blockedAsRecentlyStolen(context, item)) return;
                         SocketService().equipArmor(type, item);
                         Navigator.pop(ctx);
                       },
                     );
                   },
                 ),
-              ),
+                ),
+            ],
+          ),
+        ),
         actions: [
           if (currentEquipped != null)
             TextButton(

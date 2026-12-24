@@ -255,6 +255,10 @@ class SocketService {
   /// The same for BPC-157 (use_bpc157.js).
   Map<String, dynamic> bpc157Use = {};
 
+  /// Chance, cost and cooldown of repairing armor, from the server (`init`).
+  /// armor_health.js is the only copy of the numbers.
+  Map<String, dynamic> armorRepair = {};
+
   /// Chance (0-1) that either of them works for players with `reliableItemUse`,
   /// whatever the quality. From the server (`init`).
   double? reliableUseChance;
@@ -391,6 +395,9 @@ socket?.on(SocketEvents.init, (data) {
     }
     if (data['epinephrineUse'] is Map) {
       epinephrineUse = Map<String, dynamic>.from(data['epinephrineUse'] as Map);
+    }
+    if (data['armorRepair'] is Map) {
+      armorRepair = Map<String, dynamic>.from(data['armorRepair'] as Map);
     }
     if (data['consumablePrices'] is Map) {
       consumablePrices = Map<String, dynamic>.from(data['consumablePrices'] as Map);
@@ -1130,6 +1137,10 @@ socket?.on(SocketEvents.updateStats, (data) {
       'slot': slot,
       'item': item,
     });
+  }
+
+  void repairArmor(Map<String, dynamic> item) {
+    socket?.emit('repair-armor', {'item': item});
   }
 
   void unequipArmor(String slot) {

@@ -5,6 +5,9 @@ import 'socket_service.dart';
 import 'ad_service.dart';
 import 'status_app_bar.dart';
 import 'dart:async';
+import 'stolen_items.dart';
+import 'armor_health.dart';
+import 'armor_repair.dart';
 
 // Grid inventory:
 // - Tap an item to see its details.
@@ -309,6 +312,9 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
   String _groupKeyFor(dynamic item) {
     final name = item['name'] as String;
     if (_hasQualities(name)) return '$name-Q${item['quality'] ?? 1}';
+    // Armor with different Armor Health gets its own square, so the player can
+    // pick which one to equip, repair or sell.
+    if (isArmorItem(item)) return '$name-H${armorHealthOf(item)}';
     return name;
   }
 
@@ -340,11 +346,12 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
 
   // ==================== SELECTION ====================
 
-  // Full (100%) price of an item. Consumables are priced by quality.
+  // Full (100%) price of an item. Consumables are priced by quality, and worn
+  // armor is worth less.
   int _basePrice(Map<String, dynamic> item) {
     final byQuality = SocketService().consumablePrices[item['name']];
     final price = byQuality is Map ? byQuality['${item['quality'] ?? 1}'] : item['cost'];
-    return (price as num?)?.toInt() ?? 0;
+    return armorValue(item, (price as num?)?.toInt() ?? 0);
   }
 
   int _unitSellValue(Map<String, dynamic> item) {
@@ -534,10 +541,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
     return name;
   }
 
-  bool _isFrozen(Map<String, dynamic> item) {
-    final until = (item['frozenUntil'] as num?)?.toInt() ?? 0;
-    return until > DateTime.now().millisecondsSinceEpoch;
-  }
+  bool _isFrozen(Map<String, dynamic> item) => isRecentlyStolen(item);
 
   // ==================== ITEM DETAILS ====================
 
@@ -561,7 +565,7 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
           if (item['power'] != null) MapEntry('Power', '${item['power']}'),
           if (item['defense'] != null) MapEntry('Defense', '${item['defense']}'),
           if (item['quality'] != null) MapEntry('Quality', '${item['quality']}'),
-          if (item['durability'] != null) MapEntry('Durability', '${item['durability']}%'),
+          if (isArmorItem(item)) MapEntry('Armor Health', '${armorHealthOf(item)}/$maxArmorHealth'),
           MapEntry('Sell value (60%)', '\$${_unitSellValue(item)} each'),
         ];
 
@@ -622,6 +626,18 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
                 const SizedBox(height: 16),
                 Text(description, style: TextStyle(fontSize: 14, color: Colors.grey[700])),
                 const SizedBox(height: 20),
+                if (ArmorRepairSection.isAvailable(item, (_stats['skill'] as num?)?.toInt() ?? 0)) ...[
+                  ArmorRepairSection(
+                    item: Map<String, dynamic>.from(_inventory.firstWhere((i) => _groupKeyFor(i) == key) as Map),
+                    onRepaired: (message) {
+                      Navigator.pop(sheetContext);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(message), backgroundColor: Colors.green[700]),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
                   children: [
                     if (_isEquippable(item)) ...[
@@ -826,12 +842,12 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
     final slot = grouped0['type'] as String;
 
     // Equip one of the player's actual items (not the grouped copy).
-    final match = _inventory.cast<dynamic>().firstWhere(
-          (i) => _groupKeyFor(i) == key,
-          orElse: () => null,
-        );
-    if (match == null) return;
-    final newItem = Map<String, dynamic>.from(match as Map);
+    // Prefer a copy that wasn't just stolen.
+    final copies = _inventory.where((i) => _groupKeyFor(i) == key).cast<Map>().toList();
+    if (copies.isEmpty) return;
+    final match = copies.firstWhere((i) => !isRecentlyStolen(i), orElse: () => copies.first);
+    if (blockedAsRecentlyStolen(context, match)) return;
+    final newItem = Map<String, dynamic>.from(match);
 
     final current = _equippedIn(slot);
     if (current == null) {
@@ -929,8 +945,8 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                 ),
                 if (stat.isNotEmpty) Text(stat, style: const TextStyle(fontSize: 13)),
-                if (item['durability'] != null)
-                  Text('Durability ${item['durability']}%', style: TextStyle(fontSize: 12, color: Colors.grey[600])),
+                if (isArmorItem(item))
+                  Text(armorHealthText(item), style: TextStyle(fontSize: 12, color: Colors.grey[600])),
               ],
             ),
           ),
@@ -978,6 +994,14 @@ class _InventoryPageState extends State<InventoryPage> with AutomaticKeepAliveCl
                   top: 4,
                   right: 4,
                   child: _badge('x$quantity', Colors.black87),
+                ),
+
+              // Armor Health, once it is worn
+              if (isArmorItem(item) && armorHealthOf(item) < maxArmorHealth)
+                Positioned(
+                  top: quantity > 1 ? 26 : 4,
+                  right: 4,
+                  child: _badge('${armorHealthOf(item)}/$maxArmorHealth', Colors.black87),
                 ),
 
               // Selected tick

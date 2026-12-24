@@ -103,6 +103,8 @@ function settle(game, { outcome, reason }, p, table, email, present) {
   let becameOwner = false;
 
   if (present) p.balance = (p.balance || 0) + payout;
+  // Biggest single bet won, for the Big Player achievement
+  if (present && outcome === 'win') p.biggestBlackjackWin = Math.max(p.biggestBlackjackWin || 0, game.bet);
 
   // If the owner died since the bet, the table no longer has anything to do with this game.
   if (sameOwner) {
@@ -118,6 +120,9 @@ function settle(game, { outcome, reason }, p, table, email, present) {
   }
   return { outcome, reason, payout, becameOwner };
 }
+
+// The player fields a game can change.
+const changedStats = p => ({ balance: p.balance, biggestBlackjackWin: p.biggestBlackjackWin || 0 });
 
 const PAYOUT_LABEL = { win: 'Blackjack Win', push: 'Blackjack Tie, Bet Returned' };
 
@@ -177,7 +182,7 @@ async function startGame(db, email, { location, amount } = {}, locations) {
     } else {
       t.set(gameRef(db, email), game);
     }
-    t.update(playerRef, { balance: p.balance });
+    t.update(playerRef, changedStats(p));
     t.set(tableRef(db, location), table);
     return { game, result, player: p, entries };
   });
@@ -223,7 +228,7 @@ async function continueGame(db, email, move) {
     const entries = [];
     if (result.payout > 0) {
       entries.push(await logMoney(t, playerRef, p, result.payout, `${PAYOUT_LABEL[result.outcome]} (${game.location})`));
-      t.update(playerRef, { balance: p.balance });
+      t.update(playerRef, changedStats(p));
     }
     if (table) t.set(tableRef(db, game.location), table);
     t.delete(gameRef(db, email));

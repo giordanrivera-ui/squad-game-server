@@ -3,6 +3,7 @@ const { weaponTemplates } = require('./weapons');
 const { armorTemplates } = require('./armor');
 const { vehicleTemplates } = require('./vehicles');
 const { consumablePrice } = require('./consumable_prices');
+const { isArmor, getArmorHealth, priceWithWear } = require('./armor_health');
 
 // ==================== SELLING ====================
 // The server decides everything about a sale:
@@ -10,7 +11,7 @@ const { consumablePrice } = require('./consumable_prices');
 // - each item's price comes from the server's own item lists, never from the app,
 // - the payout is worked out here; the total the app shows is ignored.
 // Epinephrine and BPC-157 are priced by quality in consumable_prices.js.
-// Items not in any list sell for $0.
+// Items not in any list sell for $0. Worn armor is worth less (armor_health.js).
 
 const MAX_ITEMS_PER_SALE = 200;
 
@@ -29,15 +30,16 @@ const PRICE_BY_NAME = new Map(
 
 // Base (100%) price of an item, from the server's item lists.
 function basePrice(item) {
-  return PRICE_BY_NAME.get(item?.name) ?? consumablePrice(item?.name, item?.quality);
+  return priceWithWear(item, PRICE_BY_NAME.get(item?.name) ?? consumablePrice(item?.name, item?.quality));
 }
 
 // Same item? Name and type must match; for items with a quality (consumables),
-// the quality must match too.
+// the quality must match too, and for armor the Armor Health.
 function sameItem(owned, requested) {
   if (!owned || !requested) return false;
   if (owned.name !== requested.name || owned.type !== requested.type) return false;
   if (owned.quality != null || requested.quality != null) return owned.quality === requested.quality;
+  if (isArmor(owned)) return getArmorHealth(owned) === getArmorHealth(requested);
   return true;
 }
 

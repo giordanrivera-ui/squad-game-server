@@ -92,7 +92,7 @@ class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProvide
   final _random = Random();
   final _bursts = <_Burst>[];
   final _repaint = ValueNotifier<int>(0);
-  late final Ticker _ticker = createTicker(_tick);
+  late final Ticker _ticker;
   Duration _now = Duration.zero;
 
   bool get isActive => _ticker.isActive;
@@ -156,6 +156,13 @@ class EnergyTransferState extends State<EnergyTransfer> with SingleTickerProvide
     _bursts.removeWhere((b) => b.progressAt(elapsed) >= 1);
     if (_bursts.isEmpty) _ticker.stop();
     _repaint.value++;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // Not created on first use: that could be in dispose, which is too late
+    _ticker = createTicker(_tick);
   }
 
   @override

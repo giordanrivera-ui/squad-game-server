@@ -1,5 +1,6 @@
 const admin = require('firebase-admin');
 const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, prepareForClient, hasAdvancedBookkeeping } = require('./utils');
+const { MAX_ARMOR_HEALTH } = require('./armor_health');
 
 const armorTemplates = [
   // Footwear
@@ -77,7 +78,7 @@ async function handlePurchaseArmor(db, socket, data) {
         validatedItems.push({
           ...template,
           value: template.cost || 0,
-          durability: 100,
+          armorHealth: MAX_ARMOR_HEALTH,
         });
       }
 

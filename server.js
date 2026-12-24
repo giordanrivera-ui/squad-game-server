@@ -19,7 +19,7 @@ const io = new Server(server, {
 });
 
 const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
-const { logTransaction, getRankTitle, getRankTableForClient, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, hasBookkeeping, prepareForClient } = require('./utils');
+const { logTransaction, getRankTitle, getRankTableForClient, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, hasBookkeeping, prepareForClient, isItemFrozen } = require('./utils');
 const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
   rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
@@ -60,6 +60,8 @@ const registerPrivateMessaging = require('./privateMessages');
 const { handleUpdateProfile, handleUpdateVisibility } = require('./profile.js');
 const { imprisonedPlayers, startPrisonSystem, handleRequestPrisonList, handleAttemptRescue } = require('./prison');
 const { handleRequestArmor, handlePurchaseArmor } = require('./armor');
+const { handleRepairArmor, ARMOR_REPAIR } = require('./armor_health');
+const { ARMOR_REPAIR_AD_PURPOSE, handleArmorRepairAdStart, handleVerifiedArmorRepairAd, handleUnverifiedArmorRepairAd } = require('./armorRepairAd');
 
 // Firebase Admin
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
@@ -98,6 +100,23 @@ function recalculateOverallPower(p) {
 // The only player fields equip/unequip may change. The app sends the slot name,
 // so without this check a fake request could overwrite any field (e.g. prison time).
 const EQUIPMENT_SLOTS = ['weapon', 'headwear', 'armor', 'footwear'];
+
+// Finds the item the app asked for among the items the player really owns.
+// The app's version is only used to pick which one, never for its power or
+// defense, because a modified app could send any numbers.
+// Items stolen from a recent crime don't count until the witness has decided.
+// Returns its place in the inventory, or -1 if there is none to equip.
+function findOwnedItem(inventory, slot, wanted) {
+  const sameDetails = (owned) =>
+    ['power', 'defense', 'armorHealth', 'value'].filter(key => owned[key] === wanted[key]).length;
+
+  let best = -1;
+  inventory.forEach((owned, i) => {
+    if (owned?.type !== slot || owned.name !== wanted.name || isItemFrozen(owned)) return;
+    if (best === -1 || sameDetails(owned) > sameDetails(inventory[best])) best = i;
+  });
+  return best;
+}
 
 // ==================== ONLINE LIST HELPER ====================
 function removeFromOnlineList(displayName) {
@@ -711,7 +730,9 @@ io.on('connection', (socket) => {
       epinephrineUse: EPINEPHRINE_USE,
       bpc157Use: BPC157_USE,
       reliableUseChance: RELIABLE_USE_CHANCE,   // instead, for players with reliableItemUse
-      consumablePrices: CONSUMABLE_PRICES
+      consumablePrices: CONSUMABLE_PRICES,
+      // Chance, cost and cooldown of repairing armor (single source: armor_health.js)
+      armorRepair: ARMOR_REPAIR
     });
     socket.emit('time', timeFormatter.format(new Date()));
 
@@ -828,6 +849,10 @@ io.on('connection', (socket) => {
   socket.on('sell-ban-ad-start', () => handleSellBanAdStart(db, socket));
   // TESTING ONLY: accepted only when ALLOW_UNVERIFIED_ADS=true.
   socket.on('sell-ban-ad-unverified-complete', (data) => handleUnverifiedSellBanAd(db, socket, data));
+  // Watch an ad to remove the armor repair cooldown. Same steps as the sell ban ad.
+  socket.on('armor-repair-ad-start', () => handleArmorRepairAdStart(db, socket));
+  // TESTING ONLY: accepted only when ALLOW_UNVERIFIED_ADS=true.
+  socket.on('armor-repair-ad-unverified-complete', (data) => handleUnverifiedArmorRepairAd(db, socket, data));
   registerDeliverJusticeHandlers(socket, { db, onlineSockets, crimeWitnessOpportunities, lootDecisionWindows, clearCrimeFreezeForPlayer, logTransaction });
   registerPrivateMessaging(io, socket, { db, admin, onlineSockets});
   registerSquadHandlers(io, socket, { db });
@@ -995,12 +1020,13 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
   socket.on('purchase-weapons', async (data) => { await handlePurchaseWeapons(db, socket, data) });
   socket.on('request-armor', () => handleRequestArmor(socket));
   socket.on('purchase-armor', (data) => handlePurchaseArmor(db, socket, data));
+  socket.on('repair-armor', (data) => handleRepairArmor(db, socket, data));
   
   socket.on('equip-armor', async (data) => { // Equip armor
     const email = socket.data.email;
     const slot = data?.slot;
-    const item = data?.item;
-    if (!email || !EQUIPMENT_SLOTS.includes(slot) || item?.type !== slot) return;
+    const wanted = data?.item;
+    if (!email || !EQUIPMENT_SLOTS.includes(slot) || typeof wanted?.name !== 'string') return;
 
     const docRef = db.collection('players').doc(email);
     try {
@@ -1011,6 +1037,14 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
         if (!doc.exists) return null;
 
         let p = doc.data();
+        p.inventory = Array.isArray(p.inventory) ? p.inventory : [];
+
+        const index = findOwnedItem(p.inventory, slot, wanted);
+        if (index === -1) {
+          console.warn(`[EQUIP] ${email} tried to equip "${wanted.name.slice(0, 60)}", which they don't own or just stole`);
+          return p; // nothing changes; the app gets the real stats back
+        }
+        const [item] = p.inventory.splice(index, 1);
 
         if (p[slot]) {
           p.inventory.push(p[slot]);
@@ -1023,11 +1057,6 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
         // Marksmanship bonus only applies to weapons
         if (slot === 'weapon') {
           p = recalculateOverallPower(p);
-        }
-
-        const index = p.inventory.findIndex(i => i.name === item.name && i.type === item.type);
-        if (index !== -1) {
-          p.inventory.splice(index, 1);
         }
 
         t.set(docRef, p);
@@ -1328,6 +1357,8 @@ app.get('/admob/ssv', async (req, res) => {
     const purpose = sessionDoc?.exists ? sessionDoc.data().purpose : null;
     if (purpose === SELL_BAN_AD_PURPOSE) {
       await handleVerifiedSellBanAd(db, verified.params, { findSocketByEmail });
+    } else if (purpose === ARMOR_REPAIR_AD_PURPOSE) {
+      await handleVerifiedArmorRepairAd(db, verified.params, { findSocketByEmail });
     } else {
       await handleVerifiedSpecialOpAd(db, verified.params, { findSocketByEmail });
     }

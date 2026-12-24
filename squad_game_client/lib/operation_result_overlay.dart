@@ -7,6 +7,9 @@ class OperationResultOverlay extends StatefulWidget {
   final String operation;
   final int money;
   final String message;
+
+  // Which worn armor was destroyed (already part of [message]).
+  final String armorNotice;
   final int actualDamage;
   final int totalDefense;
   final Map<String, dynamic>? stolenWeapon;
@@ -24,6 +27,7 @@ class OperationResultOverlay extends StatefulWidget {
     required this.operation,
     required this.money,
     required this.message,
+    this.armorNotice = '',
     required this.actualDamage,
     required this.totalDefense,
     this.stolenWeapon,
@@ -72,7 +76,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
 
     // ==================== Generate custom message ONLY ONCE ====================
     if (widget.operation == "Mug a passerby") {
-      _displayMessage = _getCustomMugMessage(widget.money);
+      _displayMessage = _getCustomMugMessage(widget.money) + widget.armorNotice;
     } else {
       _displayMessage = widget.message;
     }

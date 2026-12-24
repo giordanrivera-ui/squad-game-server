@@ -186,6 +186,12 @@ function cleanupExpiredCrimeFreeze(player) {
   return false;
 }
 
+// Stolen from a recent crime: a witness may still take it back, so it can't be
+// equipped, handed to a crew or sold yet.
+function isItemFrozen(item, now = Date.now()) {
+  return Boolean(item?.frozenUntil) && item.frozenUntil > now;
+}
+
 async function clearCrimeFreezeForPlayer(db, identifier, isEmail = false) {
   if (!identifier) return;
 
@@ -309,4 +315,5 @@ module.exports = {
   hasAdvancedBookkeeping,
   getMaxFleetSize,
   prepareForClient,
+  isItemFrozen,
 };

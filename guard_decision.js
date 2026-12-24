@@ -6,6 +6,7 @@ const { vehicleTemplates } = require('./vehicles.js');
 const { applySuccessLoot } = require('./operations_success_loot');
 const { calculateBulletSteal } = require('./operations_bullets');
 const { handleBrokenBone } = require('./operations_broken_bones');
+const { wearArmor, destroyedArmorText } = require('./armor_health');
 
 // ==================== GUARD SETTINGS (adjust these) ====================
 // When a guard catches the player during "Attack military barracks", they pick
@@ -181,6 +182,7 @@ async function applyMotorbikeChoice(p, pending, choice, docRef) {
     result.rawDamage = pending.rawDamage;
     result.actualDamage = pending.actualDamage;
     result.totalDefense = pending.totalDefense;
+    result.message += destroyedArmorText(wearArmor(p));
     // An older broken bone was already dealt with when the op started
     if (!p.hasBrokenBone) {
       const bone = handleBrokenBone(p, pending.level, '');

@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'armor_health.dart';
 import 'crafting_screen.dart';
 import 'energy_transfer.dart';
 import 'socket_service.dart';
@@ -78,6 +79,12 @@ class _AttributeBarsState extends State<AttributeBars> {
   @override
   Widget build(BuildContext context) {
     final skill = _shown('skill');
+    // The next thing Skill unlocks, once the player is close to it
+    final (int, IconData, String)? unlock = switch (skill) {
+      >= armorRepairHintFromSkill && < armorRepairSkill => (armorRepairSkill, Icons.build, 'Unlocks Armor Repair at $armorRepairSkill'),
+      >= craftingHintFromSkill && < craftingSkillRequired => (craftingSkillRequired, Icons.handyman, 'Unlocks Crafting at $craftingSkillRequired'),
+      _ => null,
+    };
 
     return EnergyTransfer(
       key: _energyKey,
@@ -89,9 +96,9 @@ class _AttributeBarsState extends State<AttributeBars> {
             'skill',
             'Skill',
             const Color(0xFF4CD964),
-            unlockAt: skill >= craftingHintFromSkill && skill < craftingSkillRequired ? craftingSkillRequired : null,
-            unlockIcon: Icons.handyman,
-            unlockText: 'Unlocks Crafting at $craftingSkillRequired',
+            unlockAt: unlock?.$1,
+            unlockIcon: unlock?.$2,
+            unlockText: unlock?.$3 ?? '',
           ),
           const SizedBox(height: 12),
           _buildRow('marksmanship', 'Marksmanship', const Color(0xFFFF5252)),
