@@ -22,6 +22,7 @@ import 'deliver_justice_overlay.dart';
 import 'audio_service.dart';
 import 'sighting_overlay.dart';
 import 'special_op_result_overlay.dart';
+import 'innate_power_overlay.dart';
 import 'ad_service.dart';
 import 'firebase_options.dart';
 
@@ -306,6 +307,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   OverlayEntry? _sightingsOverlay;
   final ValueNotifier<List<Sighting>> _sightings = ValueNotifier([]);
   OverlayEntry? _specialOpResultOverlay;
+  OverlayEntry? _innatePowerOverlay;
+  String? _innatePowerShownFor; // character who already saw it, so it can't show twice
 
   @override
   void initState() {
@@ -325,6 +328,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _sightings.addListener(_updateSightingsOverlay);
     _socketService.rescueNotifier.addListener(_showRescueAnimation);
     _socketService.rankUpNotifier.addListener(_showRankUpAnimation);
+    _socketService.statsNotifier.addListener(_showInnatePower);
+    _socketService.loginStatus.addListener(_showInnatePower);
     _socketService.specialOpResultNotifier.addListener(_showSpecialOpResult);
     _socketService.specialOpJoinNoticeNotifier.addListener(_showSpecialOpJoinNotice);
 
@@ -1197,6 +1202,31 @@ Builder(
     Overlay.of(context).insert(_specialOpResultOverlay!);
   }
 
+  // ==================== INNATE POWER ====================
+  // The server keeps innatePowerIntro on the player until this screen was closed,
+  // so it still shows at the next login if the connection dropped.
+  void _showInnatePower() {
+    final stats = _socketService.statsNotifier.value;
+    final rewards = stats['innatePowerIntro'];
+    final name = stats['displayName']?.toString();
+    if (!mounted || rewards is! Map || name == null || name == _innatePowerShownFor) return;
+    if (stats['dead'] == true || _socketService.loginStatus.value != LoginStatus.ready) return;
+
+    _innatePowerShownFor = name;
+    _innatePowerOverlay?.remove();
+    _innatePowerOverlay = OverlayEntry(
+      builder: (context) => InnatePowerOverlay(
+        rewards: Map<String, dynamic>.from(rewards),
+        onDismiss: () {
+          _innatePowerOverlay?.remove();
+          _innatePowerOverlay = null;
+          _socketService.innatePowerSeen();
+        },
+      ),
+    );
+    Overlay.of(context).insert(_innatePowerOverlay!);
+  }
+
     // ==================== NEW: RANK UP ANIMATION ====================
   void _showRankUpAnimation() {
     final data = _socketService.rankUpNotifier.value;
@@ -1606,6 +1636,8 @@ void _updateSightingsOverlay() {
     SocketService().stopGlobalHealingClaimer();
     _socketService.rescueNotifier.removeListener(_showRescueAnimation);
     _socketService.rankUpNotifier.removeListener(_showRankUpAnimation);
+    _socketService.statsNotifier.removeListener(_showInnatePower);
+    _socketService.loginStatus.removeListener(_showInnatePower);
     _socketService.specialOpResultNotifier.removeListener(_showSpecialOpResult);
     _socketService.specialOpJoinNoticeNotifier.removeListener(_showSpecialOpJoinNotice);
     _socketService.crimeAlertNotifier.removeListener(_showCrimeAlert);
@@ -1617,6 +1649,7 @@ void _updateSightingsOverlay() {
     _sightingsOverlay?.remove();
     _deliverJusticeOverlay?.remove();
     _specialOpResultOverlay?.remove();
+    _innatePowerOverlay?.remove();
     WidgetsBinding.instance.removeObserver(this);
     _incomeTimer?.cancel();
     _globalIncomeTimer?.cancel();  // Cancel global timer

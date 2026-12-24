@@ -1246,6 +1246,7 @@ socket?.on(SocketEvents.updateStats, (data) {
   }
 
   void updatePhotoURL(String url) => socket?.emit('update-profile', {'photoURL': url});
+  void innatePowerSeen() => socket?.emit('innate-power-seen');
   void allocateAttribute(String attribute) {
     if (!['intelligence', 'skill', 'marksmanship'].contains(attribute)) return;
     socket?.emit('allocate-attribute', { 'attribute': attribute });

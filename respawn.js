@@ -111,6 +111,9 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         maxHealthBoostEndTime: 0,
         ownedUpgrades: {},
         unallocatedAttributePoints: 0,
+        innatePower: false,              // the new character has new DNA (see dna.js)
+        innatePowerIntro: null,
+        crewLeaderBonus: false,
         activeSpecialOperation: null,
         activeSpecialOperationParty: null,
         specialOpCooldownUntil: 0,       // new character starts with no special op cooldown

@@ -7,7 +7,8 @@ const { prepareForClient } = require('./utils');
 async function handleAllocateAttribute(db, socket, data, {
   recalculateOverallPower,
   syncPartyMemberMarksmanship,
-  onlineSockets
+  onlineSockets,
+  checkGene
 }) {
   const email = socket.data.email;
   const attribute = data?.attribute;
@@ -41,6 +42,7 @@ async function handleAllocateAttribute(db, socket, data, {
   await docRef.set(p);
   socket.emit('update-stats', prepareForClient(p));
   console.log(`[ATTRIBUTES] Allocated ${attribute} for ${email}`);
+  await checkGene(socket, email, p);
 }
 
 module.exports = { handleAllocateAttribute };

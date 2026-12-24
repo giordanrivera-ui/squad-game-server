@@ -4,6 +4,7 @@ const { getRankTitle, prepareForClient, addExperienceAndGrantPoints } = require(
 const { weaponTemplates } = require('./weapons.js');
 const { armorTemplates } = require('./armor.js');
 const { markPlayerAsDead } = require('./combat.js');
+const { CREW_LEADER_BONUS } = require('./dna.js');
 
 // ====================== SPECIAL OPERATIONS MODULE ======================
 const specialOperationConfigs = {
@@ -224,7 +225,7 @@ async function handleVerifiedSpecialOpAd(db, params, { findSocketByEmail = () =>
 }
 
 // Helper to create a fresh party object
-function createSpecialOperationParty(operation, email, displayName, experience = 0, photoURL = '', marksmanship = 0, completedCourses = []) {
+function createSpecialOperationParty(operation, email, displayName, experience = 0, photoURL = '', marksmanship = 0, completedCourses = [], crewLeaderBonus = false) {
   const config = specialOperationConfigs[operation];
   if (!config) throw new Error(`Unknown special operation: ${operation}`);
 
@@ -240,7 +241,8 @@ function createSpecialOperationParty(operation, email, displayName, experience =
     // ==================== NEW: Store leader's completed courses ====================
     // This makes the 2.5% Team Synergy bonus (and future advanced versions) fully dynamic
     // and stateless. No background timer needed.
-    leaderCompletedCourses: completedCourses
+    leaderCompletedCourses: completedCourses,
+    leaderCrewBonus: crewLeaderBonus === true   // the leader's innate power (dna.js)
   };
 
   config.positions.forEach(pos => {
@@ -291,7 +293,8 @@ function calculatePartyOverallPower(party) {
     // For now, we can fall back to checking the party object if we embed the bonus
     // But the cleanest is to compute it on-the-fly when we have the data.
     const synergyMultiplier = getTeamSynergyMultiplier(party.leaderCompletedCourses || []);
-    total = Math.round(total * synergyMultiplier);
+    const leaderMultiplier = party.leaderCrewBonus ? 1 + CREW_LEADER_BONUS : 1;
+    total = Math.round(total * synergyMultiplier * leaderMultiplier);
   }
 
   return total;
@@ -376,7 +379,8 @@ async function handleInitiateSpecialOp(db, socket, data, logTransaction) {
     p.experience || 0, 
     p.photoURL || '', 
     p.marksmanship || 0,
-    p.completedCourses || []          // ← THIS IS THE ONLY CHANGE
+    p.completedCourses || [],
+    p.crewLeaderBonus
   );
 
   // Deduct cost
@@ -517,6 +521,7 @@ async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) 
       // ---------- Update the party ----------
       // Always refresh the leader's completed courses so Team Synergy is current.
       p.leaderCompletedCourses = leaderData.completedCourses || [];
+      p.leaderCrewBonus = leaderData.crewLeaderBonus === true;
       p.positions[position] = {
         email: joinerEmail,
         displayName: joinerName,
@@ -662,13 +667,15 @@ async function syncPartyTeamSynergy(db, leaderEmail, { onlineSockets }) {
     party = {
       ...party,                                    // shallow copy of top level
       leaderCompletedCourses: leaderData.completedCourses || [],
+      leaderCrewBonus: leaderData.crewLeaderBonus === true,
     };
+    const bonusChanged = party.leaderCrewBonus !== (leaderData.activeSpecialOperationParty.leaderCrewBonus === true);
 
     // Recalculate power using the fresh courses
     const oldPower = party.overallPower;
     party.overallPower = calculatePartyOverallPower(party);
 
-    if (oldPower === party.overallPower) {
+    if (oldPower === party.overallPower && !bonusChanged) {
       console.log(`[SPECIAL-OP] Team Synergy sync — no power change for ${leaderEmail}`);
       return;
     }
@@ -1359,6 +1366,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
 
       // Recalculate power at the moment of execution using fresh synergy data.
       party.leaderCompletedCourses = leaderData.completedCourses || [];
+      party.leaderCrewBonus = leaderData.crewLeaderBonus === true;
       const overallPower = calculatePartyOverallPower(party);
       const successChance = getSpecialOpSuccessChance(party.operation, overallPower);
       const success = Math.random() * 100 < successChance;

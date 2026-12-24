@@ -42,7 +42,7 @@ const { registerFitnessHandlers, updateMaxHealth } = require('./fitness.js');
 const { handleAddTestExp, handleAddTestMoney, handleAddTestBullets, handleResetMartialArt, handleGiveTestWeapon, handleResetSpecialOpCooldown } = require('./test_handlers');
 const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
-const { getDna } = require('./dna.js');
+const { getDna, activateGeneIfReady } = require('./dna.js');
 const { registerSellHandlers } = require('./sell.js');
 const { registerBlackjackHandlers } = require('./blackjack.js');
 const { startBlackjackGames } = require('./blackjackGame.js');
@@ -66,6 +66,18 @@ admin.initializeApp({
 });
 
 const db = admin.firestore();
+
+// ==================== INNATE POWER (GENES, see dna.js) ====================
+// Call after a stat went up. If that activated the player's gene, sends them the
+// rewards, and updates the crew power if they are leading a special op.
+async function checkGene(socket, email, player) {
+  const changes = await activateGeneIfReady(db, email, player);
+  if (!changes) return;
+  socket.emit('update-stats', changes);
+  if (player.activeSpecialOperationParty?.leaderEmail === email) {
+    await syncPartyTeamSynergy(db, email, { onlineSockets });
+  }
+}
 
 // ==================== MARKSMANSHIP BONUS HELPER ====================
 // +1% overall power per Marksmanship point (only when weapon equipped)
@@ -537,6 +549,9 @@ io.on('connection', (socket) => {
     } catch (err) {
       console.error('[DNA] Could not save DNA on login:', err.message || err);
     }
+    // For characters who already met the conditions before genes existed
+    // (the app gets the changes with the rest of playerData, in init)
+    Object.assign(playerData, await activateGeneIfReady(db, email, playerData));
 
         const nextPropertyPayouts = getNextPayouts(playerData, Date.now());
     const availableBalance = getAvailableBalance(playerData);
@@ -788,7 +803,18 @@ io.on('connection', (socket) => {
   // ==================== PRIVATE MESSAGES, TAXI TYCOON, HOSPITAL, FITNESS, COURSES ====================
   registerTaxiHandlers(socket, { db });
   registerHospitalHandlers(socket, { db, hospitalOwnershipRef, onlineSockets, ENHANCED_STAMINA_RESEARCH, ENHANCED_CONSTITUTION_RESEARCH });
-  registerFitnessHandlers(socket, { db, logTransaction });
+  registerFitnessHandlers(socket, { db, logTransaction, checkGene });
+
+  // The player has seen the screen about their innate power
+  socket.on('innate-power-seen', async () => {
+    const email = socket.data.email;
+    if (!email) return;
+    try {
+      await db.collection('players').doc(email).update({ innatePowerIntro: null });
+    } catch (err) {
+      console.error('[DNA] Could not save that the intro was seen:', err.message || err);
+    }
+  });
   registerSellHandlers(socket, { db, logTransaction });
   registerUseEpinephrineHandler(socket, { db, io, removeFromOnlineList });
   registerUseBpc157Handler(socket, { db, io, removeFromOnlineList });
@@ -1050,7 +1076,7 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
   });
 
   socket.on('allocate-attribute', async (data) => {
-    await handleAllocateAttribute(db, socket, data, { recalculateOverallPower, syncPartyMemberMarksmanship, onlineSockets });
+    await handleAllocateAttribute(db, socket, data, { recalculateOverallPower, syncPartyMemberMarksmanship, onlineSockets, checkGene });
   });
 
   socket.on('claim-income', async () => {await handleClaimIncome(db, socket);});

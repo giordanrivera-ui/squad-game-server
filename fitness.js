@@ -43,7 +43,7 @@ function updateMaxHealth(player) {
 const trainingCooldowns = new Map(); // email → last allowed training timestamp
 const TRAINING_COOLDOWN_MS = 2000;
 
-function registerFitnessHandlers(socket, { db, logTransaction }) {
+function registerFitnessHandlers(socket, { db, logTransaction, checkGene }) {
   socket.on('perform-training', async (data) => {
     const email = socket.data.email;
     if (!email || !data.type) return;
@@ -150,6 +150,8 @@ function registerFitnessHandlers(socket, { db, logTransaction }) {
       amount,
       cost: totalCost
     });
+
+    await checkGene(socket, email, p);
   });
 
   socket.on('select-martial-art', async (data) => {
