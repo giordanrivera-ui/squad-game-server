@@ -310,6 +310,23 @@ class _HandsPainter extends CustomPainter {
     _line(canvas, const Offset(-9, 1), const Offset(9, 1), _skin, 5);
     _line(canvas, const Offset(-7, 0), const Offset(6, 1), _crease, 1);
 
+    // Fingers, then the thumb in front of them when the fist is closed
+    final paths = <List<Offset>>[];
+    final curls = <double>[];
+    for (var i = 0; i < _fingers.length; i++) {
+      final f = _fingers[i];
+      final ripple = max(0.0, sin(t * 2.3 - i * 0.75 + own)) * 0.26 * (t > _riseEnd * 0.6 ? calm : 0);
+      curls.add(min(1.0, 0.08 + ripple + _fist));
+      final joints = _curl(f.base, f.bones, f.lean, curls[i]);
+      _digit(canvas, joints, f.r);
+      paths.add(joints);
+    }
+
+    // The fingers grow out of the palm: skin over the outlines where they meet
+    for (var i = 1; i < _fingers.length; i++) {
+      _line(canvas, _fingers[i - 1].base.translate(0, 2.5), _fingers[i].base.translate(0, 2.5), _skin, 8.4);
+    }
+
     // Muscles of the palm, and its lines
     final fill = Paint()..isAntiAlias = false;
     canvas.drawOval(Rect.fromCenter(center: const Offset(-8, -13), width: 13, height: 21), fill..color = _light);
@@ -319,14 +336,9 @@ class _HandsPainter extends CustomPainter {
     _curve(canvas, const Offset(-14, -28), const Offset(2, -27), const Offset(11, -18));
     _curve(canvas, const Offset(-5, -35), const Offset(4, -28), const Offset(15, -29));
 
-    // Fingers, then the thumb in front of them when the fist is closed
-    final paths = <List<Offset>>[];
+    // Fingers folded into a fist lie over the palm
     for (var i = 0; i < _fingers.length; i++) {
-      final f = _fingers[i];
-      final ripple = max(0.0, sin(t * 2.3 - i * 0.75 + own)) * 0.26 * (t > _riseEnd * 0.6 ? calm : 0);
-      final joints = _curl(f.base, f.bones, f.lean, min(1, 0.08 + ripple + _fist));
-      _digit(canvas, joints, f.r);
-      paths.add(joints);
+      if (curls[i] > 0.5) _digit(canvas, paths[i].sublist(1), _fingers[i].r * 0.92);
     }
     final thumbCurl = _fist;
     final thumb = <Offset>[const Offset(-11, -12)];
@@ -381,7 +393,7 @@ class _HandsPainter extends CustomPainter {
   void _digit(Canvas canvas, List<Offset> joints, double r) {
     void bones(Color color, double width, Offset shift) {
       for (var i = 1; i < joints.length; i++) {
-        final thin = 1 - 0.06 * (i - 1);
+        final thin = 1 - 0.09 * (i - 1); // narrower towards the tip
         _line(canvas, joints[i - 1] + shift, joints[i] + shift, color, width * thin);
       }
     }
