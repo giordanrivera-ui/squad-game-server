@@ -6,6 +6,7 @@ import 'dart:io';
 import 'socket_service.dart';
 import 'inventory_page.dart';
 import 'achievements_tab.dart';
+import 'crafting_screen.dart';
 import 'game_header.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -263,6 +264,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final exp = widget.stats['experience'] ?? 0;
     final wealthTitle = _getWealthTitle(balance);
     final unallocated = widget.stats['unallocatedAttributePoints'] ?? 0;
+    final int skill = widget.stats['skill'] ?? 0;
 
     final rankProgress = _getRankProgress(exp);
 
@@ -541,9 +543,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
             _buildAttributeRow(
               iconPath: 'assets/icon-skill.png',
               label: 'Skill',
-              currentValue: widget.stats['skill'] ?? 0,
+              currentValue: skill,
               unallocated: unallocated,
               onPlus: () => _allocatePoint('skill'),
+              unlockAt: skill >= craftingHintFromSkill && skill < craftingSkillRequired ? craftingSkillRequired : null,
+              unlockIcon: Icons.handyman,
+              unlockText: 'Unlocks Crafting at $craftingSkillRequired',
             ),
 
             const SizedBox(height: 12),
@@ -612,6 +617,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     required int currentValue,
     required int unallocated,
     required VoidCallback onPlus,
+    int? unlockAt, // marks this value on the bar and shows what it unlocks
+    IconData? unlockIcon,
+    String unlockText = '',
   }) {
     final progress = (currentValue / 48.0).clamp(0.0, 1.0);
 
@@ -625,14 +633,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               Text(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white)),
               const SizedBox(height: 4),
-              LinearProgressIndicator(
-                value: progress,
-                backgroundColor: Colors.grey[700],
-                valueColor: const AlwaysStoppedAnimation<Color>(Colors.amberAccent),
-                minHeight: 12,
+              Stack(
+                children: [
+                  LinearProgressIndicator(
+                    value: progress,
+                    backgroundColor: Colors.grey[700],
+                    valueColor: const AlwaysStoppedAnimation<Color>(Colors.amberAccent),
+                    minHeight: 12,
+                  ),
+                  if (unlockAt != null)
+                    Positioned.fill(
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: unlockAt / 48.0,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Container(width: 3, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 2),
-              Text('$currentValue / 48', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+              Row(
+                children: [
+                  Text('$currentValue / 48', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                  if (unlockAt != null) ...[
+                    const SizedBox(width: 10),
+                    Icon(unlockIcon, size: 14, color: Colors.white),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        unlockText,
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
         ),

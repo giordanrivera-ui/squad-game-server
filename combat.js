@@ -5,10 +5,30 @@ const { unregisterPlayerBonds } = require('./bonds.js');
 const { taxiService } = require('./taxi/application/TaxiService');
 const { cancelHitExpiry } = require('./hitlistExpiry');
 const { releaseTablesOf } = require('./blackjack.js');
+const { armorTemplates } = require('./armor.js');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
 // Supreme Commander has no XP ceiling, so the bullets formula uses this instead.
-const TOP_RANK_UPPER_BOUND = 44000;
+// Keep it above General of the Army's top XP (RANK_THRESHOLDS in utils.js), or
+// the top rank becomes weaker than the rank below it.
+const TOP_RANK_UPPER_BOUND = 68500;
+
+// Fewest bullets any kill can need, whatever the attacker's rank or weapon.
+const MIN_BULLETS_BEGGAR = 2000; // target is a Beggar
+const MIN_BULLETS = 3000;        // target is any higher rank
+
+// Extra bullets needed for each defense point of the gear the target is wearing
+// (headwear + armor + footwear). 0.004 = 0.4%, so 50 defense adds 20%.
+const ARMOR_BULLETS_PER_DEFENSE = 0.004;
+
+// The target's total worn defense. Read from armorTemplates by item name, not
+// from the saved item, because the app sends the item when it is equipped.
+function getWornDefense(player) {
+  return ['headwear', 'armor', 'footwear'].reduce((sum, slot) => {
+    const item = armorTemplates.find(a => a.type === slot && a.name === player[slot]?.name);
+    return sum + (item ? item.defense : 0);
+  }, 0);
+}
 
 // Top XP of the player's rank (from RANK_THRESHOLDS in utils.js).
 function getUpperBound(exp) {
@@ -199,11 +219,26 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
 }
 
 // ==================== MAIN HANDLER ====================
+// One attempt at a time per player. Otherwise several sent at the same moment
+// would all pass the bullet check with the same bullets.
+const killsInProgress = new Set(); // attacker emails
+
 async function handleKillAttempt(db, socket, data, deps) {
-  const { onlineSockets, removeFromOnlineList } = deps;
+  const email = socket.data.email;
+  if (killsInProgress.has(email)) return;
+  killsInProgress.add(email);
+  try {
+    await runKillAttempt(db, socket, data, deps);
+  } finally {
+    killsInProgress.delete(email);
+  }
+}
+
+async function runKillAttempt(db, socket, data, deps) {
+  const { onlineSockets, removeFromOnlineList, io } = deps;
 
   const attackerEmail = socket.data.email;
-  if (!attackerEmail || typeof data.target !== 'string' || typeof data.bullets !== 'number' || data.bullets <= 0) {
+  if (!attackerEmail || typeof data?.target !== 'string' || !Number.isInteger(data.bullets) || data.bullets <= 0) {
     socket.emit('kill-result', { success: false, message: 'Invalid kill attempt.' });
     return;
   }
@@ -227,6 +262,12 @@ async function handleKillAttempt(db, socket, data, deps) {
     return;
   }
 
+  // The app checks this too, but a modified app could send any number.
+  if (data.bullets > (attacker.bullets || 0)) {
+    socket.emit('kill-result', { success: false, message: 'You do not have that many bullets.' });
+    return;
+  }
+
   // Find target
   const targetQuery = await db.collection('players').where('displayName', '==', data.target).limit(1).get();
   if (targetQuery.empty) {
@@ -236,6 +277,11 @@ async function handleKillAttempt(db, socket, data, deps) {
   const targetDocRef = targetQuery.docs[0].ref;
   let target = targetQuery.docs[0].data();
   const targetEmail = targetQuery.docs[0].id;
+
+  if (targetEmail === attackerEmail) {
+    socket.emit('kill-result', { success: false, message: 'You cannot kill yourself.' });
+    return;
+  }
 
   if (target.dead) {
     socket.emit('kill-result', { success: false, message: 'Target is already dead.' });
@@ -249,28 +295,11 @@ async function handleKillAttempt(db, socket, data, deps) {
   let b = calculateBulletsNeeded(p, o, k);
 
   const targetRank = getRankTitle(target.experience || 0);
-  if (targetRank === 'Beggar') {
-    const attackerRank = getRankTitle(attacker.experience || 0);
-    
-    // Hard floor for Corporal and every rank above
-    if (['Corporal', 'Sergeant', 'Sergeant First Class', 'Warrant Officer',
-        'First Lieutenant', 'Captain', 'Major', 'Lieutenant Colonel',
-        'Colonel', 'General', 'General of the Army', 'Supreme Commander']
-        .includes(attackerRank)) {
-      b = Math.max(b, 2000);
-    } 
-    // Soft floor for everyone below Corporal (if their gun makes it cheaper)
-    else if (b < 2000) {
-      b = 2000;
-    }
-  }
+  b = Math.max(b, targetRank === 'Beggar' ? MIN_BULLETS_BEGGAR : MIN_BULLETS);
 
-  // Special rule for high ranks vs Thug
-  const attackerRank = getRankTitle(attacker.experience || 0);
-  if (['General', 'General of the Army', 'Supreme Commander'].includes(attackerRank) 
-      && targetRank === 'Thug') {
-    b = Math.max(b, 3000);
-  }
+  // The target's armor adds bullets on top, so it also helps at the minimum.
+  const bulletsWithoutArmor = b;
+  b = Math.round(b * (1 + getWornDefense(target) * ARMOR_BULLETS_PER_DEFENSE));
 
   // Pay mobilizing cost
   await logTransaction(socket, -10000, 'Mobilizing for Kill', attacker, attackerDocRef);
@@ -329,7 +358,9 @@ async function handleKillAttempt(db, socket, data, deps) {
 
   } else {
     success = false;
-    message = 'Kill unsuccessful. Bullets deducted.';
+    message = data.bullets >= bulletsWithoutArmor
+      ? "Kill unsuccessful. The target's armor saved them. Bullets deducted."
+      : 'Kill unsuccessful. Bullets deducted.';
     attacker.bullets -= data.bullets;
   }
 

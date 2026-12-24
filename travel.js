@@ -8,14 +8,14 @@ const normalLocations = [
 
 // ==================== TRAVEL COSTS ====================
 const travelCosts = {
-  "Riverstone": 40,
-  "Thornbury": 45,
+  "Riverstone": 115,
+  "Thornbury": 140,
   "Vostokgrad": 110,
-  "Eichenwald": 60,
-  "Montclair": 85,
-  "Valleora": 70,
+  "Eichenwald": 120,
+  "Montclair": 100,
+  "Valleora": 160,
   "Lónghǎi": 140,
-  "Sakuragawa": 95,
+  "Sakuragawa": 190,
   "Cawayan Heights": 55
 };
 

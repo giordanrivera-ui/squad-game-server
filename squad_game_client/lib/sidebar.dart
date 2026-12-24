@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'crafting_screen.dart';
 import 'socket_service.dart';
 
 class Sidebar extends StatelessWidget {
@@ -295,6 +296,21 @@ class Sidebar extends StatelessWidget {
               },
             ),
           ),
+
+          // Unlocked with enough Skill
+          if ((stats['skill'] ?? 0) >= craftingSkillRequired)
+            SizedBox(
+              height: 48,
+              child: ListTile(
+                leading: const Icon(Icons.handyman),
+                title: const Text('Crafting'),
+                selected: currentScreen == 16,
+                onTap: () {
+                  onScreenChanged(16);
+                  Navigator.pop(context);
+                },
+              ),
+            ),
 
           SizedBox(
             height: 48,
