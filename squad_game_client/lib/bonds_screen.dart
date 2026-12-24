@@ -166,7 +166,7 @@ class _PersonalBondsScreenState extends State<PersonalBondsScreen> {
               },
             ),
 
-            // ==================== OWNED BONDS (with 8-minute progress bar) ====================
+            // ==================== OWNED BONDS (with progress bar) ====================
             ValueListenableBuilder<Map<String, dynamic>>(
               valueListenable: SocketService().statsNotifier,
               builder: (context, stats, child) {
@@ -197,16 +197,19 @@ class _PersonalBondsScreenState extends State<PersonalBondsScreen> {
 final purchaseTime = bond['purchaseTime'] as int? ?? 0;
 final now = SocketService().currentServerTime;
 
-// Total duration is derived from the bond itself (falls back to 80 min only if purchaseTime is missing)
+// Total duration is derived from the bond itself (falls back to 6 hours only if purchaseTime is missing)
 final int totalMs = (maturityTime > purchaseTime)
     ? maturityTime - purchaseTime
-    : 80 * 60 * 1000;
+    : 6 * 60 * 60 * 1000;
 
 final remainingMs = (maturityTime - now).clamp(0, totalMs);
 final progress = totalMs > 0 ? remainingMs / totalMs : 0.0;
 
-final minutesLeft = (remainingMs ~/ 60000);
+final hoursLeft = remainingMs ~/ 3600000;
+final minutesLeft = (remainingMs % 3600000) ~/ 60000;
 final secondsLeft = ((remainingMs % 60000) ~/ 1000).toString().padLeft(2, '0');
+// "5h 59m", then "59:59" in the last hour
+final timeLeft = hoursLeft > 0 ? '${hoursLeft}h ${minutesLeft}m' : '$minutesLeft:$secondsLeft';
 
                     return Card(
                       margin: const EdgeInsets.only(bottom: 16),
@@ -237,13 +240,17 @@ final secondsLeft = ((remainingMs % 60000) ~/ 1000).toString().padLeft(2, '0');
                               ),
                               const SizedBox(width: 16),
                               SizedBox(
-                                width: 60,
-                                child: Text(
-                                  '$minutesLeft:$secondsLeft',
-                                  style: const TextStyle(
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.amber,
+                                width: 72,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerRight,
+                                  child: Text(
+                                    timeLeft,
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.amber,
+                                    ),
                                   ),
                                 ),
                               ),

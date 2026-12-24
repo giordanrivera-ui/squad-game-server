@@ -2,9 +2,9 @@ const admin = require('firebase-admin');
 const { logTransaction, getAvailableBalance, cleanupExpiredCrimeFreeze, hasAdvancedBookkeeping, prepareForClient } = require('./utils');
 
 // ==================== BOND CONFIGURATION ====================
-const BOND_MATURITY_MS = 80 * 60 * 1000;
-const BOND_PAYMENT_INTERVAL_MS = 20 * 60 * 1000;
+const BOND_MATURITY_MS = 6 * 60 * 60 * 1000; // 6 hours
 const BOND_NUM_PAYMENTS = 4;
+const BOND_PAYMENT_INTERVAL_MS = BOND_MATURITY_MS / BOND_NUM_PAYMENTS; // every 1.5 hours
 const BOND_MARKET_COOLDOWN_MS = 2 * 60 * 1000;
 const PROCESS_CONCURRENCY = 15;
 
@@ -47,6 +47,11 @@ function advanceBondPayments(original, now) {
   let couponOnlyTotal = 0;
   let maturityTotal = 0;
 
+  // Use the bond's own length, so changing the settings above never changes
+  // the payment times of bonds players already own.
+  const ownLength = bond.maturityTime - bond.purchaseTime;
+  const paymentInterval = ownLength > 0 ? ownLength / BOND_NUM_PAYMENTS : BOND_PAYMENT_INTERVAL_MS;
+
   while (now >= bond.nextPaymentTime && bond.paymentsRemaining > 0) {
     const paymentAmount = Math.round(bond.couponAmount / 4);
 
@@ -58,7 +63,7 @@ function advanceBondPayments(original, now) {
 
     bond.paymentsRemaining--;
     if (bond.paymentsRemaining > 0) {
-      bond.nextPaymentTime += BOND_PAYMENT_INTERVAL_MS;
+      bond.nextPaymentTime += paymentInterval;
     }
   }
 
@@ -290,11 +295,11 @@ async function handleBuyBond(db, socket, bondData) {
       { ...fresh, balance: balanceBefore }, docRef);
 
     socket.emit('update-stats', prepareForClient(fresh));
-    const intervalMinutes = BOND_PAYMENT_INTERVAL_MS / (60 * 1000);
+    const intervalHours = BOND_PAYMENT_INTERVAL_MS / (60 * 60 * 1000);
 
     socket.emit('bond-result', {
       success: true,
-      message: `✅ Bought ${bondData.title}! Coupon $${result.couponAmount.toFixed(0)} will be paid in ${BOND_NUM_PAYMENTS} installments every ${intervalMinutes} minutes.`
+      message: `✅ Bought ${bondData.title}! Coupon $${result.couponAmount.toFixed(0)} will be paid in ${BOND_NUM_PAYMENTS} installments every ${intervalHours} hours.`
     });
 
     // Update in-memory scheduler immediately

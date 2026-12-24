@@ -8,6 +8,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'socket_service.dart';
 import 'constants.dart';
 import 'loading_screen.dart';
+import 'wake_up_overlay.dart';
 import 'reconnect_cover.dart';
 import 'dart:async';
 import 'package:firebase_app_check/firebase_app_check.dart';
@@ -185,6 +186,19 @@ class _SetDisplayNameScreenState extends State<SetDisplayNameScreen> {
     return null; // valid
   }
 
+  /// The server saves a player record at the first login and keeps it after a
+  /// death, so only a brand-new account has none yet.
+  Future<bool> _isNewAccount() async {
+    try {
+      final email = FirebaseAuth.instance.currentUser?.email;
+      final record = await FirebaseFirestore.instance.collection('players').doc(email).get();
+      return !record.exists;
+    } catch (e) {
+      debugPrint('[NAME] Could not check for a new account: $e');
+      return false; // never keep a player from entering the game over this
+    }
+  }
+
   Future<void> saveDisplayName() async {
     if (isLoading) return;
     final name = _nameController.text.trim();
@@ -214,11 +228,12 @@ class _SetDisplayNameScreenState extends State<SetDisplayNameScreen> {
         return;
       }
 
+      final firstTime = await _isNewAccount();
       await FirebaseAuth.instance.currentUser!.updateDisplayName(name);
       await FirebaseAuth.instance.currentUser!.reload();
 
       if (!mounted) return;
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen()));
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen(firstTime: firstTime)));
     } catch (e) {
       debugPrint('[NAME] $e');
       if (mounted) setState(() => _error = 'Could not save your name. Check your connection and try again.');
@@ -275,6 +290,11 @@ class _SetDisplayNameScreenState extends State<SetDisplayNameScreen> {
 
 // ====================== GAME SCREEN ======================
 class GameScreen extends StatefulWidget {
+  /// A new account entering the game for the first time
+  final bool firstTime;
+
+  const GameScreen({super.key, this.firstTime = false});
+
   @override
   _GameScreenState createState() => _GameScreenState();
 }
@@ -298,6 +318,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   // True once the player's data has arrived. It stays true, so a lost
   // connection later in the game does not bring the loading screen back.
   bool _playerLoaded = false;
+  bool _wakingUp = false; // the eye-opening animation is playing
 
   bool _isTxHistoryMinimized = false;   // Controls minimize state
 
@@ -448,9 +469,18 @@ _socketService.socket?.on('loot-decision-result', (data) {
 
   void _onLoginStatus() {
     if (_playerLoaded || !mounted || _socketService.loginStatus.value != LoginStatus.ready) return;
-    setState(() => _playerLoaded = true);
+    setState(() {
+      _playerLoaded = true;
+      _wakingUp = _currentScreen == 0; // only when the dashboard opens
+    });
     _socketService.inGame.value = true;
     if (isMobilePlatform) _savePushToken();
+  }
+
+  void _onAwake() {
+    if (!mounted) return;
+    setState(() => _wakingUp = false);
+    _showInnatePower(); // it waited for the animation
   }
 
   // From the loading screen, when the server refused the login
@@ -643,7 +673,7 @@ Widget build(BuildContext context) {
             setState(() => _currentScreen = 0);
           }
         },
-        child: Scaffold(
+        child: Stack(children: [Scaffold(
           key: _scaffoldKey,
         //   appBar: _currentScreen == 0 
         //       ? null 
@@ -782,6 +812,8 @@ Widget build(BuildContext context) {
                 )
               : null,
         ),
+          if (_wakingUp) Positioned.fill(child: WakeUpOverlay(onDone: _onAwake, canSkip: !widget.firstTime)),
+        ]),
       );
     },
   );
@@ -1216,6 +1248,7 @@ Builder(
     final name = stats['displayName']?.toString();
     if (!mounted || rewards is! Map || name == null || name == _innatePowerShownFor) return;
     if (stats['dead'] == true || _socketService.loginStatus.value != LoginStatus.ready) return;
+    if (_wakingUp) return; // shown by _onAwake instead
 
     _innatePowerShownFor = name;
     _innatePowerOverlay?.remove();
