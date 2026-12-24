@@ -95,6 +95,8 @@ class _OperationsScreenState extends State<OperationsScreen>
         stolenWeapon: data['stolenWeapon'],
         stolenVehicle: data['stolenVehicle'],
         epinephrine: data['epinephrine'],
+        thanksToMarksmanship: data['thanksToMarksmanship'],
+        bpc157: data['bpc157'],
         bulletsStolen: data['bulletsStolen'] ?? 0,
         failed: data['failed'] == true,
         onDismiss: () {

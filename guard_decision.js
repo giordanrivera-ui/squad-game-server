@@ -163,6 +163,7 @@ async function applyMotorbikeChoice(p, pending, choice, docRef) {
       `You searched the motorbike's compartments and got $${result.money}!`);
     result.message = loot.message;
     result.stolenWeapon = loot.stolenWeapon;
+    result.thanksToMarksmanship = loot.thanksToMarksmanship;
     result.bulletsStolen = calculateBulletSteal(pending.level, '').bulletsStolen;
     if (result.stolenWeapon) p.inventory.push(result.stolenWeapon);
     p.bullets = (p.bullets || 0) + result.bulletsStolen;
@@ -203,10 +204,15 @@ function applyGuardChoice(p, pending, choice) {
   let stolenWeapon = null;
   let damage = 0;
   let failed = false;
+  let thanksToMarksmanship = null;
   let message;
 
   if (choice === 'fight') {
-    if (Math.random() < getFightChance(p.overallPower, pending.guardGun, pending.lowRank)) {
+    const fightChance = power => getFightChance(power, pending.guardGun, pending.lowRank);
+    const roll = Math.random();
+    if (roll < fightChance(p.overallPower)) {
+      // The same roll would have lost with only the weapon's own power
+      if (roll >= fightChance(p.weapon?.power)) thanksToMarksmanship = 'fight';
       stolenWeapon = { ...gun, value: gun.cost || 0 };
       message = `You overpowered the guard, took his ${gun.name} and escaped with $${money}!`;
     } else {
@@ -237,6 +243,7 @@ function applyGuardChoice(p, pending, choice) {
     actualDamage: pending.actualDamage + damage,
     totalDefense: pending.totalDefense,
     failed,
+    thanksToMarksmanship,
     died: takeDamage(p, damage),
     message: message + pending.extraMessage,
   };
@@ -284,6 +291,7 @@ async function settle(db, email, decisionId, choice, socket, deps) {
     message: result.message,
     isCaught: false,
     failed: result.failed,
+    thanksToMarksmanship: result.thanksToMarksmanship || null,
     prisonEndTime: p.prisonEndTime || 0,
     stolenWeapon: result.stolenWeapon,
     stolenVehicle: result.stolenVehicle,

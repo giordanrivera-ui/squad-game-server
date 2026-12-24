@@ -50,6 +50,25 @@ function calculateBulletsNeeded(p, o, k) {
   return Math.round(b);
 }
 
+// Bullets this attacker needs to kill this target. withoutArmor: the same, if the
+// target wore no gear.
+function getBulletsToKill(attacker, target, { power, marksmanship }) {
+  let b = calculateBulletsNeeded(
+    getUpperBound(attacker.experience || 0), power, getUpperBound(target.experience || 0));
+
+  // Before the minimum, so it never makes low ranks cheaper to kill than that.
+  b *= 1 - Math.max(0, marksmanship) * MARKSMANSHIP_BULLETS_PER_POINT;
+
+  const targetRank = getRankTitle(target.experience || 0);
+  const withoutArmor = Math.round(Math.max(b, targetRank === 'Beggar' ? MIN_BULLETS_BEGGAR : MIN_BULLETS));
+
+  // The target's armor adds bullets on top, so it also helps at the minimum.
+  return {
+    withoutArmor,
+    needed: Math.round(withoutArmor * (1 + getWornDefense(target) * ARMOR_BULLETS_PER_DEFENSE)),
+  };
+}
+
 // ==================== HELPER: Save dead profile & mark name used + RELEASE HOSPITALS ====================
 async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, io = null, lootDecisionWindows = null) {
   if (!targetDisplayName) return;
@@ -293,21 +312,10 @@ async function runKillAttempt(db, socket, data, deps) {
   }
 
   // Bullet calculation
-  const p = getUpperBound(attacker.experience || 0);
-  const o = attacker.overallPower || 0;
-  const k = getUpperBound(target.experience || 0);
-  let b = calculateBulletsNeeded(p, o, k);
-
-  // Before the minimum, so it never makes low ranks cheaper to kill than that.
-  b *= 1 - Math.max(0, attacker.marksmanship || 0) * MARKSMANSHIP_BULLETS_PER_POINT;
-
-  const targetRank = getRankTitle(target.experience || 0);
-  b = Math.max(b, targetRank === 'Beggar' ? MIN_BULLETS_BEGGAR : MIN_BULLETS);
-
-  // The target's armor adds bullets on top, so it also helps at the minimum.
-  b = Math.round(b);
-  const bulletsWithoutArmor = b;
-  b = Math.round(b * (1 + getWornDefense(target) * ARMOR_BULLETS_PER_DEFENSE));
+  const { needed: b, withoutArmor: bulletsWithoutArmor } = getBulletsToKill(attacker, target, {
+    power: attacker.overallPower || 0,
+    marksmanship: attacker.marksmanship || 0,
+  });
 
   // Pay mobilizing cost
   await logTransaction(socket, -10000, 'Mobilizing for Kill', attacker, attackerDocRef);
@@ -319,6 +327,15 @@ async function runKillAttempt(db, socket, data, deps) {
   if (data.bullets >= b) {
     success = true;
     message = 'Kill successful! Target eliminated.';
+
+    // With the same bullets but no marksmanship, this kill would have failed
+    const { needed: withoutMarksmanship } = getBulletsToKill(attacker, target, {
+      power: attacker.weapon.power || 0,
+      marksmanship: 0,
+    });
+    if ((attacker.marksmanship || 0) > 0 && data.bullets < withoutMarksmanship) {
+      message += ' You only had enough bullets thanks to your Marksmanship.';
+    }
 
     // === DEATH LOGIC ===
     await markPlayerAsDead(db, target, targetEmail, data.target, io, deps.lootDecisionWindows);

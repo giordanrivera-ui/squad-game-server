@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'game_header.dart';
@@ -24,7 +25,7 @@ class BlackjackScreen extends StatefulWidget {
 class _BlackjackScreenState extends State<BlackjackScreen> {
   static final _money = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
 
-  // location, ownerName (null = no owner), isMine, balance (the most others can
+  // location, ownerName (null = no owner, never the real name), isMine, balance (the most others can
   // bet) and, for the owner only, inPlay. Null while loading.
   Map<String, dynamic>? _table;
 
@@ -346,6 +347,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
               time: widget.time,
               onMenuPressed: widget.onMenuPressed,
             ),
+            _buildTitle(),
             Expanded(
               child: Center(
                 child: SingleChildScrollView(
@@ -355,6 +357,26 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  // Same style as the title on the operations screen
+  Widget _buildTitle() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 20, 14, 10),
+      child: ValueListenableBuilder<Map<String, dynamic>>(
+        valueListenable: _headerStats,
+        builder: (context, stats, _) => RichText(
+          textAlign: TextAlign.center,
+          text: TextSpan(
+            children: [
+              TextSpan(text: 'Blackjack\n', style: GoogleFonts.bebasNeue(fontSize: 38, fontWeight: FontWeight.bold, color: const Color.fromARGB(211, 255, 255, 255), letterSpacing: 1.8)),
+              TextSpan(text: (stats['location'] ?? 'Unknown').toString().toUpperCase(), style: GoogleFonts.robotoCondensed(fontSize: 24, color: const Color.fromARGB(255, 165, 165, 165), fontWeight: FontWeight.w200, height: 0.95, letterSpacing: 2)),
+            ],
+          ),
         ),
       ),
     );
@@ -371,7 +393,7 @@ class _BlackjackScreenState extends State<BlackjackScreen> {
     final location = table['location'];
     if (table['isMine'] == true) return _buildMyTable(location, (table['balance'] as num? ?? 0).floor());
     if (table['ownerName'] != null) {
-      final owned = 'The blackjack table in $location is owned by ${table['ownerName']}.';
+      const owned = 'This table is owned by another player.';
       if ((table['balance'] as num? ?? 0) < 1) {
         return _message('$owned\n\nThe owner has no money in it right now, so you can\'t play here yet.');
       }

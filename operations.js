@@ -171,6 +171,7 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
   let message = "";
   let stolenWeapon = null;
   let epinephrine = null;
+  let thanksToMarksmanship = null;
   let bpc157 = null;
   let bulletsStolen = 0;
   let shouldDie = false;
@@ -274,6 +275,7 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
       message = lootResult.message;
       stolenWeapon = lootResult.stolenWeapon;
       epinephrine = lootResult.epinephrine;
+      thanksToMarksmanship = lootResult.thanksToMarksmanship;
       bpc157 = lootResult.bpc157;
     }
 
@@ -303,6 +305,7 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
     isCaught,
     stolenWeapon,
     epinephrine,
+    thanksToMarksmanship,
     bpc157,
     bulletsStolen,
     shouldDie,
@@ -725,6 +728,7 @@ opportunities.set(p.displayName, opportunityObj);
       prisonEndTime,
       stolenWeapon: outcome.stolenWeapon,
       epinephrine: outcome.epinephrine,
+      thanksToMarksmanship: outcome.thanksToMarksmanship || null,
       bpc157: outcome.bpc157,
       bulletsStolen: outcome.bulletsStolen,
       requiresDecision,

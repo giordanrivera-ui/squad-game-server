@@ -5,7 +5,7 @@ const { RANK, getRankIndex, checkRankTable, rowForRank } = require('./utils');
 // ==================== WEAPON STEAL CHANCE PER RANK ====================
 // Chance (0-1) that a successful op also steals a weapon, by rank. Rank XP
 // boundaries live in RANK_THRESHOLDS (utils.js); this table only says what
-// each rank gets. Players above 610 overall power get +2% on top.
+// each rank gets. High overall power adds a little on top (see below).
 const STEAL_CHANCE = checkRankTable({
   //                        weaponsStore barracks centralIssue armory
   'Beggar':               { weaponsStore: 0.22, barracks: 0.12, centralIssue: 0.05, armory: 0.04 },
@@ -26,6 +26,38 @@ const STEAL_CHANCE = checkRankTable({
   'General of the Army':  { weaponsStore: 0.82, barracks: 0.82, centralIssue: 0.57, armory: 0.52 },
   'Supreme Commander':    { weaponsStore: 0.89, barracks: 0.86, centralIssue: 0.61, armory: 0.56 },
 }, 'STEAL_CHANCE');
+
+// Extra steal chance (0-1) for overall power. Every step reached is added, so
+// 610 power gives 4% in total.
+const POWER_STEAL_BONUS = [
+  { power: 395, bonus: 0.02 },
+  { power: 610, bonus: 0.02 },
+];
+
+function getPowerStealBonus(overallPower) {
+  return POWER_STEAL_BONUS.reduce(
+    (total, step) => total + ((overallPower || 0) >= step.power ? step.bonus : 0), 0);
+}
+
+// Rolls whether a weapon is stolen. byMarksmanship: true if the same roll would
+// have failed with only the weapon's own power.
+function rollWeaponSteal(p, rankChance) {
+  const chanceAt = (power) => Math.min(1, rankChance + getPowerStealBonus(power));
+  const roll = Math.random();
+  const stolen = roll < chanceAt(p.overallPower);
+  return { stolen, byMarksmanship: stolen && roll >= chanceAt(p.weapon?.power) };
+}
+
+// ==================== EPINEPHRINE STEAL CHANCE ====================
+// Chance (0-100) to steal epinephrine from a laboratory. 0 in all other locations.
+const EPINEPHRINE_HIGH_POWER = 335;
+
+function getEpinephrineChance(location, overallPower) {
+  const highPower = (overallPower || 0) >= EPINEPHRINE_HIGH_POWER;
+  if (location === "Lónghǎi") return highPower ? 60 : 50; // 50 in actual
+  if (location === "Thornbury" || location === "Valleora" || location === "Sakuragawa") return highPower ? 48 : 35;
+  return 0;
+}
 
 // ==================== EPINEPHRINE QUALITY  ====================
 function getEpinephrineQuality(skill, intelligence) {
@@ -68,17 +100,15 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     let message = currentMessage;
     let stolenWeapon = null;
     let epinephrine = null;
+    // 'weapon' or 'epinephrine' if it was only stolen thanks to the power from marksmanship
+    let thanksToMarksmanship = null;
     let bpc157 = null;
 
     if (operation === "Loot weapons store") {
-        let stealChance = rowForRank(exp, STEAL_CHANCE).weaponsStore;
+        const steal = rollWeaponSteal(p, rowForRank(exp, STEAL_CHANCE).weaponsStore);
+        if (steal.byMarksmanship) thanksToMarksmanship = 'weapon';
 
-        // High power (+2% steal chance)
-        if ((p.overallPower || 0) > 610) {
-          stealChance = Math.min(1, stealChance + 0.02);
-        }
-
-        if (Math.random() < stealChance) {
+        if (steal.stolen) {
             let knifeThreshold = 30, batThreshold = 55, macheteThreshold = 75, maulThreshold = 95;
 
             if (rank >= RANK['Corporal']) { knifeThreshold = 20; batThreshold = 45; macheteThreshold = 70; maulThreshold = 93; }
@@ -103,14 +133,10 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     }
 
     if (operation === "Attack military barracks") {
-        let stealChance = rowForRank(exp, STEAL_CHANCE).barracks;
+        const steal = rollWeaponSteal(p, rowForRank(exp, STEAL_CHANCE).barracks);
+        if (steal.byMarksmanship) thanksToMarksmanship = 'weapon';
 
-        // High power (+2% steal chance)
-        if ((p.overallPower || 0) > 610) {
-          stealChance = Math.min(1, stealChance + 0.02);
-        }
-
-        if (Math.random() < stealChance) {
+        if (steal.stolen) {
             const isEichenwald = p.location === "Eichenwald";
             let glockThreshold, remingtonThreshold, waltherThreshold, mossbergThreshold, mp5Threshold, ump5Threshold;
 
@@ -173,18 +199,12 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
 
   // ==================== EPINEPHRINE (location-restricted + overallPower bonus) ====================
   if (operation === "Storm a laboratory") {
-    const location = p.location;
-    const highPower = (p.overallPower || 0) >= 335;
-    let epinephrineChance = 0;
+    const roll = Math.random() * 100;
 
-    if (location === "Lónghǎi") {
-      epinephrineChance = highPower ? 60 : 50; // 50 in actual
-    } else if (location === "Thornbury" || location === "Valleora" || location === "Sakuragawa") {
-      epinephrineChance = highPower ? 48 : 35;
-    }
-    // All other locations: chance stays 0 → no epinephrine
+    if (roll < getEpinephrineChance(p.location, p.overallPower)) {
+      // The same roll would have failed with only the weapon's own power
+      if (roll >= getEpinephrineChance(p.location, p.weapon?.power)) thanksToMarksmanship = 'epinephrine';
 
-    if (epinephrineChance > 0 && Math.random() * 100 < epinephrineChance) {
       const quality = getEpinephrineQuality(p.skill, p.intelligence || 0);
 
       epinephrine = {
@@ -226,14 +246,10 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
   }
 
   if (operation === "Attack central issue facility") {
-    let stealChance = rowForRank(exp, STEAL_CHANCE).centralIssue;
+    const steal = rollWeaponSteal(p, rowForRank(exp, STEAL_CHANCE).centralIssue);
+    if (steal.byMarksmanship) thanksToMarksmanship = 'weapon';
 
-        // High power (+2% steal chance)
-        if ((p.overallPower || 0) > 610) {
-          stealChance = Math.min(1, stealChance + 0.02);
-        }
-
-        if (Math.random() < stealChance) {
+        if (steal.stolen) {
         const isVostokgrad = p.location === "Vostokgrad";
         // Thresholds are cumulative; the SCAR-16 takes whatever is left up to 100.
         // The M16A4 is no longer stolen here (it still drops from "Strike an armory").
@@ -293,14 +309,10 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
   }
 
   if (operation === "Strike an armory") {
-    let stealChance = rowForRank(exp, STEAL_CHANCE).armory;
+    const steal = rollWeaponSteal(p, rowForRank(exp, STEAL_CHANCE).armory);
+    if (steal.byMarksmanship) thanksToMarksmanship = 'weapon';
 
-        // High power (+2% steal chance)
-        if ((p.overallPower || 0) > 610) {
-          stealChance = Math.min(1, stealChance + 0.02);
-        }
-
-        if (Math.random() < stealChance) {
+        if (steal.stolen) {
         // Thresholds are cumulative. The XM7 can only be stolen in Riverstone;
         // everywhere else the M16A4 takes whatever is left up to 100.
         const isRiverstone = p.location === "Riverstone";
@@ -354,6 +366,7 @@ function applySuccessLoot(p, operation, exp, currentMessage) {
     message,
     stolenWeapon,
     epinephrine,
+    thanksToMarksmanship,
     bpc157
   };
 }

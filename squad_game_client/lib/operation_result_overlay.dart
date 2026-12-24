@@ -12,6 +12,8 @@ class OperationResultOverlay extends StatefulWidget {
   final Map<String, dynamic>? stolenWeapon;
   final Map<String, dynamic>? stolenVehicle;
   final Map<String, dynamic>? epinephrine;
+  // 'epinephrine', 'weapon' or 'fight' if it would have failed without marksmanship
+  final String? thanksToMarksmanship;
   final Map<String, dynamic>? bpc157;
   final int bulletsStolen;
   final bool failed; // lost a fight or failed to steal the motorbike: red, and no cash line
@@ -27,6 +29,7 @@ class OperationResultOverlay extends StatefulWidget {
     this.stolenWeapon,
     this.stolenVehicle,
     this.epinephrine,
+    this.thanksToMarksmanship,
     this.bpc157,
     this.bulletsStolen = 0,
     this.failed = false,
@@ -163,6 +166,13 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
     final bool hasBpc157 = widget.bpc157 != null;
     final bool hasBullets = widget.bulletsStolen > 0;
 
+    final String? marksmanshipText = switch (widget.thanksToMarksmanship) {
+      'epinephrine' => 'That was close! You only got the epinephrine thanks to your Marksmanship.',
+      'weapon' => 'That was close! You only got the weapon thanks to your Marksmanship.',
+      'fight' => 'That was close! You only beat the guard thanks to your Marksmanship.',
+      _ => null,
+    };
+
     // Use the pre-computed message (no more random switching)
     final String displayMessage = _displayMessage ?? widget.message;
 
@@ -174,7 +184,10 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
           children: [
             Container(color: Colors.black.withOpacity(0.88)),
 
-            Center(
+            // Leaves room at the bottom for "Tap anywhere to continue"
+            Container(
+              alignment: Alignment.center,
+              padding: MediaQuery.paddingOf(context) + const EdgeInsets.only(bottom: 44),
               child: ScaleTransition(
                 scale: _scaleAnimation,
                 child: FadeTransition(
@@ -276,6 +289,11 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                                 final weaponName = widget.stolenWeapon!['name'] as String;
                                 final bulletWord = widget.bulletsStolen > 1 ? 'Bullets' : 'Bullet';
                                 headerText = '$weaponName and $bulletWord Acquired';
+                              } else if (hasEpinephrine && hasBpc157) {
+                                final bulletWord = widget.bulletsStolen > 1 ? 'Bullets' : 'Bullet';
+                                headerText = hasBullets
+                                    ? 'Epinephrine, BPC-157 and $bulletWord Acquired'
+                                    : 'Epinephrine and BPC-157 Acquired';
                               } else if (hasEpinephrine && hasBullets) {
                                 final quality = widget.epinephrine!['quality'];
                                 final bulletWord = widget.bulletsStolen > 1 ? 'Bullets' : 'Bullet';
@@ -311,9 +329,9 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
 
                           const SizedBox(height: 16),
 
-                          // Images Layout (horizontally scrollable)
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
+                          // Images Layout (shrinks if it doesn't fit, so all loot is visible)
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
@@ -347,7 +365,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                               ],
 
                               if (hasStolenWeapon && hasBullets) const SizedBox(width: 0),
-                              if (hasEpinephrine && hasBullets) const SizedBox(width: 32),
+                              if (hasEpinephrine && hasBullets && !hasBpc157) const SizedBox(width: 32),
 
                               // Epinephrine
                               if (hasEpinephrine) ...[
@@ -371,7 +389,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
 
                               // BPC-157
                               if (hasBpc157) ...[
-                                if (hasStolenWeapon || hasEpinephrine || hasBullets) const SizedBox(width: 32),
+                                if (hasStolenWeapon || hasEpinephrine) const SizedBox(width: 32),
                                 Column(
                                   children: [
                                     Image.asset(
@@ -392,7 +410,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
 
                               // Bullets
                               if (hasBullets) ...[
-                                if (hasStolenWeapon || hasEpinephrine) const SizedBox(width: 32),
+                                if (hasStolenWeapon || hasEpinephrine || hasBpc157) const SizedBox(width: 32),
                                 Transform.translate(
                                   offset: Offset(0, -8),
                                   child: Stack(
@@ -434,6 +452,22 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
                             ],
                             ),
                           ),
+
+                          if (marksmanshipText != null) ...[
+                            const SizedBox(height: 16),
+                            Row(
+                              children: [
+                                Image.asset('assets/icon-marksmanship.png', width: 32, height: 32),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    marksmanshipText,
+                                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white, height: 1.3),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ],
                     )),
@@ -462,7 +496,7 @@ class _OperationResultOverlayState extends State<OperationResultOverlay>
 
             if (_showTapHint)
               Positioned(
-                bottom: 60,
+                bottom: MediaQuery.paddingOf(context).bottom + 14,
                 left: 0,
                 right: 0,
                 child: Center(

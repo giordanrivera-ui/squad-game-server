@@ -18,6 +18,18 @@ class AttributeBars extends StatefulWidget {
 class _AttributeBarsState extends State<AttributeBars> {
   static const _maxPoints = 48;
 
+  // What the points do. The numbers come from the server; if they change there,
+  // change them here too:
+  //   intelligence: getEpinephrineQuality (operations_success_loot.js)
+  //   skill:        the cooldown reduction in operations.js
+  //   marksmanship: recalculateOverallPower (server.js) and
+  //                 MARKSMANSHIP_BULLETS_PER_POINT (combat.js)
+  static const _descriptions = {
+    'intelligence': 'Better Epinephrine and BPC-157 loot at 3, 6 and 9 points, if Skill is as high',
+    'skill': 'Each point: 0.5s shorter regular op cooldowns',
+    'marksmanship': 'Each point: +1% weapon power, 0.6% fewer bullets to kill',
+  };
+
   final _energyKey = GlobalKey<EnergyTransferState>();
   final _tipKeys = {for (final a in ['intelligence', 'skill', 'marksmanship']) a: GlobalKey()};
 
@@ -110,7 +122,9 @@ class _AttributeBarsState extends State<AttributeBars> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white)),
-              const SizedBox(height: 4),
+              const SizedBox(height: 2),
+              Text(_descriptions[attribute]!, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+              const SizedBox(height: 6),
               Stack(
                 children: [
                   TweenAnimationBuilder<double>(

@@ -24,7 +24,7 @@ const { BlackjackError, tableRef, gameRef, gameView, startGame, continueGame, re
 // A table without an owner.
 const NO_OWNER = { ownerEmail: null, ownerName: null, claimedAt: null, balance: 0, reserved: 0, maxBet: null };
 
-// The table where the player is now. Never contains the owner's email address.
+// The table where the player is now. Never says who the owner is.
 async function getTable(db, email) {
   const pDoc = await db.collection('players').doc(email).get();
   const location = pDoc.data()?.location;
@@ -34,7 +34,8 @@ async function getTable(db, email) {
   const isMine = table?.ownerEmail === email;
   return {
     location,
-    ownerName: table?.ownerEmail ? table.ownerName : null,
+    // Only tells the app that there is an owner. The real name stays on the server.
+    ownerName: table?.ownerEmail ? 'another player' : null,
     isMine,
     // The owner's money. Others can bet up to this, or up to maxBet if that is lower.
     balance: table?.ownerEmail ? table.balance || 0 : 0,
