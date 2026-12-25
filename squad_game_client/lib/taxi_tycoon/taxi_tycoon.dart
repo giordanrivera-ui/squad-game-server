@@ -7,6 +7,15 @@ import '../game_header.dart';
 import '../constants.dart';
 import 'dart:async';
 
+/// Whether this driver is on a contract with this vehicle. Several drivers can
+/// have the same name, so the id decides. Only very old data has no id.
+bool isDriverOf(Map driver, Map vehicle) {
+  final id = vehicle['assignedDriverId'];
+  if (id != null) return id == driver['driverId'];
+  final name = vehicle['assignedDriverName'];
+  return name != null && name == driver['name'];
+}
+
 class TaxiTycoonScreen extends StatefulWidget {
   const TaxiTycoonScreen({super.key});
 
@@ -83,17 +92,11 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
     final fleet =
         SocketService().statsNotifier.value['taxiFleet'] as List<dynamic>? ??
             [];
-    return fleet.any((v) {
-      final vehicle = v as Map<String, dynamic>;
-      return (driver['driverId'] != null &&
-              vehicle['assignedDriverId'] == driver['driverId']) ||
-          (driver['driverId'] == null &&
-              vehicle['assignedDriverName'] == driver['name']);
-    });
+    return fleet.any((v) => isDriverOf(driver, v as Map));
   }
 
-  void _unassignSelectedDriver(String driverName) {
-    SocketService().unassignDriverFromVehicle(driverName);
+  void _unassignSelectedDriver(Map<String, dynamic> driver) {
+    SocketService().unassignDriverFromVehicle(driver);
     _clearDriverSelection();
   }
 
@@ -167,10 +170,7 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: selectedDrivers.map((driver) {
-              final bool isAssigned = fleet.any((v) {
-                final vehicle = v as Map<String, dynamic>;
-                return vehicle['assignedDriverName'] == driver['name'];
-              });
+              final bool isAssigned = fleet.any((v) => isDriverOf(driver, v as Map));
 
               return ListTile(
                 leading: const Icon(Icons.person, color: Colors.purple),
@@ -292,18 +292,10 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
                                       .value['taxiFleet'] as List<dynamic>? ??
                                   [];
 
-                              bool isAssigned = fleet.any((v) {
-                                final vehicle = v as Map<String, dynamic>;
-                                return (driver['driverId'] != null &&
-                                        vehicle['assignedDriverId'] ==
-                                            driver['driverId']) ||
-                                    (driver['driverId'] == null &&
-                                        vehicle['assignedDriverName'] ==
-                                            driver['name']);
-                              });
+                              final bool isAssigned = fleet.any((v) => isDriverOf(driver, v as Map));
 
                               if (isAssigned) {
-                                _unassignSelectedDriver(driver['name']);
+                                _unassignSelectedDriver(driver);
                               } else {
                                 showDialog(
                                   context: context,
@@ -380,15 +372,7 @@ class _TaxiTycoonScreenState extends State<TaxiTycoonScreen> {
 
                       for (final v in fleet) {
                         final vehicle = v as Map<String, dynamic>;
-                        final bool matches =
-                            (d['driverId'] != null &&
-                                    vehicle['assignedDriverId'] ==
-                                        d['driverId']) ||
-                                (d['driverId'] == null &&
-                                    vehicle['assignedDriverName'] ==
-                                        d['name']);
-
-                        if (matches) {
+                        if (isDriverOf(d, vehicle)) {
                           assignedVehicleName = vehicle['name'];
                           assignedVehicle = vehicle;
                           break;

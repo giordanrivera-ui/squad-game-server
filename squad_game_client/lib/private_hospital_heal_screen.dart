@@ -77,6 +77,8 @@ class _PrivateHospitalHealScreenState extends State<PrivateHospitalHealScreen> {
         final location = freshHospital['location'] ?? 'Unknown';
         final bool isOfferingHealing = freshHospital['offerInjuryHealing'] == true;
 
+        // Owners use their own hospital for free (the server decides this too)
+        final bool isOwnHospital = SocketService().ownsHospital(freshHospital);
         final int healCost = (freshHospital['customHealCost'] as num?)?.toInt() ?? 50;
         final int healingDurationMs = (freshHospital['customHealingDuration'] as num?)?.toInt() ?? 240000;
         final String formattedDuration = _formatDuration(healingDurationMs);
@@ -108,7 +110,7 @@ class _PrivateHospitalHealScreenState extends State<PrivateHospitalHealScreen> {
             final bool canHeal = !isHealing &&
                 !isDead &&
                 health < maxHealth &&
-                balance >= healCost &&
+                (isOwnHospital || balance >= healCost) &&
                 isOfferingHealing;
 
             return Scaffold(
@@ -152,9 +154,13 @@ class _PrivateHospitalHealScreenState extends State<PrivateHospitalHealScreen> {
                         iconColor: Colors.green,
                         title: 'Injury Healing',
                         subtitle: 'Fully restore your health',
-                        costText: '\$$healCost  •  Paid to owner',
+                        costText: isOwnHospital ? 'Free at your own hospital' : '\$$healCost  •  Paid to owner',
                         durationText: 'Healing Time: $formattedDuration',
-                        buttonText: _isHealingRequested ? 'Requesting...' : 'Start Healing for \$$healCost',
+                        buttonText: _isHealingRequested
+                            ? 'Requesting...'
+                            : isOwnHospital
+                                ? 'Start Healing for Free'
+                                : 'Start Healing for \$$healCost',
                         buttonColor: canHeal ? Colors.green : Colors.grey,
                         onTap: (canHeal && !_isHealingRequested)
                             ? () {
@@ -178,9 +184,9 @@ class _PrivateHospitalHealScreenState extends State<PrivateHospitalHealScreen> {
                           iconColor: Colors.amber,
                           title: 'Enhanced Stamina',
                           subtitle: "Reduces regular operation cooldowns by 3 to 7 seconds, depending on the hospital's epinephrine",
-                          costText: '\$$staminaCost  •  Paid to owner',
+                          costText: isOwnHospital ? 'Free at your own hospital' : '\$$staminaCost  •  Paid to owner',
                           durationText: 'Duration: 5 minutes',
-                          buttonText: 'Purchase Enhanced Stamina',
+                          buttonText: isOwnHospital ? 'Use Enhanced Stamina' : 'Purchase Enhanced Stamina',
                           buttonColor: Colors.amber,
                           onTap: () {
                             SocketService().socket?.emit('purchase-enhanced-stamina', {

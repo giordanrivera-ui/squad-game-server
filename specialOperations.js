@@ -1,6 +1,6 @@
 const admin = require('firebase-admin');
 const crypto = require('crypto');
-const { getRankTitle, prepareForClient, addExperienceAndGrantPoints, isItemFrozen } = require('./utils.js');
+const { getRankTitle, prepareForClient, addExperienceAndGrantPoints, isItemFrozen, getAvailableBalance, frozenMoneyNote } = require('./utils.js');
 const { weaponTemplates } = require('./weapons.js');
 const { armorTemplates } = require('./armor.js');
 const { markPlayerAsDead } = require('./combat.js');
@@ -364,10 +364,10 @@ async function handleInitiateSpecialOp(db, socket, data, logTransaction) {
   }
 
   const cost = 100;
-  if ((p.balance || 0) < cost) {
+  if (getAvailableBalance(p) < cost) {
     socket.emit('special-op-initiated', { 
       success: false, 
-      message: 'Not enough money to initiate this special operation ($100 required).' 
+      message: `Not enough money to initiate this special operation ($100 required)${frozenMoneyNote(p, cost)}.` 
     });
     return;
   }
@@ -384,14 +384,30 @@ async function handleInitiateSpecialOp(db, socket, data, logTransaction) {
     p.crewLeaderBonus
   );
 
-  // Deduct cost
-  await logTransaction(socket, -cost, `Initiated Special Operation: ${data.operation}`, p, docRef);
+  // Deduct cost, with a fresh look at the player. Only these fields are saved, so it
+  // can't undo something they do at the same moment (like moving a vehicle).
+  const before = await db.runTransaction(async (t) => {
+    const fresh = (await t.get(docRef)).data();
+    if (!fresh || fresh.activeSpecialOperationParty || getAvailableBalance(fresh) < cost) return null;
+    t.update(docRef, {
+      balance: fresh.balance - cost,
+      activeSpecialOperation: data.operation,          // backward compatibility
+      activeSpecialOperationParty: party,              // new full tracking
+    });
+    return fresh;
+  });
+  if (!before) {
+    socket.emit('special-op-initiated', { success: false, message: 'Could not start the special operation. Please try again.' });
+    return;
+  }
+  await logTransaction(socket, -cost, `Initiated Special Operation: ${data.operation}`, before, docRef);
+  p = {
+    ...before,
+    balance: before.balance - cost,
+    activeSpecialOperation: data.operation,
+    activeSpecialOperationParty: party,
+  };
 
-  p.balance -= cost;
-  p.activeSpecialOperation = data.operation;           // backward compatibility
-  p.activeSpecialOperationParty = party;               // new full tracking
-
-  await docRef.set(p);
   socket.emit('update-stats', prepareForClient(p));
 
   socket.emit('special-op-initiated', { 
@@ -845,78 +861,79 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
     return;
   }
 
+  // In a transaction, so it can't put back an item that is moved at the same moment.
   const docRef = db.collection('players').doc(email);
-  const doc = await docRef.get();
-  if (!doc.exists) return;
+  const assigned = await db.runTransaction(async (t) => {
+    const doc = await t.get(docRef);
+    if (!doc.exists) return null;
 
-  let p = doc.data();
-  if (!p.activeSpecialOperationParty) {
-    socket.emit('error', { message: 'You are not in a special operation.' });
-    return;
-  }
+    const p = doc.data();
+    const refuse = (message) => ({ refused: message });
+    if (!p.activeSpecialOperationParty) return refuse('You are not in a special operation.');
 
-  const party = p.activeSpecialOperationParty;
-  const position = data.position;
+    const party = p.activeSpecialOperationParty;
+    const position = data.position;
 
-  // Only the Operation Leader arms the crew (the app only lets the leader tap
-  // positions; this enforces it for anyone sending the event directly).
-  if (party.leaderEmail !== email) {
-    socket.emit('error', { message: '❌ Only the Operation Leader can assign weapons.' });
-    console.log(`[SPECIAL-OP] Non-leader ${p.displayName || email} tried to assign a weapon — blocked`);
-    return;
-  }
-
-  // Check position actually exists and is occupied by someone (including self)
-  if (!party.positions[position]) {
-    socket.emit('error', { message: 'Invalid position.' });
-    return;
-  }
-
-  // Find and remove weapon from inventory
-  const weaponToAssign = data.weapon;
-  const isWanted = (i) =>
-    i.name === weaponToAssign.name &&
-    i.type === 'weapon' &&
-    i.power === weaponToAssign.power;
-  const index = p.inventory.findIndex(i => isWanted(i) && !isItemFrozen(i));
-
-  if (index === -1) {
-    socket.emit('error', {
-      message: p.inventory.some(isWanted)
-        ? 'You cannot use a weapon stolen from a recent crime yet.'
-        : 'Weapon not found in inventory.'
-    });
-    return;
-  }
-
-  // === MOVE WEAPON TO PARTY ===
-  const removedWeapon = p.inventory.splice(index, 1)[0];
-
-  // ==================== RETURN OLD WEAPON TO ITS OWNER ====================
-  // The replaced weapon goes back to whoever supplied it (older parties without
-  // suppliedBy fall back to the leader), never to whoever replaced it.
-  const existingWeapon = party.positions[position].weapon;
-  let returnToOtherPlayer = null; // { ownerEmail, weapon } when the owner isn't the leader
-  if (existingWeapon) {
-    const { suppliedBy, ...returnedWeapon } = existingWeapon;
-    const ownerEmail = suppliedBy || email;
-    if (ownerEmail === email) {
-      p.inventory.push(returnedWeapon);
-      console.log(`[SPECIAL-OP] Returned old weapon "${existingWeapon.name}" to ${p.displayName}'s inventory`);
-    } else {
-      returnToOtherPlayer = { ownerEmail, weapon: returnedWeapon };
+    // Only the Operation Leader arms the crew (the app only lets the leader tap
+    // positions; this enforces it for anyone sending the event directly).
+    if (party.leaderEmail !== email) {
+      console.log(`[SPECIAL-OP] Non-leader ${p.displayName || email} tried to assign a weapon — blocked`);
+      return refuse('❌ Only the Operation Leader can assign weapons.');
     }
+
+    // Check position actually exists and is occupied by someone (including self)
+    if (!party.positions[position]) return refuse('Invalid position.');
+
+    // Find and remove weapon from inventory
+    const weaponToAssign = data.weapon;
+    const isWanted = (i) =>
+      i.name === weaponToAssign.name &&
+      i.type === 'weapon' &&
+      i.power === weaponToAssign.power;
+    const index = p.inventory.findIndex(i => isWanted(i) && !isItemFrozen(i));
+
+    if (index === -1) {
+      return refuse(p.inventory.some(isWanted)
+        ? 'You cannot use a weapon stolen from a recent crime yet.'
+        : 'Weapon not found in inventory.');
+    }
+
+    // === MOVE WEAPON TO PARTY ===
+    const removedWeapon = p.inventory.splice(index, 1)[0];
+
+    // ==================== RETURN OLD WEAPON TO ITS OWNER ====================
+    // The replaced weapon goes back to whoever supplied it (older parties without
+    // suppliedBy fall back to the leader), never to whoever replaced it.
+    const existingWeapon = party.positions[position].weapon;
+    let returnToOtherPlayer = null; // { ownerEmail, weapon } when the owner isn't the leader
+    if (existingWeapon) {
+      const { suppliedBy, ...returnedWeapon } = existingWeapon;
+      const ownerEmail = suppliedBy || email;
+      if (ownerEmail === email) {
+        p.inventory.push(returnedWeapon);
+        console.log(`[SPECIAL-OP] Returned old weapon "${existingWeapon.name}" to ${p.displayName}'s inventory`);
+      } else {
+        returnToOtherPlayer = { ownerEmail, weapon: returnedWeapon };
+      }
+    }
+    // =====================================================================
+
+    // Store full weapon object inside the position, remembering who supplied it
+    // so it can be handed back after the operation is executed.
+    party.positions[position].weapon = { ...removedWeapon, suppliedBy: email };
+
+    party.overallPower = calculatePartyOverallPower(party);
+
+    // === SAVE LEADER'S INVENTORY FIRST ===
+    t.update(docRef, { inventory: p.inventory, activeSpecialOperationParty: party });
+    return { p, party, position, removedWeapon, returnToOtherPlayer };
+  });
+  if (!assigned) return;
+  if (assigned.refused) {
+    socket.emit('error', { message: assigned.refused });
+    return;
   }
-  // =====================================================================
-
-  // Store full weapon object inside the position, remembering who supplied it
-  // so it can be handed back after the operation is executed.
-  party.positions[position].weapon = { ...removedWeapon, suppliedBy: email };
-
-  party.overallPower = calculatePartyOverallPower(party);
-
-  // === SAVE LEADER'S INVENTORY FIRST ===
-  await docRef.set(p);
+  const { p, party, position, removedWeapon, returnToOtherPlayer } = assigned;
 
   // Hand a replaced weapon back to its owner when that's someone else.
   if (returnToOtherPlayer) {

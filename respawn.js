@@ -2,8 +2,9 @@ const admin = require('firebase-admin');
 const { prepareForClient } = require('./utils');
 const { taxiService } = require('./taxi/application/TaxiService');
 const { stopBountyRefunds } = require('./bounties');
+const { removeDeadPlayer } = require('./squads.js');
 
-function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cleanupJusticeDecisionsForDeadCriminal }) {
+function registerRespawnHandler(socket, { db, io, normalLocations, getRankTitle, cleanupJusticeDecisionsForDeadCriminal }) {
   
   socket.on('respawn', async () => {
     const email = socket.data.email;
@@ -52,6 +53,9 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         console.error('[RESPAWN] Error clearing taxi business:', err);
       }
 
+      // Same for their squad, so the new character has no access to its bank
+      await removeDeadPlayer(db, email, io);
+
       // Bounties of the old character must not pay out to the new one
       await stopBountyRefunds(db, email);
 
@@ -66,9 +70,10 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
       // Reset player to default state
       const randomLocation = normalLocations[Math.floor(Math.random() * normalLocations.length)];
 
-      p = {
-        ...p,
+      // The bunker (bunker.js) is not in this list, so it goes to the new character
+      const newLife = {
         balance: 0,
+        squadId: null,
         health: 100,
         maxHealth: 100,
         bullets: 0,
@@ -143,15 +148,18 @@ function registerRespawnHandler(socket, { db, normalLocations, getRankTitle, cle
         propertyIncomeTicks: [],
       };
 
-      p.rank = getRankTitle(0);
+      newLife.rank = getRankTitle(0);
 
-      // Prevent invalid display name
-      if (p.displayName && (p.displayName.length > 22 || ['.', '/', '\\'].includes(p.displayName[0]))) {
-        p.displayName = null;
-      }
-
-      await docRef.set(p);
-      socket.emit('update-stats', prepareForClient(p));
+      // With a fresh look at the player: a second 'respawn' that finishes late must not
+      // reset the new character, or put back what they already took out of the bunker.
+      const player = await db.runTransaction(async (t) => {
+        const fresh = (await t.get(docRef)).data();
+        if (!fresh?.dead) return null;
+        const reborn = { ...fresh, ...newLife };
+        t.set(docRef, reborn);
+        return reborn;
+      });
+      if (player) socket.emit('update-stats', prepareForClient(player));
     }
   });
 }

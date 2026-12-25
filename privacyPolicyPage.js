@@ -7,59 +7,25 @@
  * The policy must match what the game really does. If you collect something new,
  * add a new service, or change how ads work, update the text AND the date below
  * (and the Data safety form in Play Console).
- *
- * Settings on Render (Environment):
- *   PRIVACY_CONTACT_EMAIL   public address for privacy questions. Without it, the
- *                           page points to the contact details on Google Play.
- *   PRIVACY_DEVELOPER_NAME  optional: the developer name shown on Google Play.
+ * The look, the contact email and the developer name are in legalPage.js.
  */
 
-const LAST_UPDATED = '24 December 2026';
-const MINIMUM_AGE = 13;
+const { MINIMUM_AGE, contactHtml, developerName, registerLegalPage } = require('./legalPage');
 
-const escapeHtml = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const LAST_UPDATED = '25 December 2026';
 
-function contactHtml() {
-  const email = (process.env.PRIVACY_CONTACT_EMAIL || '').trim();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return 'Use the developer contact details on the Squad Game page on Google Play.';
-  }
-  return `Email us at <a href="mailto:${escapeHtml(email)}">${escapeHtml(email)}</a>.`;
-}
-
-function buildPage() {
-  const developer = escapeHtml((process.env.PRIVACY_DEVELOPER_NAME || '').trim());
-  const contact = contactHtml();
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Squad Game Privacy Policy</title>
-<style>
-  body { margin: 0; padding: 24px 16px 48px; background: #121212; color: #eee; font: 16px/1.6 system-ui, sans-serif; overflow-wrap: break-word; }
-  main { max-width: 680px; margin: 0 auto; }
-  h1 { font-size: 28px; line-height: 1.2; margin-bottom: 4px; }
-  h2 { font-size: 20px; margin: 32px 0 8px; }
-  ul { margin: 8px 0; padding-left: 22px; }
-  li { margin-bottom: 6px; }
-  a { color: #ffb74d; }
-  a:focus-visible { outline: 3px solid #ff9800; outline-offset: 2px; }
-  .date { color: #bbb; margin-top: 0; }
-</style>
-</head>
-<body>
-<main>
-  <h1>Squad Game Privacy Policy</h1>
-  <p class="date">Last updated: ${LAST_UPDATED}</p>
+const buildBody = () => {
+  const developer = developerName();
+  return `
   <p>This policy explains what data the online game Squad Game${developer ? `, made by ${developer},` : ''} collects, why, who receives it and how you can delete it. "We" means the developer of Squad Game.</p>
 
   <h2>What we collect</h2>
   <ul>
-    <li><b>Account:</b> your email address, a user ID and your password. Google Firebase handles your password; we can't see it.</li>
+    <li><b>Account:</b> your email address, a user ID and your password. Google Firebase handles your password; we can't see it. We also save when you agreed to our <a href="/terms">Terms of Use</a>.</li>
     <li><b>Profile:</b> your character name and, if you add one, a profile photo. The photo is stored as you upload it, including any details saved inside the file, such as where it was taken.</li>
     <li><b>Game activity:</b> your progress, items, money, history and other actions in the game. All money in Squad Game is game money.</li>
-    <li><b>Messages:</b> private messages are saved in the inboxes of the sender and the receiver. Public chat is sent to everyone who is online and isn't saved on our server.</li>
+    <li><b>Messages:</b> private messages are saved in the inboxes of the sender and the receiver. Public chat is sent to the players who are online. Our server only remembers the latest messages for a short time, so they can be checked if someone reports them.</li>
+    <li><b>Reports and blocks:</b> if you report a player, we save the report with both players' names and email addresses, the reported player's photo and recent messages. For a private chat, that includes the latest messages between the two of you. We also save which players you blocked. Other players can't see who reported or blocked them.</li>
     <li><b>Notifications:</b> a code that lets us send notifications to your device.</li>
     <li><b>Rewarded ads:</b> which ad rewards you claimed and when, so they can't be claimed twice.</li>
     <li><b>Technical data:</b> your IP address and basic connection and device details, which are sent whenever you use the app, and server logs, which can include your email address and character name.</li>
@@ -107,6 +73,7 @@ function buildPage() {
   <ul>
     <li>Your character names, without your email, so nobody else can use them</li>
     <li>Messages you sent, in the inboxes of the players you sent them to</li>
+    <li>Reports about you or made by you, without your email</li>
     <li>Mentions of your character name in other players' histories</li>
     <li>Money you put in a squad bank</li>
     <li>Profiles of some older characters that were killed by other players, because they weren't linked to an account. Contact us with the character name to have one removed.</li>
@@ -122,21 +89,11 @@ function buildPage() {
   <p>If this policy changes, we will update this page and the date at the top.</p>
 
   <h2>Contact</h2>
-  <p>For questions about your privacy or your data: ${contact}</p>
-</main>
-</body>
-</html>`;
-}
+  <p>For questions about your privacy or your data: ${contactHtml()}</p>`;
+};
 
 function registerPrivacyPolicyPage(app) {
-  const page = buildPage();
-  app.get('/privacy-policy', (req, res) => {
-    res.set({
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-      'X-Content-Type-Options': 'nosniff',
-    });
-    res.type('html').send(page);
-  });
+  registerLegalPage(app, '/privacy-policy', { title: 'Squad Game Privacy Policy', lastUpdated: LAST_UPDATED, body: buildBody() });
 }
 
 module.exports = { registerPrivacyPolicyPage };

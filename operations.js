@@ -718,7 +718,8 @@ opportunities.set(p.displayName, opportunityObj);
     if (!outcome.isCaught && outcome.money > 0) {
       // Pass the full player so hasAdvancedBookkeeping can see completedCourses
       // and include a timestamp for Advanced Bookkeeping players.
-      await logTransaction(socket, outcome.money, operation, p, docRef);
+      // The money is already in p.balance, so take it off to get the balance before.
+      await logTransaction(socket, outcome.money, operation, { ...p, balance: p.balance - outcome.money }, docRef);
     }
 
     // Getting caught or dying never leads to a decision

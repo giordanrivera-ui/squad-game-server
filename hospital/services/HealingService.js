@@ -331,6 +331,10 @@ class HealingService {
 
     if (!patientEmail || !hospitalDocId || !ownerEmail) return;
 
+    // Owners use their own hospital for free. No money may move: the patient and
+    // the owner are the same record, so saving both balances would create money.
+    const isOwnHospital = patientEmail === ownerEmail;
+
     const patientRef = db.collection('players').doc(patientEmail);
     const ownerRef = db.collection('players').doc(ownerEmail);
     const hospitalRef = db.collection('hospitals').doc(hospitalDocId);
@@ -419,6 +423,11 @@ class HealingService {
         actualHealCost = healCost;
         actualDurationMs = healingDuration;
 
+        if (isOwnHospital) {
+          transaction.update(patientRef, { healingEndTime: Date.now() + healingDuration });
+          return;
+        }
+
         const ownerDoc = await transaction.get(ownerRef);
         if (!ownerDoc.exists) return;
 
@@ -460,15 +469,17 @@ class HealingService {
       // ===== AFTER successful transaction =====
 
       // Buffer the owner's history entry
-      bufferHospitalIncome(
-        db,
-        ownerEmail,
-        actualHealCost,
-        `Private Hospital Healing Fee ($${actualHealCost})`,
-        hospitalDocId,
-        onlineSockets,
-        capturedOwnerBalance
-      );
+      if (!isOwnHospital) {
+        bufferHospitalIncome(
+          db,
+          ownerEmail,
+          actualHealCost,
+          `Private Hospital Healing Fee ($${actualHealCost})`,
+          hospitalDocId,
+          onlineSockets,
+          capturedOwnerBalance
+        );
+      }
 
       // Notify patient
       const durationMinutes = Math.floor(actualDurationMs / 60000);
@@ -479,6 +490,17 @@ class HealingService {
 
       const freshPatient = await patientRef.get();
       const patientData = freshPatient.data();
+
+      if (isOwnHospital) {
+        socket.emit('update-stats', prepareForClient(patientData));
+        socket.emit('heal-result', {
+          success: true,
+          message: `Healing started for free at your own hospital (${durationText})`
+        });
+        console.log(`[PRIVATE HEAL] ${patientEmail} healed for free at their own hospital — duration: ${actualDurationMs}ms`);
+        return;
+      }
+
       const txPayload = {
         amount: -actualHealCost,
         description: `Healed at Private Hospital ($${actualHealCost})`,
@@ -574,6 +596,10 @@ class HealingService {
 
     if (!patientEmail || !hospitalDocId || !ownerEmail) return;
 
+    // Owners use their own hospital for free. No money may move: the patient and
+    // the owner are the same record, so saving both balances would create money.
+    const isOwnHospital = patientEmail === ownerEmail;
+
     const patientRef = db.collection('players').doc(patientEmail);
     const ownerRef = db.collection('players').doc(ownerEmail);
     const hospitalRef = db.collection('hospitals').doc(hospitalDocId);
@@ -611,7 +637,7 @@ class HealingService {
         actualCost = cost;
 
         const availableBalance = getAvailableBalance(patient);
-        if (availableBalance < cost) {
+        if (!isOwnHospital && availableBalance < cost) {
           throw new Error('Not enough money');
         }
 
@@ -644,10 +670,12 @@ class HealingService {
 
         // Patient
         transaction.update(patientRef, {
-          balance: newPatientBalance,
           enhancedStaminaEndTime: buffEndTime,
           enhancedStaminaSeconds: cooldownSeconds
         });
+        if (isOwnHospital) return;
+
+        transaction.update(patientRef, { balance: newPatientBalance });
 
         // Owner – balance only
         transaction.update(ownerRef, {
@@ -667,15 +695,17 @@ class HealingService {
       });
 
       // ===== AFTER successful transaction =====
-      bufferHospitalIncome(
-        db,
-        ownerEmail,
-        actualCost,
-        `Enhanced Stamina Service Fee`,
-        hospitalDocId,
-        onlineSockets,
-        capturedOwnerBalance
-      );
+      if (!isOwnHospital) {
+        bufferHospitalIncome(
+          db,
+          ownerEmail,
+          actualCost,
+          `Enhanced Stamina Service Fee`,
+          hospitalDocId,
+          onlineSockets,
+          capturedOwnerBalance
+        );
+      }
 
       const freshPatient = await patientRef.get();
       const freshOwnerDoc = await ownerRef.get();

@@ -5,11 +5,14 @@ function calculateNetWorth(player) {
 
   const balance = typeof player.balance === 'number' ? player.balance : 0;
 
-  // Inventory at 60% of (value || cost)
+  // Inventory, and items in the bunker, at 60% of (value || cost)
   // Loaded here because armor_health.js itself needs utils.js, which loads this file
   const { priceWithWear } = require('./armor_health');
   let inventoryValue = 0;
-  const inventory = Array.isArray(player.inventory) ? player.inventory : [];
+  const inventory = [
+    ...(Array.isArray(player.inventory) ? player.inventory : []),
+    ...(player.bunker?.items || []),
+  ];
   for (const item of inventory) {
     if (item && typeof item === 'object') {
       const val = (typeof item.value === 'number' ? item.value
@@ -30,7 +33,7 @@ function calculateNetWorth(player) {
     }
   }
 
-  return balance + inventoryAt60 + propertiesValue;
+  return balance + (player.bunker?.balance || 0) + inventoryAt60 + propertiesValue;
 }
 
 module.exports = { calculateNetWorth };

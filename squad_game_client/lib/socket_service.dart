@@ -7,7 +7,7 @@ import 'player_lookup.dart';
 import 'dart:async';
 
 /// How far the login at app start is. See [SocketService.loginStatus].
-enum LoginStatus { waiting, ready, refused, unreachable }
+enum LoginStatus { waiting, ready, refused, unreachable, needsTerms }
 
 class SocketService {
   static final SocketService _instance = SocketService._internal();
@@ -41,6 +41,17 @@ class SocketService {
     socket?.connect();
   }
 
+  // The terms of use the player has to agree to: {version, summary, changed}.
+  // Used while loginStatus is needsTerms.
+  Map<String, dynamic> termsToAccept = {};
+  int? _acceptedTerms; // the version agreed to, sent with the login
+
+  /// The player tapped "I agree". The server saves it when they log in again.
+  void acceptTerms() {
+    _acceptedTerms = (termsToAccept['version'] as num?)?.toInt();
+    retryLogin();
+  }
+
   // True once the server has accepted the developer password on this
   // connection. Reset on every new connection, as the server forgets it too.
   final ValueNotifier<bool> devUnlocked = ValueNotifier(false);
@@ -53,6 +64,12 @@ class SocketService {
 
   // The permanent mailbox
   final ValueNotifier<List<Map<String, dynamic>>> inboxNotifier = ValueNotifier([]);
+  // Names of the players this player blocked. The server keeps the list.
+  final ValueNotifier<List<String>> blockedPlayers = ValueNotifier([]);
+  void setBlockedPlayers(dynamic names) {
+    if (names is List) blockedPlayers.value = List<String>.from(names);
+  }
+
   // Track unread messages
   final ValueNotifier<bool> hasUnreadMessages = ValueNotifier(false);
   // Global live prison list (used by PrisonScreen)
@@ -85,6 +102,9 @@ class SocketService {
 
   // Outcome of accepting a special op invite: {success, message}. Shown as a snackbar.
   final ValueNotifier<Map<String, dynamic>?> specialOpJoinNoticeNotifier = ValueNotifier(null);
+  // The Squad Leader died and this player, the assistant, has to take over
+  final ValueNotifier<Map<String, dynamic>?> squadCommandNotifier = ValueNotifier(null);
+  final ValueNotifier<Map<String, dynamic>?> squadCommandResultNotifier = ValueNotifier(null);
 
   final ValueNotifier<List<Map<String, dynamic>>> coursesNotifier = ValueNotifier([]);
 
@@ -148,6 +168,7 @@ class SocketService {
     socket?.emit(SocketEvents.register, {
       'idToken': idToken,
       'displayName': _nameToRegister(),
+      'acceptedTerms': _acceptedTerms,
     });
   }
 
@@ -319,6 +340,7 @@ class SocketService {
   int get currentServerTime => DateTime.now().millisecondsSinceEpoch + serverTimeOffset;
 
   void connect(String email, String displayName) {
+    if (email != _currentEmail) _acceptedTerms = null;
     _currentEmail = email;
     _registerName = displayName.trim().isEmpty ? 'Anonymous' : displayName.trim();
 
@@ -351,6 +373,13 @@ class SocketService {
     socket?.on('auth-error', (data) {
       print('❌ Login refused: ${data is Map ? data['message'] : data}');
       _loginFailed(LoginStatus.refused);
+    });
+
+    // The player has to agree to the terms of use before the server lets them in
+    socket?.on('terms-required', (data) {
+      if (data is! Map) return;
+      termsToAccept = Map<String, dynamic>.from(data);
+      loginStatus.value = LoginStatus.needsTerms;
     });
 
     // All reconnection attempts failed
@@ -454,6 +483,7 @@ socket?.on(SocketEvents.init, (data) {
     }
 
     deathNotifier.value = (playerData['dead'] == true);
+    squadCommandNotifier.value = null; // the server sends it again after init if needed
     final bool isDeadNow = (playerData['dead'] == true) || (playerData['health'] ?? 100) <= 0;
     if (isDeadNow) {
       deathNotifier.value = true;
@@ -616,6 +646,8 @@ socket?.on(SocketEvents.updateStats, (data) {
       statsNotifier.value = current;
     });
 
+    socket?.on(SocketEvents.blockedPlayers, setBlockedPlayers);
+
     // Private message received
     socket?.on(SocketEvents.privateMessage, receivePrivateMessage);
 
@@ -762,6 +794,13 @@ socket?.on(SocketEvents.updateStats, (data) {
       if (data is Map && data['action'] == 'accept') {
         _finishPendingSquadAccept(data['success'] == true);
       }
+      if (data is Map && data['action'] == 'assume') {
+        squadCommandResultNotifier.value = Map<String, dynamic>.from(data);
+      }
+    });
+
+    socket?.on('squad-command-needed', (data) {
+      if (data is Map) squadCommandNotifier.value = Map<String, dynamic>.from(data);
     });
 
     socket?.on('special-op-join-result', (data) {
@@ -1076,19 +1115,30 @@ socket?.on(SocketEvents.updateStats, (data) {
   void savePushToken(String token) => socket?.emit('push-token', {'token': token});
 
   void robBank() => socket?.emit(SocketEvents.robBank);
-  void sendMessage(String msg) {
-    if (msg.isNotEmpty) socket?.emit(SocketEvents.message, msg);
+  /// Returns null once the message is sent, otherwise what went wrong.
+  Future<String?> _send(String event, Object data) async {
+    try {
+      await const PlayerLookup().ask(event, data);
+      return null;
+    } on LookupException catch (e) {
+      return e.message;
+    }
   }
+
+  /// Public chat. Returns null once it is sent, otherwise what went wrong.
+  Future<String?> sendMessage(String msg) => _send(SocketEvents.message, msg);
+
   void travel(String destination) => socket?.emit(SocketEvents.travel, destination);
   void initiateTravel(String destination) => socket?.emit('initiate-travel', destination);
   void confirmTravel() => socket?.emit('confirm-travel');
 
-  void sendPrivateMessage(String to, dynamic content) {  // content can be String or Map
+  /// Returns null once it is sent, otherwise what went wrong.
+  Future<String?> sendPrivateMessage(String to, dynamic content) {  // content can be String or Map
     final id = DateTime.now().millisecondsSinceEpoch.toString();
     final payload = content is String
         ? {'to': to, 'msg': content, 'id': id}
         : {'to': to, 'id': id, ...content};  // spread the invite map
-    socket?.emit(SocketEvents.privateMessage, payload);
+    return _send(SocketEvents.privateMessage, payload);
   }
 
   void sendAnnouncement(String text) {
@@ -1238,9 +1288,10 @@ socket?.on(SocketEvents.updateStats, (data) {
       });
     }
 
-  void unassignDriverFromVehicle(String driverName) {
+  void unassignDriverFromVehicle(Map<String, dynamic> driver) {
     socket?.emit('unassign-driver-from-vehicle', {
-      'driverName': driverName,
+      'driverName': driver['name'],
+      'driverId': driver['driverId'],
     });
   }
 
@@ -1257,6 +1308,10 @@ socket?.on(SocketEvents.updateStats, (data) {
   }
 
   void updatePhotoURL(String url) => socket?.emit('update-profile', {'photoURL': url});
+  void assumeSquadCommand() {
+    squadCommandNotifier.value = null;
+    socket?.emit('squad-assume-command');
+  }
   void innatePowerSeen() => socket?.emit('innate-power-seen');
   void allocateAttribute(String attribute) {
     if (!['intelligence', 'skill', 'marksmanship'].contains(attribute)) return;

@@ -1,10 +1,11 @@
 const admin = require('firebase-admin');
-const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer, prepareForClient, RANK_THRESHOLDS, getRankIndex } = require('./utils');
+const { logTransaction, getRankTitle, clearCrimeFreezeForPlayer, prepareForClient, RANK_THRESHOLDS, getRankIndex, getAvailableBalance, frozenMoneyNote } = require('./utils');
 const { ownershipService } = require('./hospital/services/OwnershipService');
 const { unregisterPlayerBonds } = require('./bonds.js');
 const { taxiService } = require('./taxi/application/TaxiService');
 const { cancelHitExpiry } = require('./hitlistExpiry');
 const { releaseTablesOf } = require('./blackjack.js');
+const { removeDeadPlayer } = require('./squads.js');
 const { armorTemplates } = require('./armor.js');
 const { wearArmor } = require('./armor_health');
 
@@ -112,6 +113,14 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
     await releaseTablesOf(db, targetEmail, io);
   } catch (error) {
     console.error('[DEATH] Error releasing blackjack tables:', error);
+  }
+
+  // ==================== LEAVE THE SQUAD ON DEATH ====================
+  try {
+    await removeDeadPlayer(db, targetEmail, io);
+    if (targetData) targetData.squadId = null;
+  } catch (error) {
+    console.error('[DEATH] Error removing from squad:', error);
   }
 
   // ==================== CLEAR PROPERTY TAX STATE ON DEATH ====================
@@ -280,8 +289,8 @@ async function runKillAttempt(db, socket, data, deps) {
   let attacker = attackerDoc.data();
 
   // Checks
-  if (attacker.balance < 10000) {
-    socket.emit('kill-result', { success: false, message: 'Not enough balance for mobilizing costs.' });
+  if (getAvailableBalance(attacker) < 10000) {
+    socket.emit('kill-result', { success: false, message: `Not enough balance for mobilizing costs${frozenMoneyNote(attacker, 10000)}.` });
     return;
   }
   if (!attacker.weapon || attacker.overallPower <= 0) {
@@ -321,9 +330,20 @@ async function runKillAttempt(db, socket, data, deps) {
     marksmanship: attacker.marksmanship || 0,
   });
 
-  // Pay mobilizing cost
-  await logTransaction(socket, -10000, 'Mobilizing for Kill', attacker, attackerDocRef);
-  attacker.balance -= 10000;
+  // Pay the mobilizing cost and the bullets now, with a fresh look at the player.
+  // Everything below only adds to what is saved, so it can't undo something the
+  // player does while the kill is worked out (like moving a vehicle).
+  const paid = await db.runTransaction(async (t) => {
+    const p = (await t.get(attackerDocRef)).data();
+    if (!p || getAvailableBalance(p) < 10000 || data.bullets > (p.bullets || 0)) return null;
+    t.update(attackerDocRef, { balance: p.balance - 10000, bullets: p.bullets - data.bullets });
+    return p; // as it was before paying
+  });
+  if (!paid) {
+    socket.emit('kill-result', { success: false, message: 'You no longer have enough money or bullets.' });
+    return;
+  }
+  await logTransaction(socket, -10000, 'Mobilizing for Kill', paid, attackerDocRef);
 
   let success = false;
   let message = '';
@@ -375,22 +395,24 @@ async function runKillAttempt(db, socket, data, deps) {
     if (!hitQuery.empty) {
       const hitDoc = hitQuery.docs[0];
       const hitData = hitDoc.data();
-      attacker.balance += hitData.reward;
-      await logTransaction(socket, hitData.reward, `Bounty Claimed on ${data.target}`, attacker, attackerDocRef);
+      const beforeReward = await db.runTransaction(async (t) => {
+        const p = (await t.get(attackerDocRef)).data();
+        t.update(attackerDocRef, { balance: (p.balance || 0) + hitData.reward });
+        return p;
+      });
+      await logTransaction(socket, hitData.reward, `Bounty Claimed on ${data.target}`, beforeReward, attackerDocRef);
       await hitDoc.ref.update({ active: false });
       cancelHitExpiry(hitDoc.id);
       socket.emit('hit-claimed', { target: data.target, reward: hitData.reward });
     }
 
-    // Deduct bullets
-    attacker.bullets -= data.bullets;
+    await attackerDocRef.update({ kills: admin.firestore.FieldValue.increment(1) });
 
   } else {
     success = false;
     message = data.bullets >= bulletsWithoutArmor
       ? "Kill unsuccessful. The target's armor saved them. Bullets deducted."
       : 'Kill unsuccessful. Bullets deducted.';
-    attacker.bullets -= data.bullets;
     try {
       await wearTargetArmor(db, targetDocRef, data.target, onlineSockets);
     } catch (err) {
@@ -398,16 +420,8 @@ async function runKillAttempt(db, socket, data, deps) {
     }
   }
 
-    // Save attacker (bullets + kills only on success)
-  attacker.bullets = Math.max(0, attacker.bullets);
-
-  if (success) {
-    attacker.kills = (attacker.kills || 0) + 1;
-  }
-
-  await attackerDocRef.set(attacker);
-
   // Send result
+  attacker = (await attackerDocRef.get()).data();
   socket.emit('kill-result', { success, message });
   socket.emit('update-stats', prepareForClient(attacker));
 }

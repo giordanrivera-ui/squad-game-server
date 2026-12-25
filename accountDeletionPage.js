@@ -61,6 +61,7 @@ const PAGE = `<!DOCTYPE html>
   <ul>
     <li>Your character names, without your email, so nobody else can use them</li>
     <li>Messages you sent, in the inboxes of the players you sent them to</li>
+    <li>Reports about you or made by you, without your email</li>
     <li>Mentions of your character name in other players' histories</li>
     <li>Money you put in a squad bank</li>
     <li>Profiles of some older characters that were killed by other players, because they weren't linked to an account</li>

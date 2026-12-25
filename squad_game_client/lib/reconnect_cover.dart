@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'socket_service.dart';
+import 'terms_screen.dart';
 
 /// Covers the whole game (every screen and pop-up) while the connection to the
 /// server is lost, until the player is logged in again. The game stays open
@@ -32,6 +33,7 @@ class _ReconnectCoverState extends State<ReconnectCover> with WidgetsBindingObse
   bool _visible = false;
   bool _slow = false;
   bool _gaveUp = false;
+  bool _showingTerms = false; // new terms of use came out while playing
   bool _inForeground = true;
 
   @override
@@ -79,7 +81,7 @@ class _ReconnectCoverState extends State<ReconnectCover> with WidgetsBindingObse
       _cancelTimers();
     } else if (state == AppLifecycleState.resumed && !_inForeground) {
       _inForeground = true;
-      if (_lost) setState(_startWaiting); // the game screen starts reconnecting
+      if (_lost && !_showingTerms) setState(_startWaiting); // the game screen starts reconnecting
     }
   }
 
@@ -100,15 +102,19 @@ class _ReconnectCoverState extends State<ReconnectCover> with WidgetsBindingObse
     if (!lost) {
       if (!_lost) return;
       _cancelTimers();
-      setState(() => _lost = _visible = false);
+      setState(() => _lost = _visible = _showingTerms = false);
       return;
     }
 
+    final needsTerms = status == LoginStatus.needsTerms;
     setState(() {
-      if (!_lost) {
-        _lost = true;
-        _startWaiting();
+      if (needsTerms) {
+        _cancelTimers(); // reading them can take as long as they want
+      } else if (!_lost || _showingTerms) {
+        _startWaiting(showNow: _showingTerms);
       }
+      _lost = true;
+      _showingTerms = needsTerms;
     });
 
     // The connection library stops after a few attempts, but a sleeping server
@@ -135,8 +141,10 @@ class _ReconnectCoverState extends State<ReconnectCover> with WidgetsBindingObse
           Positioned.fill(
             child: BlockSemantics(
               child: AbsorbPointer(
-                absorbing: !(_visible || refused),
-                child: _visible || refused ? _cover(refused) : const ColoredBox(color: Colors.transparent),
+                absorbing: !(_visible || refused || _showingTerms),
+                child: _showingTerms
+                    ? TermsScreen(onLogOut: widget.onLoginAgain)
+                    : _visible || refused ? _cover(refused) : const ColoredBox(color: Colors.transparent),
               ),
             ),
           ),

@@ -11,7 +11,7 @@ async function handleUpdateProfile(db, socket, data) {
   let p = doc.data();
   p.photoURL = data.photoURL;
 
-  await docRef.set(p);
+  await docRef.update({ photoURL: p.photoURL });
   socket.emit('update-stats', prepareForClient(p));
 }
 
@@ -27,7 +27,7 @@ async function handleUpdateVisibility(db, socket, data) {
   p.showArmor = data.showArmor;
   p.showWeapon = data.showWeapon;
 
-  await docRef.set(p);
+  await docRef.update({ showArmor: p.showArmor, showWeapon: p.showWeapon });
   socket.emit('update-stats', prepareForClient(p));
 }
 

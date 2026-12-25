@@ -19,7 +19,7 @@ const io = new Server(server, {
 });
 
 const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
-const { logTransaction, getRankTitle, getRankTableForClient, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, hasBookkeeping, prepareForClient, isItemFrozen } = require('./utils');
+const { logTransaction, getRankTitle, getRankTableForClient, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, changedFields, hasBookkeeping, prepareForClient, isItemFrozen } = require('./utils');
 const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
   rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
@@ -46,12 +46,13 @@ const { handleDevUnlock, requireDevAccess } = require('./devAccess');
 const { registerRespawnHandler } = require('./respawn.js');
 const { getDna, activateGeneIfReady, RELIABLE_USE_CHANCE } = require('./dna.js');
 const { registerSellHandlers } = require('./sell.js');
+const { registerBunkerHandlers } = require('./bunker.js');
 const { registerBlackjackHandlers } = require('./blackjack.js');
 const { startBlackjackGames } = require('./blackjackGame.js');
 const { registerUseEpinephrineHandler, EPINEPHRINE_USE } = require('./use_epinephrine.js');
 const { registerUseBpc157Handler, startBpc157Boosts, BPC157_USE } = require('./use_bpc157.js');
 const { CONSUMABLE_PRICES } = require('./consumable_prices.js');
-const { registerSquadHandlers } = require('./squads.js');
+const { registerSquadHandlers, sendCommandNeeded } = require('./squads.js');
 const Human = require('./human');
 const { setupPeterTheBeggar } = require('./peterthebeggar.js');
 const { startHitExpiry } = require('./hitlistExpiry');
@@ -59,9 +60,11 @@ const { handlePlaceHit } = require('./bounties');
 const { isBeingDeleted, accountExists, handleDeleteAccount } = require('./accountDeletion');
 const { registerAccountDeletionPage } = require('./accountDeletionPage');
 const { registerPrivacyPolicyPage } = require('./privacyPolicyPage');
+const { registerTermsPage, getTermsToAccept, saveAcceptedTerms } = require('./termsOfUse');
 const { registerPublicPlayerHandlers, hideEmailsInCrew } = require('./publicPlayers');
 const { registerDeliverJusticeHandlers, cleanupExpiredLootDecision, processLootDecision } = require('./deliver_justice');
 const registerPrivateMessaging = require('./privateMessages');
+const { registerChatSafetyHandlers, sendBlockedPlayers } = require('./chatSafety');
 const { handleUpdateProfile, handleUpdateVisibility } = require('./profile.js');
 const { imprisonedPlayers, startPrisonSystem, handleRequestPrisonList, handleAttemptRescue } = require('./prison');
 const { handleRequestArmor, handlePurchaseArmor } = require('./armor');
@@ -387,6 +390,15 @@ io.on('connection', (socket) => {
       return;
     }
 
+    // ==================== TERMS OF USE ====================
+    // Nobody gets in (or gets a character) before agreeing. The app shows the terms
+    // and registers again with the version the player agreed to.
+    const termsToAccept = await getTermsToAccept(db, email, data.acceptedTerms);
+    if (termsToAccept) {
+      socket.emit('terms-required', termsToAccept);
+      return;
+    }
+
     // ==================== DISPLAY NAME VALIDATION ====================
     let displayName = (data.displayName || 'Anonymous').trim();
 
@@ -584,7 +596,14 @@ io.on('connection', (socket) => {
     playerData.displayName = resolvedName;
     playerData.displayNameLower = resolvedName ? resolvedName.toLowerCase() : null;
 
-    await docRef.set(playerData);
+    if (doc.exists) {
+      // Only what changed: the player may be doing something on another device
+      const changes = changedFields(doc.data(), playerData);
+      if (Object.keys(changes).length > 0) await docRef.update(changes);
+    } else {
+      await docRef.set(playerData);
+    }
+    await saveAcceptedTerms(db, email, data.acceptedTerms);
 
     // Give this character its secret DNA if it has none yet. Never sent to the app.
     try {
@@ -610,12 +629,20 @@ io.on('connection', (socket) => {
       playerData.currentPeriodPropertyIncome = currentPeriodPropertyIncome;
     }
 
+    // Before they can receive chat, so nothing from a blocked player gets through
+    try {
+      await sendBlockedPlayers(db, socket, email);
+    } catch (err) {
+      console.error('[CHAT] Could not load the blocked players:', err.message || err);
+    }
+
     // ==================== Handle dead players FIRST ====================
     socket.data.email = email;
     socket.data.displayName = playerData.displayName || null;
 
     if (playerData.dead === true || (playerData.health ?? 100) <= 0) {
       // Force death screen and REMOVE from online list
+      socket.emit('update-stats', { bunker: playerData.bunker || null }); // shown on the death screen
       socket.emit('player-died');
       if (socket.data.displayName) removeFromOnlineList(socket.data.displayName);
       console.log(`[SERVER] ${socket.data.displayName || email} reconnected while dead — forcing death screen`);
@@ -756,6 +783,13 @@ io.on('connection', (socket) => {
     });
     socket.emit('time', timeFormatter.format(new Date()));
 
+    // Their Squad Leader may have died while they were offline
+    try {
+      await sendCommandNeeded(db, socket, email, playerForInit.squadId);
+    } catch (err) {
+      console.error('[SQUADS] Could not check for a fallen leader:', err.message || err);
+    }
+
     // ==================== LOOT DECISION PENDING (on reconnect) ====================
     let activeDecision = lootDecisionWindows.get(socket.data.displayName);
 
@@ -814,7 +848,7 @@ io.on('connection', (socket) => {
   }
 });
 
-  registerRespawnHandler(socket, { db, normalLocations, getRankTitle });
+  registerRespawnHandler(socket, { db, io, normalLocations, getRankTitle });
   registerPublicPlayerHandlers(socket, db);
   socket.on('delete-account', (data) => handleDeleteAccount(accountDeletionDeps, socket, data));
 
@@ -864,6 +898,7 @@ io.on('connection', (socket) => {
     }
   });
   registerSellHandlers(socket, { db, logTransaction });
+  registerBunkerHandlers(socket, { db });
   registerUseEpinephrineHandler(socket, { db, io, removeFromOnlineList, checkGene });
   registerUseBpc157Handler(socket, { db, io, removeFromOnlineList, checkGene });
   // Watch an ad to take 2 hours off a sell ban (no limit per ban). This only hands
@@ -877,6 +912,7 @@ io.on('connection', (socket) => {
   socket.on('armor-repair-ad-unverified-complete', (data) => handleUnverifiedArmorRepairAd(db, socket, data));
   registerDeliverJusticeHandlers(socket, { db, onlineSockets, crimeWitnessOpportunities, lootDecisionWindows, clearCrimeFreezeForPlayer, logTransaction });
   registerPrivateMessaging(io, socket, { db, admin, onlineSockets});
+  registerChatSafetyHandlers(io, socket, { db }); // public chat, blocking and reporting
   registerSquadHandlers(io, socket, { db });
   registerBlackjackHandlers(io, socket, { db, locations: normalLocations });
   registerCourseHandlers(socket, { db, onlineSockets, syncPartyTeamSynergy });
@@ -965,11 +1001,6 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
 });
 
   // ==================== OTHER HANDLERS ====================
-  socket.on('message', (msg) => {
-    const name = socket.data.displayName || 'Anonymous';
-    io.emit('message', `${name}: ${msg}`);
-  });
-
   socket.on('initiate-travel', (destination) => handleInitiateTravel(db, socket, destination));
   socket.on('confirm-travel', () => handleConfirmTravel(db, socket));
 
@@ -1304,6 +1335,7 @@ function findSocketByEmail(email) {
 const accountDeletionDeps = { db, io, onlineSockets, removeFromOnlineList, lootDecisionWindows, crimeWitnessOpportunities };
 registerAccountDeletionPage(app, accountDeletionDeps);
 registerPrivacyPolicyPage(app);
+registerTermsPage(app);
 
 app.get('/admob/ssv', async (req, res) => {
   const q = req.originalUrl.indexOf('?');

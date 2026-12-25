@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'socket_service.dart';
+import 'terms_screen.dart';
 
 /// Shown when the app starts, until the server has sent the player's data.
 class LoadingScreen extends StatefulWidget {
@@ -56,6 +57,7 @@ class _LoadingScreenState extends State<LoadingScreen> {
       listenable: Listenable.merge([_service.loginStatus, _service.isConnected]),
       builder: (context, _) {
         final status = _service.loginStatus.value;
+        if (status == LoginStatus.needsTerms) return TermsScreen(onLogOut: widget.onLoginAgain);
         if (status == LoginStatus.refused) {
           return LoadingView(
             title: 'Login failed',

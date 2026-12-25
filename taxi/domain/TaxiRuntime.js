@@ -1,6 +1,6 @@
 'use strict';
 
-const { getBaseCooldown, generateJobDurationSeconds, calculatePayout, calculateExpGained, getContractCost } = require('./formulas');
+const { isDriverOf, getBaseCooldown, generateJobDurationSeconds, calculatePayout, calculateExpGained, getContractCost } = require('./formulas');
 const {
   DEFAULT_JOB_SATISFACTION,
   SATISFACTION_DECAY_PER_HOUR,
@@ -52,11 +52,7 @@ class TaxiRuntime {
   let earliest = null;
 
   for (const driver of this.hiredDrivers) {
-    const isAssigned = this.fleet.some(
-      v =>
-        (v.assignedDriverId && v.assignedDriverId === driver.driverId) ||
-        (v.assignedDriverName && v.assignedDriverName === driver.name)
-    );
+    const isAssigned = this.fleet.some(v => isDriverOf(driver, v));
     if (isAssigned) continue;
 
     const last = driver.lastSatisfactionUpdate || now;
@@ -143,11 +139,7 @@ class TaxiRuntime {
       }
 
       // Contract has ended and the vehicle is idle → unassign now
-      const driver = this.hiredDrivers.find(
-        d =>
-          (vehicle.assignedDriverId && d.driverId === vehicle.assignedDriverId) ||
-          (vehicle.assignedDriverName && d.name === vehicle.assignedDriverName)
-      );
+      const driver = this.hiredDrivers.find(d => isDriverOf(d, vehicle));
       if (driver) {
         driver.lastSatisfactionUpdate = now;
       }
@@ -184,10 +176,7 @@ class TaxiRuntime {
         continue;
       }
 
-      let driver = this.hiredDrivers.find(d => d.driverId === vehicle.assignedDriverId);
-      if (!driver && vehicle.assignedDriverName) {
-        driver = this.hiredDrivers.find(d => d.name === vehicle.assignedDriverName);
-      }
+      const driver = this.hiredDrivers.find(d => isDriverOf(d, vehicle));
       if (!driver) continue;
 
       const skill = driver.drivingSkill || 1;
@@ -316,11 +305,7 @@ class TaxiRuntime {
     for (let i = this.hiredDrivers.length - 1; i >= 0; i--) {
       const driver = this.hiredDrivers[i];
 
-      const isAssigned = this.fleet.some(
-        v =>
-          (v.assignedDriverId && v.assignedDriverId === driver.driverId) ||
-          (v.assignedDriverName && v.assignedDriverName === driver.name)
-      );
+      const isAssigned = this.fleet.some(v => isDriverOf(driver, v));
 
       if (isAssigned) {
         driver.lastSatisfactionUpdate = now;
@@ -469,11 +454,7 @@ class TaxiRuntime {
     }
     if (!driver) throw new Error('Driver not found');
 
-    const alreadyAssigned = this.fleet.some(
-      v =>
-        (v.assignedDriverId && v.assignedDriverId === driver.driverId) ||
-        (v.assignedDriverName && v.assignedDriverName === driver.name)
-    );
+    const alreadyAssigned = this.fleet.some(v => isDriverOf(driver, v));
     if (alreadyAssigned) throw new Error('Driver is already on a contract');
 
     const now = Date.now();
@@ -510,10 +491,7 @@ class TaxiRuntime {
           vehicle.assignedDriverName === driverIdOrName);
 
       if (matches) {
-        const driver = this.hiredDrivers.find(
-          d =>
-            d.driverId === driverIdOrName || d.name === driverIdOrName
-        );
+        const driver = this.hiredDrivers.find(d => isDriverOf(d, vehicle));
         if (driver) {
           driver.lastSatisfactionUpdate = Date.now();
         }

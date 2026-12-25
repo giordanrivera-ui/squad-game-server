@@ -1,7 +1,7 @@
 'use strict';
 
 const admin = require('firebase-admin');
-const { prepareMoneyEvents } = require('../domain/formulas');
+const { isDriverOf, prepareMoneyEvents } = require('../domain/formulas');
 const { hasAdvancedBookkeeping } = require('../../utils');
 const { redisClient } = require('../../redis'); // ← adjust path if needed
 
@@ -127,11 +127,7 @@ class TaxiRepository {
       let satEarliest = null;
 
       for (const driver of hired) {
-        const isAssigned = fleet.some(
-          v =>
-            (v.assignedDriverId && v.assignedDriverId === driver.driverId) ||
-            (v.assignedDriverName && v.assignedDriverName === driver.name)
-        );
+        const isAssigned = fleet.some(v => isDriverOf(driver, v));
         if (isAssigned) continue;
 
         const last = driver.lastSatisfactionUpdate || now;

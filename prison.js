@@ -1,4 +1,4 @@
-const { prepareForClient, addExperienceAndGrantPoints } = require('./utils');
+const { prepareForClient, addExperienceAndGrantPoints, changedFields } = require('./utils');
 
 // ==================== PRISONER LIST (in memory) ====================
 // Key: displayName, Value: prisonEndTime. Shared with operations.js and the
@@ -165,8 +165,12 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
     }
 
     // Also updates the rank and gives the attribute points if this is a rank-up
-    await addExperienceAndGrantPoints(saverDocRef, saver, 15);
-    await saverDocRef.set(saver);
+    saver = await db.runTransaction(async (t) => {
+      const doc = await t.get(saverDocRef);
+      const p = await addExperienceAndGrantPoints(saverDocRef, doc.data(), 15);
+      t.update(saverDocRef, changedFields(doc.data(), p));
+      return p;
+    });
 
     socket.emit('rescue-result', {
       success: true,
@@ -191,7 +195,7 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
     saver.prisonEndTime = prisonEnd;
     imprisonedPlayers.set(saverName, prisonEnd);
 
-    await saverDocRef.set(saver);
+    await saverDocRef.update({ prisonEndTime: prisonEnd });
 
     broadcastPrisonList(io);
 

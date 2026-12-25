@@ -7,7 +7,7 @@ import 'socket_service.dart';
 import 'inventory_page.dart';
 import 'achievements_tab.dart';
 import 'delete_account.dart';
-import 'privacy_policy_link.dart';
+import 'legal_links.dart';
 import 'attribute_bars.dart';
 import 'game_header.dart';
 import 'stolen_items.dart';
@@ -565,7 +565,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
 
             const SizedBox(height: 24),
-            const PrivacyPolicyLink(),
+            const LegalLinks(),
             const DeleteAccountButton(),
 
           ],

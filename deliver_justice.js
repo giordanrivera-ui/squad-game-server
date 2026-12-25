@@ -185,18 +185,21 @@ async function processLootDecision(witnessName, choice, witnessSocket = null, is
     console.error('[LOOT TRANSACTION ERROR]', err);
   }
 
+  // The money has already moved, so undo it to get the balance before (see logTransaction).
+  const balanceBefore = (player, change) => ({ ...player, balance: (player.balance || 0) - change });
+
   if (lootSuccess && choice === 'take' && frozenMoney > 0) {
     if (witnessSocket) {
       const witnessData = (await witnessRef.get()).data();
-      await logTransaction(witnessSocket, frozenMoney, `Took loot from ${decision.perpetrator}`, witnessData, witnessRef);
+      await logTransaction(witnessSocket, frozenMoney, `Took loot from ${decision.perpetrator}`, balanceBefore(witnessData, frozenMoney), witnessRef);
     }
     if (criminalSocket) {
       const criminalData = (await criminalRef.get()).data();
-      await logTransaction(criminalSocket, -frozenMoney, `Lost loot to ${witnessName} (justice)`, criminalData, criminalRef);
+      await logTransaction(criminalSocket, -frozenMoney, `Lost loot to ${witnessName} (justice)`, balanceBefore(criminalData, -frozenMoney), criminalRef);
     }
   } else if (lootSuccess && choice === 'return' && frozenMoney > 0 && criminalSocket) {
     const criminalData = (await criminalRef.get()).data();
-    await logTransaction(criminalSocket, -frozenMoney, `Lost loot (justice returned)`, criminalData, criminalRef);
+    await logTransaction(criminalSocket, -frozenMoney, `Lost loot (justice returned)`, balanceBefore(criminalData, -frozenMoney), criminalRef);
   }
 
   if (witnessSocket) {

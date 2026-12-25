@@ -1,5 +1,5 @@
 const admin = require('firebase-admin');
-const { logTransaction, prepareForClient, hasAdvancedBookkeeping } = require('./utils');
+const { logTransaction, prepareForClient, hasAdvancedBookkeeping, getAvailableBalance, frozenMoneyNote } = require('./utils');
 const { syncPartyTeamSynergy } = require('./specialOperations.js');
 const { restampPlayerEstateRates } = require('./properties');
 
@@ -304,13 +304,14 @@ function earliestFutureEffect(player, now) {
 
 // Same rules as the old purchase checks. Returns a message, or null if enrollment is allowed.
 function getCourseEnrollError(player, course, now) {
+  const money = getAvailableBalance(player); // frozen crime money can't be spent
   if ((player.completedCourses || []).some((c) => c.id === course.id)) {
     return `You have already enrolled in ${course.name}.`;
   }
 
   if (course.id === "hr-research-advanced") {
     const errors = [];
-    if ((player.balance || 0) < 5000) errors.push("$5000");
+    if (money < 5000) errors.push("$5000" + frozenMoneyNote(player, 5000));
     if ((player.intelligence || 0) < 2) errors.push("Intelligence level of 2");
     if (!courseIsFinished(player, "hr-research", now)) errors.push("completed Human Resource Research");
     if (errors.length === 1) return `You need ${errors[0]} to enroll in Advanced Human Resource Research.`;
@@ -319,7 +320,7 @@ function getCourseEnrollError(player, course, now) {
 
   if (course.id === "hr-research-exceptional") {
     const errors = [];
-    if ((player.balance || 0) < 7000) errors.push("$7000");
+    if (money < 7000) errors.push("$7000" + frozenMoneyNote(player, 7000));
     if ((player.intelligence || 0) < 4) errors.push("Intelligence level of 4");
     if (!courseIsFinished(player, "hr-research-advanced", now)) errors.push("completed Advanced Human Resource Research");
     if (errors.length === 1) return `You need ${errors[0]} to enroll in Exceptional Human Resource Research.`;
@@ -328,7 +329,7 @@ function getCourseEnrollError(player, course, now) {
 
   if (course.id === "advanced-street-tactics") {
     const errors = [];
-    if ((player.balance || 0) < 4000) errors.push("$4000");
+    if (money < 4000) errors.push("$4000" + frozenMoneyNote(player, 4000));
     if ((player.skill || 0) < 1) errors.push("Skill level of 1");
     if ((player.marksmanship || 0) < 1) errors.push("Marksmanship level of 1");
     if (!courseIsFinished(player, "street-tactics", now)) errors.push("completed Street Tactics");
@@ -338,7 +339,7 @@ function getCourseEnrollError(player, course, now) {
 
   if (course.id === "exceptional-street-tactics") {
     const errors = [];
-    if ((player.balance || 0) < 6000) errors.push("$6000");
+    if (money < 6000) errors.push("$6000" + frozenMoneyNote(player, 6000));
     if ((player.skill || 0) < 2) errors.push("Skill level of 2");
     if ((player.marksmanship || 0) < 2) errors.push("Marksmanship level of 2");
     if (!courseIsFinished(player, "advanced-street-tactics", now)) errors.push("completed Advanced Street Tactics");
@@ -366,7 +367,7 @@ function getCourseEnrollError(player, course, now) {
 
   if (course.id === "advanced-bookkeeping") {
     const errors = [];
-    if ((player.balance || 0) < 6000) errors.push("$6000");
+    if (money < 6000) errors.push("$6000" + frozenMoneyNote(player, 6000));
     if (!courseIsFinished(player, "bookkeeping", now)) errors.push("completed Bookkeeping");
     if (errors.length === 1) return `You need ${errors[0]} to enroll in Advanced Bookkeeping.`;
     if (errors.length > 1) return `You are missing: ${errors.join(', ')} to enroll in Advanced Bookkeeping.`;
@@ -374,13 +375,13 @@ function getCourseEnrollError(player, course, now) {
 
   if (course.id === "advanced-fleet-expansion") {
     const errors = [];
-    if ((player.balance || 0) < 7500) errors.push("$7500");
+    if (money < 7500) errors.push("$7500" + frozenMoneyNote(player, 7500));
     if (!courseIsFinished(player, "fleet-expansion", now)) errors.push("completed Fleet Expansion");
     if (errors.length === 1) return `You need ${errors[0]} to enroll in Advanced Fleet Expansion.`;
     if (errors.length > 1) return `You are missing: ${errors.join(', ')} to enroll in Advanced Fleet Expansion.`;
   }
 
-  if ((player.balance || 0) < course.cost) return "Not enough money.";
+  if (money < course.cost) return `Not enough money${frozenMoneyNote(player, course.cost)}.`;
   return null;
 }
 

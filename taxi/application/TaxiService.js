@@ -11,7 +11,7 @@ const {
   TAXI_OFFLINE_FLUSH_BATCH_SIZE,
   PROCESS_CONCURRENCY,
 } = require('../constants');
-const { prepareForClient, hasAdvancedBookkeeping } = require('../../utils');
+const { prepareForClient, hasAdvancedBookkeeping, getAvailableBalance, frozenMoneyNote } = require('../../utils');
 
 class TaxiService {
   constructor() {
@@ -615,8 +615,8 @@ class TaxiService {
             runtime,
             [],
             (tx, playerRef, playerData) => {
-              if ((playerData.balance || 0) < totalCost) {
-                throw new Error('NOT_ENOUGH_MONEY');
+              if (getAvailableBalance(playerData) < totalCost) {
+                throw Object.assign(new Error('NOT_ENOUGH_MONEY'), { note: frozenMoneyNote(playerData, totalCost) });
               }
               return {
                 extraDelta: -totalCost,
@@ -640,7 +640,7 @@ class TaxiService {
       if (err.message === 'NOT_ENOUGH_MONEY') {
         socket.emit('fleet-result', {
           success: false,
-          message: 'Not enough money to scout drivers.',
+          message: `Not enough money to scout drivers${err.note}.`,
         });
         return;
       }
@@ -716,8 +716,8 @@ class TaxiService {
           runtime,
           [],
           (tx, playerRef, playerData) => {
-            if ((playerData.balance || 0) < cost) {
-              throw new Error('NOT_ENOUGH_MONEY');
+            if (getAvailableBalance(playerData) < cost) {
+              throw Object.assign(new Error('NOT_ENOUGH_MONEY'), { note: frozenMoneyNote(playerData, cost) });
             }
             return {
               extraDelta: -cost,
@@ -736,9 +736,10 @@ class TaxiService {
       });
     } catch (err) {
       if (err.message === 'NOT_ENOUGH_MONEY') {
+        await this._resyncRuntime(email); // undo the contract, or the player gets it for free
         socket.emit('fleet-result', {
           success: false,
-          message: 'Not enough money for this contract.',
+          message: `Not enough money for this contract${err.note}.`,
         });
         return;
       }

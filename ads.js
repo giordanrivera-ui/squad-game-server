@@ -36,7 +36,7 @@ async function handleWatchAdForFasterHealing(db, socket) {
 
   p.usedAdForHealing = true;
 
-  await docRef.set(p);
+  await docRef.update({ healingEndTime: p.healingEndTime, usedAdForHealing: true });
 
   socket.emit('update-stats', prepareForClient(p));
   socket.emit('heal-result', { 

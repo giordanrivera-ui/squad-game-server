@@ -15,7 +15,7 @@ const {
 } = require('../../hospital_constants');
 const { hospitalRepository } = require('./HospitalRepository');
 const { timerService } = require('./TimerService');
-const { prepareForClient, hasAdvancedBookkeeping } = require('../../utils');
+const { prepareForClient, hasAdvancedBookkeeping, getAvailableBalance, frozenMoneyNote } = require('../../utils');
 
 const RESEARCH_TYPES = {
   EFFICIENT_DOCTORS: 'efficient-doctors',
@@ -84,6 +84,7 @@ class ResearchService {
       return;
     }
 
+    let frozenNote = '';
     try {
       const playerRef = db.collection('players').doc(email);
       const hospitalRef = hospitalRepository.collectionRef.doc(hospitalDocId);
@@ -97,7 +98,8 @@ class ResearchService {
         if (!playerSnap.exists) throw new Error('Player not found');
 
         const player = playerSnap.data();
-        if ((player.balance || 0) < meta.config.cost) {
+        if (getAvailableBalance(player) < meta.config.cost) {
+          frozenNote = frozenMoneyNote(player, meta.config.cost);
           throw new Error('Not enough money');
         }
 
@@ -183,7 +185,7 @@ class ResearchService {
 
       let message = 'Something went wrong while starting research. Please try again.';
       if (error.message === 'Not enough money') {
-        message = 'Not enough money ($1000 required).';
+        message = `Not enough money ($1000 required)${frozenNote}.`;
       } else if (error.message === 'Already researched') {
         message = `${meta.name} already researched.`;
       } else if (error.message === 'Already in progress') {

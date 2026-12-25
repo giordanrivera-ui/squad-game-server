@@ -2,8 +2,9 @@
 /**
  * Squads: five fixed squads (squad1 … squad5), stored in squads/<id>.
  *
- * - A squad with no leader is VACANT. Any player who is not in a squad can claim
- *   a vacant squad and becomes its Squad Leader.
+ * - A squad with no leader and no assistant is VACANT. Any player who is not in
+ *   another squad can claim it and becomes its Squad Leader. Members it still has
+ *   and its bank stay.
  * - The Squad Leader and the Assistant Squad Leader can rename the squad, change
  *   its tagline and invite players (the invite is sent as a private message).
  * - The Squad Leader can promote a member to Assistant Squad Leader, and can
@@ -12,14 +13,19 @@
  *   Leader can withdraw from it (into their own balance).
  * - Any member can leave. If the leader leaves, the assistant takes over; if there
  *   is no assistant, the squad disbands and becomes vacant again.
+ * - A player who dies is out of their squad, so their next character isn't in it.
+ *   If the leader dies, the assistant is told to assume command, and is the leader
+ *   once they do. With no assistant the squad becomes vacant, but keeps its members.
+ *   Whoever claims it first gets it, and that can be the dead leader's new character.
  *
  * Squad doc: { name, tagline, leaderEmail, leaderName, assistantEmail, assistantName,
- *              bank, members: [{ email, displayName }], createdAt }
+ *              bank, members: [{ email, displayName }], createdAt,
+ *              fallenLeaderName (the leader who died, until there is a new one) }
  * Player doc: squadId (the squad they belong to, or null)
  * Invites:   squadInvites/<squadId>|<inviteeEmail>
  */
 
-const { logTransaction, prepareForClient } = require('./utils.js');
+const { logTransaction, prepareForClient, getAvailableBalance, frozenMoneyNote } = require('./utils.js');
 
 const SQUAD_IDS = ['squad1', 'squad2', 'squad3', 'squad4', 'squad5'];
 const MAX_SQUAD_MEMBERS = 20;          // including the leader
@@ -39,6 +45,7 @@ function defaultSquad(squadId) {
     bank: 0,
     members: [],
     createdAt: null,
+    fallenLeaderName: null,
   };
 }
 
@@ -56,6 +63,15 @@ function roleOf(squad, email) {
 }
 const canManage = (role) => role === 'leader' || role === 'assistant';
 
+const isVacant = (s) => !s.leaderEmail && !s.assistantEmail;
+// The leader died and the assistant has not assumed command yet.
+const isAwaitingCommand = (s) => !s.leaderEmail && !!s.assistantEmail;
+
+// Dead players, and new characters without a name, can't use squads.
+function checkAlive(p) {
+  if (p.dead || !p.displayName) throw new SquadError('You cannot do that right now.');
+}
+
 class SquadError extends Error {}
 
 // What every player may see about a squad (no email addresses).
@@ -65,7 +81,8 @@ function publicSquad(squadId, s) {
     name: s.name,
     tagline: s.tagline || '',
     leaderName: s.leaderName || null,
-    vacant: !s.leaderEmail,
+    vacant: isVacant(s),
+    awaitingCommand: isAwaitingCommand(s),
     memberCount: (s.members || []).length,
   };
 }
@@ -103,29 +120,105 @@ async function getSquadsView(db, email) {
 }
 
 // ==================== ACTIONS (each one transaction) ====================
-async function claimSquad(db, email, displayName, squadId) {
+async function claimSquad(db, email, squadId) {
   if (!isSquadId(squadId)) throw new SquadError('That squad does not exist.');
   const playerRef = db.collection('players').doc(email);
   await db.runTransaction(async (t) => {
     const sDoc = await t.get(squadRef(db, squadId));
     const pDoc = await t.get(playerRef);
     if (!pDoc.exists) throw new SquadError('Your player profile was not found.');
-    if (pDoc.data().squadId) throw new SquadError('You are already in a squad. Leave it before claiming another.');
+    const p = pDoc.data();
+    checkAlive(p);
     const s = readSquad(sDoc, squadId);
+    // Members of a vacant squad can claim their own squad
+    if (p.squadId && !(p.squadId === squadId && roleOf(s, email))) {
+      throw new SquadError('You are already in a squad. Leave it before claiming another.');
+    }
     if (s.leaderEmail) throw new SquadError(`${s.name} already has a Squad Leader.`);
+    if (!isVacant(s)) throw new SquadError(`${s.assistantName} is taking command of ${s.name}.`);
 
     t.set(squadRef(db, squadId), {
       ...s,
       leaderEmail: email,
-      leaderName: displayName,
-      assistantEmail: null,
-      assistantName: null,
-      members: [{ email, displayName }],
+      leaderName: p.displayName,
+      members: [{ email, displayName: p.displayName }, ...(s.members || []).filter(m => m.email !== email)],
       createdAt: Date.now(),
+      fallenLeaderName: null,
     });
     t.update(playerRef, { squadId });
   });
   return 'You are now the Squad Leader!';
+}
+
+// The assistant takes over from a leader who died.
+async function assumeCommand(db, email) {
+  let squadName;
+  await db.runTransaction(async (t) => {
+    const p = (await t.get(db.collection('players').doc(email))).data();
+    if (!p || !isSquadId(p.squadId)) throw new SquadError('You are not in a squad.');
+    checkAlive(p);
+    const s = readSquad(await t.get(squadRef(db, p.squadId)), p.squadId);
+    if (!isAwaitingCommand(s) || roleOf(s, email) !== 'assistant') {
+      throw new SquadError('There is no command to assume.');
+    }
+    squadName = s.name;
+    t.set(squadRef(db, p.squadId), {
+      ...s,
+      leaderEmail: s.assistantEmail,
+      leaderName: s.assistantName,
+      assistantEmail: null,
+      assistantName: null,
+      fallenLeaderName: null,
+    });
+  });
+  return `You are now the Squad Leader of ${squadName}!`;
+}
+
+// Takes a dead player out of their squad. Called on death, and again on respawn as
+// a safety net. Looks through every squad, not only the player's squadId.
+async function removeDeadPlayer(db, email, io = null) {
+  const awaiting = await db.runTransaction(async (t) => {
+    const playerRef = db.collection('players').doc(email);
+    const p = (await t.get(playerRef)).data();
+    const squads = [];
+    for (const id of SQUAD_IDS) squads.push([id, readSquad(await t.get(squadRef(db, id)), id)]);
+
+    let changed = null;
+    for (const [id, s] of squads) {
+      const role = roleOf(s, email);
+      if (!role) continue;
+      const update = { ...s, members: (s.members || []).filter(m => m.email !== email) };
+      if (role === 'leader') {
+        Object.assign(update, {
+          leaderEmail: null,
+          leaderName: null,
+          fallenLeaderName: s.leaderName,
+        });
+      } else if (role === 'assistant') {
+        Object.assign(update, { assistantEmail: null, assistantName: null });
+      }
+      t.set(squadRef(db, id), update);
+      changed = update;
+    }
+    if (p?.squadId) t.update(playerRef, { squadId: null });
+    return changed;
+  });
+  if (!awaiting || !io) return;
+
+  io.emit('squads-changed');
+  if (!isAwaitingCommand(awaiting)) return;
+  for (const s of io.sockets?.sockets?.values() ?? []) {
+    if (s.data?.email === awaiting.assistantEmail) s.emit('squad-command-needed', commandNeeded(awaiting));
+  }
+}
+
+const commandNeeded = (s) => ({ squadName: s.name, fallenLeaderName: s.fallenLeaderName });
+
+// On login: the leader may have died while the assistant was offline.
+async function sendCommandNeeded(db, socket, email, squadId) {
+  if (!isSquadId(squadId)) return;
+  const s = readSquad(await squadRef(db, squadId).get(), squadId);
+  if (isAwaitingCommand(s) && s.assistantEmail === email) socket.emit('squad-command-needed', commandNeeded(s));
 }
 
 async function updateSquadDetails(db, email, { name, tagline }) {
@@ -207,10 +300,12 @@ async function depositToSquadBank(db, socket, email, amount) {
     const pDoc = await t.get(playerRef);
     if (!pDoc.exists) throw new SquadError('Your player profile was not found.');
     const p = pDoc.data();
+    checkAlive(p);
     if (!isSquadId(p.squadId)) throw new SquadError('You are not in a squad.');
     const s = readSquad(await t.get(squadRef(db, p.squadId)), p.squadId);
     if (!roleOf(s, email)) throw new SquadError('You are not in a squad.');
-    if ((p.balance || 0) < amount) throw new SquadError("You don't have that much money.");
+    // Frozen crime money can't be hidden in the bank
+    if (getAvailableBalance(p) < amount) throw new SquadError(`You don't have that much money${frozenMoneyNote(p, amount)}.`);
 
     squadName = s.name;
     await logTransaction(socket, -amount, `Squad Bank Deposit (${s.name})`, p, playerRef, t);
@@ -232,6 +327,7 @@ async function withdrawFromSquadBank(db, socket, email, amount) {
     const pDoc = await t.get(playerRef);
     if (!pDoc.exists) throw new SquadError('Your player profile was not found.');
     const p = pDoc.data();
+    checkAlive(p);
     if (!isSquadId(p.squadId)) throw new SquadError('You are not in a squad.');
     const s = readSquad(await t.get(squadRef(db, p.squadId)), p.squadId);
     if (roleOf(s, email) !== 'leader') throw new SquadError('Only the Squad Leader can withdraw from the squad bank.');
@@ -315,10 +411,11 @@ async function acceptSquadInvite(db, email, displayName, squadId) {
     const pDoc = await t.get(playerRef);
     const iDoc = await t.get(invRef);
     if (!pDoc.exists) throw new SquadError('Your player profile was not found.');
+    checkAlive(pDoc.data());
     const s = readSquad(sDoc, squadId);
     squadName = s.name;
     const inv = iDoc.exists ? iDoc.data() : null;
-    if (!s.leaderEmail || !inv || (inv.squadCreatedAt ?? null) !== (s.createdAt ?? null)) {
+    if (isVacant(s) || !inv || (inv.squadCreatedAt ?? null) !== (s.createdAt ?? null)) {
       throw new SquadError('This invite is no longer valid. Ask the squad to invite you again.');
     }
     if (pDoc.data().squadId) throw new SquadError('You are already in a squad.');
@@ -367,7 +464,8 @@ function registerSquadHandlers(io, socket, { db }) {
   };
 
   socket.on('squads-request', () => sendView().catch(err => console.error('[SQUADS] view failed:', err)));
-  socket.on('squad-claim', run('claim', (email, name, d) => claimSquad(db, email, name, d.squadId)));
+  socket.on('squad-claim', run('claim', (email, name, d) => claimSquad(db, email, d.squadId)));
+  socket.on('squad-assume-command', run('assume', (email) => assumeCommand(db, email)));
   socket.on('squad-update', run('update', (email, name, d) => updateSquadDetails(db, email, { name: d.name, tagline: d.tagline })));
   socket.on('squad-promote', run('promote', (email, name, d) => promoteToAssistant(db, email, d.memberName)));
   socket.on('squad-kick', run('kick', (email, name, d) => kickMember(db, email, d.memberName)));
@@ -400,6 +498,9 @@ module.exports = {
   SquadError,
   getSquadsView,
   claimSquad,
+  assumeCommand,
+  removeDeadPlayer,
+  sendCommandNeeded,
   updateSquadDetails,
   promoteToAssistant,
   kickMember,

@@ -41,6 +41,9 @@ class PlayerLookup {
   /// The player's own {messages, readAnnouncementIds, deletedAnnouncementIds}.
   Future<Map<String, dynamic>> inbox() => _ask('load-inbox');
 
+  /// For requests that need nothing more, like reporting a player.
+  Future<Map<String, dynamic>> ask(String event, Object data) => _ask(event, data);
+
   /// For the screen where a name is chosen. The game is not connected yet
   /// there, so this uses a connection of its own.
   Future<({bool taken, bool newAccount})> checkName(String name) async {
@@ -71,13 +74,13 @@ const _noAnswer = LookupException('No answer from the server. Check your connect
 List<Map<String, dynamic>> _list(Map<String, dynamic> answer, String key) =>
     [for (final item in answer[key] as List) Map<String, dynamic>.from(item as Map)];
 
-Future<Map<String, dynamic>> _ask(String event, [Map<String, dynamic> data = const {}]) {
+Future<Map<String, dynamic>> _ask(String event, [Object data = const <String, dynamic>{}]) {
   final socket = SocketService().socket;
   if (socket == null) return Future.error(_noAnswer);
   return _askOn(socket, event, data);
 }
 
-Future<Map<String, dynamic>> _askOn(io.Socket socket, String event, Map<String, dynamic> data) async {
+Future<Map<String, dynamic>> _askOn(io.Socket socket, String event, Object data) async {
   final completer = Completer<Map<String, dynamic>>();
   socket.emitWithAck(event, data, ack: (dynamic answer) {
     if (completer.isCompleted) return;

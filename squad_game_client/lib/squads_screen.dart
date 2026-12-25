@@ -6,10 +6,11 @@ import 'game_header.dart';
 
 // Squads screen (side menu → Squads).
 // - Not in a squad: five cards, one per squad. A vacant squad (no leader) can be
-//   claimed by tapping its card; the player becomes its Squad Leader.
+//   claimed by tapping its card; the player becomes its Squad Leader. It may still
+//   have members and money, if its last leader died.
 // - In a squad: the squad's leader, assistant, bank and members, management
 //   actions for the leader/assistant, and a button to leave. A second tab shows
-//   all the squads (nothing can be claimed while in a squad).
+//   all the squads (while in a squad, only that one can be claimed, if it's vacant).
 // The server (squads.js) checks every action.
 class SquadsScreen extends StatefulWidget {
   final String time;
@@ -81,7 +82,8 @@ class _SquadsScreenState extends State<SquadsScreen> {
   void _onSquadResult(dynamic data) {
     if (!mounted || data is! Map) return;
     // Squad invites accepted or declined from a chat are reported there, not here.
-    if (data['action'] == 'accept' || data['action'] == 'decline') return;
+    // Assuming command is reported by main.dart.
+    if (const ['accept', 'decline', 'assume'].contains(data['action'])) return;
     setState(() => _busy = false);
     _showSnack(data['message']?.toString() ?? '', data['success'] == true);
   }
@@ -110,11 +112,13 @@ class _SquadsScreenState extends State<SquadsScreen> {
 
   // ==================== ACTIONS ====================
   Future<void> _claim(Map<String, dynamic> squad) async {
+    final bool hasMembers = ((squad['memberCount'] as num?) ?? 0) > 0;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Claim ${squad['name']}?'),
-        content: const Text('This squad is vacant. If you claim it, you will become its Squad Leader.'),
+        content: Text('This squad is vacant. If you claim it, you will become its Squad Leader.'
+            '${hasMembers ? ' Its members and its bank stay with the squad.' : ''}'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Claim')),
@@ -453,8 +457,9 @@ class _SquadsScreenState extends State<SquadsScreen> {
 
   Widget _squadCard(Map<String, dynamic> squad) {
     final bool vacant = squad['vacant'] == true;
-    final bool canClaim = vacant && _mySquad == null; // one squad at a time
     final bool isMine = _mySquad != null && squad['id'] == _mySquad!['id'];
+    final bool canClaim = vacant && (_mySquad == null || isMine); // one squad at a time
+    final int memberCount = (squad['memberCount'] as num?)?.toInt() ?? 0;
     final Color color = _squadColors[squad['id']] ?? Colors.blueGrey;
     final String tagline = (squad['tagline'] ?? '').toString();
 
@@ -519,7 +524,9 @@ class _SquadsScreenState extends State<SquadsScreen> {
                           ? 'No Squad Leader · Tap to claim'
                           : vacant
                               ? 'No Squad Leader'
-                              : 'Squad Leader: ${squad['leaderName']}',
+                              : squad['awaitingCommand'] == true
+                                  ? 'Squad Leader died · Assistant taking command'
+                                  : 'Squad Leader: ${squad['leaderName']}',
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
@@ -527,8 +534,8 @@ class _SquadsScreenState extends State<SquadsScreen> {
                       ),
                     ),
                   ),
-                  if (!vacant)
-                    Text('${squad['memberCount'] ?? 0} members', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                  if (!vacant || memberCount > 0)
+                    Text('$memberCount member${memberCount == 1 ? '' : 's'}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
                 ],
               ),
             ],
@@ -608,6 +615,15 @@ class _SquadsScreenState extends State<SquadsScreen> {
               ],
             )),
             const SizedBox(height: 12),
+
+            // The leader died: the assistant takes over, or anyone can claim it
+            if (s['awaitingCommand'] == true && role == 'assistant') ...[
+              Center(child: _actionButton(Icons.military_tech, 'Assume Command', SocketService().assumeSquadCommand)),
+              const SizedBox(height: 12),
+            ] else if (s['vacant'] == true) ...[
+              Center(child: _actionButton(Icons.military_tech, 'Claim squad', () => _claim(s))),
+              const SizedBox(height: 12),
+            ],
 
             // Leader / assistant actions
             if (canManage) ...[

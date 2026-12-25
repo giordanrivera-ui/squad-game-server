@@ -7,10 +7,16 @@
 
 const { getSpecialOpCooldownRemaining, formatCooldown, recordSpecialOpInvite } = require('./specialOperations.js');
 const { recordSquadInvite } = require('./squads.js');
+const { MAX_PRIVATE_LENGTH, MAX_NAME_LENGTH, lengthOf, maySendPrivate, isBlockedBetween } = require('./chatSafety.js');
 
 // The app may not write to Firestore (see the Firestore rules), so everything a
 // player does with their messages is saved here.
 const MAX_PUSH_TOKENS = 5; // phones per player that get notifications
+const MAX_NOTIFICATION_LENGTH = 200; // Firebase refuses big notifications
+
+// All private messages of a player are in their player record, which can hold 1 MB.
+// When they pass this size, the oldest ones are removed.
+const MAX_INBOX_BYTES = 200 * 1024;
 
 const isShortText = (value, max = 200) => typeof value === 'string' && value.length > 0 && value.length <= max;
 
@@ -27,6 +33,26 @@ async function updateMessages(db, email, change) {
     if (!Array.isArray(messages)) return;
     const updated = change(messages);
     if (updated !== messages) transaction.update(playerRef, { messages: updated });
+  });
+}
+
+function trimInbox(messages) {
+  let size = Buffer.byteLength(JSON.stringify(messages));
+  let start = 0;
+  while (size > MAX_INBOX_BYTES && start < messages.length - 1) {
+    size -= Buffer.byteLength(JSON.stringify(messages[start])) + 1; // 1 for the comma
+    start++;
+  }
+  return start > 0 ? messages.slice(start) : messages;
+}
+
+async function addToInbox(db, email, message) {
+  const playerRef = db.collection('players').doc(email);
+  await db.runTransaction(async (transaction) => {
+    const doc = await transaction.get(playerRef);
+    if (!doc.exists) return;
+    const messages = Array.isArray(doc.data().messages) ? doc.data().messages : [];
+    transaction.update(playerRef, { messages: trimInbox([...messages, message]) });
   });
 }
 
@@ -137,21 +163,36 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
   onSave('invite-response', (email, data) => saveInviteResponse(db, email, data));
   onSave('push-token', (email, data) => savePushToken(db, admin, email, data?.token));
 
-  socket.on('private-message', async (data) => {
-    if (!data || typeof data.to !== 'string') return;
+  // Answers through the ack: { success: true } or { success: false, message }.
+  socket.on('private-message', async (data, ack) => {
+    const answer = typeof ack === 'function' ? ack : () => {};
+    const isInvite = data?.type === 'special_invite' || data?.type === 'squad_invite';
+
+    // Tells the sender why it was not sent. Invites have their own result event.
+    const refuse = (message) => {
+      if (data?.type === 'special_invite') socket.emit('special-invite-result', { success: false, target: data.to, message });
+      if (data?.type === 'squad_invite') socket.emit('squad-invite-result', { success: false, target: data.to, message });
+      answer({ success: false, message });
+    };
 
     const from = socket.data.displayName;
-    const msgId = data.id || Date.now().toString();
+    if (!socket.data.email || !from) return refuse('You are not logged in yet.');
+    if (!data || !isShortText(data.to, MAX_NAME_LENGTH)) return refuse('That player was not found.');
 
-    // Support both plain text and structured messages (e.g. special_invite)
-    let messageContent;
-    if (typeof data.msg === 'string') {
-      messageContent = data.msg;
-    } else if (data.type === 'special_invite' || data.type) {
-      messageContent = { ...data };
-    } else {
-      return;
+    // Plain text, or an invite. The server fills in what the invite card shows.
+    let messageContent = null;
+    if (!isInvite) {
+      if (typeof data.msg !== 'string' || !data.msg.trim()) return refuse('Type a message first.');
+      if (lengthOf(data.msg) > MAX_PRIVATE_LENGTH) {
+        return refuse(`Messages can be up to ${MAX_PRIVATE_LENGTH} characters.`);
+      }
+      messageContent = data.msg.trim();
     }
+    if (!maySendPrivate(socket.data.email)) {
+      return refuse("You're sending messages too fast. Wait a few seconds.");
+    }
+
+    const msgId = isShortText(String(data.id ?? ''), 60) ? String(data.id) : Date.now().toString();
 
     const baseMsg = {
       from,
@@ -166,30 +207,22 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
         .limit(1)
         .get();
 
-      if (querySnapshot.empty) {
-        if (data.type === 'squad_invite') {
-          socket.emit('squad-invite-result', { success: false, target: data.to, message: `Player ${data.to} was not found.` });
-        }
-        if (data.type === 'special_invite') {
-          socket.emit('special-invite-result', { success: false, target: data.to, message: `Player ${data.to} was not found.` });
-        }
-        return;
-      }
+      if (querySnapshot.empty) return refuse(`Player ${data.to} was not found.`);
 
       const recipientDoc = querySnapshot.docs[0];
       const recipientData = recipientDoc.data();
       const toEmail = recipientDoc.id;
 
+      // The same words whoever blocked whom
+      if (await isBlockedBetween(db, socket.data.email, toEmail)) {
+        return refuse(isInvite ? `You can't invite ${data.to}.` : `You can't send messages to ${data.to}.`);
+      }
+
       // Special op invites: refuse if the invited player is on special op cooldown.
       if (data.type === 'special_invite') {
         const cooldownLeft = getSpecialOpCooldownRemaining(recipientData);
         if (cooldownLeft > 0) {
-          socket.emit('special-invite-result', {
-            success: false,
-            target: data.to,
-            message: `${data.to} can't join a special operation for another ${formatCooldown(cooldownLeft)}.`
-          });
-          return;
+          return refuse(`${data.to} can't join a special operation for another ${formatCooldown(cooldownLeft)}.`);
         }
 
         // The server checks the invite (sender leads an op, real empty position,
@@ -202,10 +235,7 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
           inviteeData: recipientData,
           position: data.position,
         });
-        if (!check.ok) {
-          socket.emit('special-invite-result', { success: false, target: data.to, message: check.message });
-          return;
-        }
+        if (!check.ok) return refuse(check.message);
 
         // The invite card shows what the server checked, not what the app sent
         // (and never the leader's email address).
@@ -229,10 +259,7 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
           inviteeEmail: toEmail,
           inviteeData: recipientData,
         });
-        if (!check.ok) {
-          socket.emit('squad-invite-result', { success: false, target: data.to, message: check.message });
-          return;
-        }
+        if (!check.ok) return refuse(check.message);
         messageContent = {
           type: 'squad_invite',
           from,
@@ -251,28 +278,19 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
         isRead: false
       };
 
-      await recipientDoc.ref.update({
-        messages: admin.firestore.FieldValue.arrayUnion(msgForRecipient)
-      });
+      await addToInbox(db, toEmail, msgForRecipient);
 
       // Save to sender's messages (marked as read + isFromMe)
-      const senderDoc = await db.collection('players').doc(socket.data.email).get();
-      if (senderDoc.exists) {
-        const msgForSender = {
-          type: 'private',
-          data: {
-            ...baseMsg,
-            to: data.to,
-            isFromMe: true
-          },
-          timestamp: new Date().toISOString(),
-          isRead: true
-        };
-
-        await senderDoc.ref.update({
-          messages: admin.firestore.FieldValue.arrayUnion(msgForSender)
-        });
-      }
+      await addToInbox(db, socket.data.email, {
+        type: 'private',
+        data: {
+          ...baseMsg,
+          to: data.to,
+          isFromMe: true
+        },
+        timestamp: new Date().toISOString(),
+        isRead: true
+      });
 
       // Real-time delivery if recipient is online
       const targetSocket = onlineSockets.get(data.to);
@@ -281,17 +299,18 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
       }
       // Offline → FCM push notification
       else if (recipientData.fcmTokens?.length > 0) {
+        const preview = isInvite ? 'New message' : [...messageContent].slice(0, MAX_NOTIFICATION_LENGTH).join('');
         const fcmMessage = {
           notification: {
             title: `${from} sent a message`,
-            body: typeof data.msg === 'string' ? data.msg : 'New message'
+            body: preview
           },
           android: { priority: 'high' },
           data: {
             type: 'private',
             sender: from,
-            msg: typeof data.msg === 'string' ? data.msg : JSON.stringify(messageContent),
-            id: String(msgId)
+            msg: isInvite ? JSON.stringify(messageContent) : preview,
+            id: msgId
           },
           tokens: recipientData.fcmTokens
         };
@@ -315,17 +334,11 @@ module.exports = function registerPrivateMessaging(io, socket, deps) {
       if (data.type === 'squad_invite') {
         socket.emit('squad-invite-result', { success: true, target: data.to });
       }
+      answer({ success: true });
 
     } catch (err) {
       console.error('private-message error:', err);
-      if (data.type === 'special_invite') {
-        socket.emit('special-invite-result', { success: false, target: data.to, message: 'Could not send the invitation. Please try again.' });
-      }
-      if (data.type === 'squad_invite') {
-        socket.emit('squad-invite-result', { success: false, target: data.to, message: 'Could not send the invitation. Please try again.' });
-      }
-      // Optional: emit an error back to the sender
-      // socket.emit('error', { type: 'private-message', message: 'Failed to send message' });
+      refuse(isInvite ? 'Could not send the invitation. Please try again.' : 'Could not send the message. Please try again.');
     }
   });
 };

@@ -297,6 +297,19 @@ class Sidebar extends StatelessWidget {
             ),
           ),
 
+          SizedBox(
+            height: 48,
+            child: ListTile(
+              leading: const Icon(Icons.security),
+              title: const Text('Bunker'),
+              selected: currentScreen == 17,
+              onTap: () {
+                onScreenChanged(17);
+                Navigator.pop(context);
+              },
+            ),
+          ),
+
           // Unlocked with enough Skill
           if ((stats['skill'] ?? 0) >= craftingSkillRequired)
             SizedBox(

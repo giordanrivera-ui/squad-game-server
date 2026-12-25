@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'chat_safety.dart';
+import 'constants.dart';
 import 'socket_service.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -111,6 +113,35 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  Future<void> _send() async {
+    final text = _inputController.text.trim();
+    if (text.isEmpty) return;
+    _inputController.clear();
+    final error = await SocketService().sendPrivateMessage(widget.partner, text);
+    if (error == null || !mounted) return;
+    if (_inputController.text.isEmpty) _inputController.text = text; // so it isn't lost
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(error), backgroundColor: Colors.red[700]),
+    );
+  }
+
+  Widget _blockedBar() {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            Expanded(child: Text('You blocked ${widget.partner}.')),
+            TextButton(
+              onPressed: () => unblockPlayer(context, widget.partner),
+              child: const Text('Unblock'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _handleAccept(Map<String, dynamic> item, Map<String, dynamic> invite) {
     // Marked accepted only once the server confirms the join; if it refuses,
     // the buttons come back. The server's answer is shown by the main screen.
@@ -137,7 +168,13 @@ class _ChatScreenState extends State<ChatScreen> {
     final socketService = SocketService();
 
     return Scaffold(
-      appBar: AppBar(title: Text('💬 Chat with ${widget.partner}')),
+      appBar: AppBar(
+        title: Text('💬 Chat with ${widget.partner}'),
+        actions: [
+          if (!isOwnName(widget.partner))
+            PlayerSafetyMenu(name: widget.partner, source: ReportSource.private),
+        ],
+      ),
       body: ValueListenableBuilder<List<Map<String, dynamic>>>(
         valueListenable: socketService.inboxNotifier,
         builder: (context, allMessages, child) {
@@ -276,11 +313,31 @@ if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
                 : CrossAxisAlignment.start,
             children: [
               Text(msgText, style: const TextStyle(fontSize: 16)),
-              IconButton(
-                icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(),
-                onPressed: () => socketService.deleteMessage(msgId),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    onPressed: () => socketService.deleteMessage(msgId),
+                  ),
+                  if (!isFromMe) ...[
+                    const SizedBox(width: 16),
+                    IconButton(
+                      icon: Icon(Icons.flag_outlined, size: 18, color: Colors.grey[700]),
+                      tooltip: 'Report this message',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      onPressed: () => showReportDialog(
+                        context,
+                        widget.partner,
+                        source: ReportSource.private,
+                        messageId: msgId,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ],
           ),
@@ -293,7 +350,11 @@ if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
       ),
 
       // Bottom input bar
-      bottomNavigationBar: SafeArea(
+      bottomNavigationBar: ValueListenableBuilder<List<String>>(
+        valueListenable: socketService.blockedPlayers,
+        builder: (context, blocked, inputBar) =>
+            blocked.contains(widget.partner) ? _blockedBar() : inputBar!,
+        child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(8),
           child: Row(
@@ -307,24 +368,21 @@ if (rawMsg is Map && rawMsg['type'] == 'special_invite') {
                       borderRadius: BorderRadius.all(Radius.circular(25)),
                     ),
                     contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    counterText: '',
                   ),
+                  maxLength: GameConstants.maxPrivateLength,
                   maxLines: null,
                 ),
               ),
               const SizedBox(width: 8),
               IconButton(
                 icon: const Icon(Icons.send, color: Colors.blue, size: 32),
-                onPressed: () {
-                  final text = _inputController.text.trim();
-                  if (text.isNotEmpty) {
-                    SocketService().sendPrivateMessage(widget.partner, text);
-                    _inputController.clear();
-                  }
-                },
+                onPressed: _send,
               ),
             ],
           ),
         ),
+      ),
       ),
     );
   }

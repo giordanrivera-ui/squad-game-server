@@ -1,5 +1,6 @@
 // view_profile.dart (UPDATED - Combined message when BOTH weapon and armor are hidden)
 import 'package:flutter/material.dart';
+import 'chat_safety.dart';
 import 'player_lookup.dart';
 
 class ViewProfileScreen extends StatefulWidget {
@@ -68,6 +69,10 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
         title: Text(
           '${_profileData!['displayName']}${widget.isDead ? ' (Deceased)' : ''}',
           ),
+        actions: [
+          if (!isOwnName(widget.displayName))
+            PlayerSafetyMenu(name: widget.displayName, source: ReportSource.profile),
+        ],
       ),
       backgroundColor: Colors.grey[800],
       body: SingleChildScrollView(

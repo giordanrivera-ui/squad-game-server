@@ -7,6 +7,15 @@ const {
   CONTRACT_OPTIONS_HOURS,
 } = require('../constants');
 
+/**
+ * Whether this driver is on a contract with this vehicle. Several drivers can have
+ * the same name, so the id decides. Only very old data has no id.
+ */
+function isDriverOf(driver, vehicle) {
+  if (vehicle.assignedDriverId) return vehicle.assignedDriverId === driver.driverId;
+  return Boolean(vehicle.assignedDriverName) && vehicle.assignedDriverName === driver.name;
+}
+
 function getBaseCooldown(skill = 1) {
   return Math.max(MIN_COOLDOWN_SEC, BASE_JOB_COOLDOWN_SEC - skill);
 }
@@ -67,6 +76,7 @@ function prepareMoneyEvents(events) {
 }
 
 module.exports = {
+  isDriverOf,
   getBaseCooldown,
   generateJobDurationSeconds,
   calculatePayout,

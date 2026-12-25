@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'chat_screen.dart';
+import 'chat_safety.dart';
 import 'view_profile.dart';
 import 'socket_service.dart';
 import 'invite_to_special_op_screen.dart';
@@ -72,6 +73,9 @@ class _OnlinePlayersScreenState extends State<OnlinePlayersScreen> {
         (stats['activeSpecialOperation'] ?? '').toString().isNotEmpty;
     final bool isSelf = name == currentDisplayName;
 
+    final bool isBlocked = SocketService().blockedPlayers.value.contains(name);
+    final screenContext = context; // stays when the menu closes
+
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -115,6 +119,24 @@ class _OnlinePlayersScreenState extends State<OnlinePlayersScreen> {
                 );
               },
             ),
+          if (!isSelf) ...[
+            ListTile(
+              leading: const Icon(Icons.flag_outlined),
+              title: const Text('Report'),
+              onTap: () {
+                Navigator.pop(context);
+                showReportDialog(screenContext, name, source: ReportSource.profile);
+              },
+            ),
+            ListTile(
+              leading: Icon(isBlocked ? Icons.lock_open : Icons.block),
+              title: Text(isBlocked ? 'Unblock' : 'Block'),
+              onTap: () {
+                Navigator.pop(context);
+                isBlocked ? unblockPlayer(screenContext, name) : confirmBlockPlayer(screenContext, name);
+              },
+            ),
+          ],
         ],
       ),
     );

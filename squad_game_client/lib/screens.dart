@@ -18,6 +18,7 @@ export 'fitness_center_screen.dart';
 export 'squads_screen.dart';
 export 'blackjack_screen.dart';
 export 'crafting_screen.dart';
+export 'bunker_screen.dart';
 export 'dashboard_header.dart';
 export 'dashboard_bankcard.dart';
 export 'dashboard_timers.dart';

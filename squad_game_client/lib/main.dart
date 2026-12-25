@@ -7,6 +7,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'socket_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'player_lookup.dart';
+import 'chat_safety.dart';
 import 'constants.dart';
 import 'loading_screen.dart';
 import 'wake_up_overlay.dart';
@@ -26,6 +27,7 @@ import 'audio_service.dart';
 import 'sighting_overlay.dart';
 import 'special_op_result_overlay.dart';
 import 'innate_power_overlay.dart';
+import 'squad_command_overlay.dart';
 import 'ad_service.dart';
 import 'firebase_options.dart';
 
@@ -283,7 +285,7 @@ class GameScreen extends StatefulWidget {
 class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   final SocketService _socketService = SocketService();
 
-  List<String> messages = [];
+  List<Map<String, dynamic>> messages = []; // public chat: {id, from, text}
   List<String> onlinePlayers = [];
   TextEditingController _controller = TextEditingController();
 
@@ -316,6 +318,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   final ValueNotifier<List<Sighting>> _sightings = ValueNotifier([]);
   OverlayEntry? _specialOpResultOverlay;
   OverlayEntry? _innatePowerOverlay;
+  OverlayEntry? _squadCommandOverlay;
   String? _innatePowerShownFor; // character who already saw it, so it can't show twice
 
   @override
@@ -340,6 +343,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _socketService.loginStatus.addListener(_showInnatePower);
     _socketService.specialOpResultNotifier.addListener(_showSpecialOpResult);
     _socketService.specialOpJoinNoticeNotifier.addListener(_showSpecialOpJoinNotice);
+    _socketService.squadCommandNotifier.addListener(_showSquadCommand);
+    _socketService.squadCommandResultNotifier.addListener(_showSquadCommandResult);
 
         _socketService.statsNotifier.addListener(() {
       setState(() {});  // Just refresh the UI when stats update
@@ -451,6 +456,7 @@ _socketService.socket?.on('loot-decision-result', (data) {
     if (!mounted) return;
     setState(() {});
     if (!_socketService.deathNotifier.value) return;
+    _socketService.squadCommandNotifier.value = null; // dead players are out of their squad
     // Close screens and dialogs opened on top of the game, or they hide the death screen
     final route = ModalRoute.of(context);
     if (route != null && route.isActive && !route.isCurrent) {
@@ -497,6 +503,7 @@ _socketService.socket?.on('loot-decision-result', (data) {
     if (!mounted) return;
     setState(() => _wakingUp = false);
     _showInnatePower(); // it waited for the animation
+    _showSquadCommand();
   }
 
   // From the loading screen, when the server refused the login
@@ -608,9 +615,10 @@ _socketService.socket?.on('loot-decision-result', (data) {
       }
     });
     
-    _socketService.socket?.on(SocketEvents.message, (data) {
+    _socketService.socket?.on(SocketEvents.chatMessage, (data) {
+      if (data is! Map) return;
       setState(() {
-        messages.add(data);
+        messages.add(Map<String, dynamic>.from(data));
         if (messages.length > GameConstants.maxChatMessages) {
           messages.removeAt(0);
         }
@@ -644,7 +652,7 @@ Widget build(BuildContext context) {
       final bool isPlayerDead = (stats['dead'] == true) || (stats['health'] ?? 100) <= 0 || (_socketService.deathNotifier.value == true);
 
       if (isPlayerDead || _startingNewLife) {
-        return DeathScreen(starting: _startingNewLife, onStartNewLife: _startNewLife);
+        return DeathScreen(starting: _startingNewLife, onStartNewLife: _startNewLife, bunker: stats['bunker']);
       }
 
       // ==================== MAIN APP WITH BACK NAVIGATION HANDLING ====================
@@ -782,6 +790,8 @@ Widget build(BuildContext context) {
                                                             ? BlackjackScreen( time: time, onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(), )
                                                             : _currentScreen == 16
                                                             ? CraftingScreen( time: time, onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(), )
+                                                            : _currentScreen == 17
+                                                            ? BunkerScreen( time: time, onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(), )
                                                             : BusinessesScreen(
                                                               time: time,
                                                               onMenuPressed: () => _scaffoldKey.currentState?.openDrawer(),
@@ -1051,9 +1061,29 @@ Builder(
                     ),
 
                     // Chat Messages
-                    SliverList.builder(
-                      itemCount: messages.length,
-                      itemBuilder: (_, i) => ListTile(title: Text(messages[i])),
+                    ValueListenableBuilder<List<String>>(
+                      valueListenable: _socketService.blockedPlayers,
+                      builder: (_, blocked, __) {
+                        final visible = messages.where((m) => !blocked.contains(m['from'])).toList();
+                        return SliverList.builder(
+                          itemCount: visible.length,
+                          itemBuilder: (_, i) {
+                            final name = '${visible[i]['from']}';
+                            return ListTile(
+                              textColor: Colors.white, // the background is dark
+                              iconColor: Colors.white70,
+                              title: Text('$name: ${visible[i]['text']}'),
+                              trailing: isOwnName(name)
+                                  ? null
+                                  : PlayerSafetyMenu(
+                                      name: name,
+                                      source: ReportSource.chat,
+                                      messageId: '${visible[i]['id']}',
+                                    ),
+                            );
+                          },
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -1066,15 +1096,18 @@ Builder(
                   children: [
                     Expanded(
                       child: TextField(
-                        controller: _controller, 
-                        decoration: const InputDecoration(hintText: 'Type message...')
+                        controller: _controller,
+                        maxLength: GameConstants.maxChatLength,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: const InputDecoration(
+                          hintText: 'Type message...',
+                          hintStyle: TextStyle(color: Colors.white54),
+                          counterText: '',
+                        ),
                       ),
                     ),
                     ElevatedButton(
-                      onPressed: () {
-                        _socketService.sendMessage(_controller.text);
-                        _controller.clear();
-                      },
+                      onPressed: _sendChat,
                       child: const Text('Send'),
                     ),
                   ],
@@ -1088,13 +1121,27 @@ Builder(
   );
 }
 
+  Future<void> _sendChat() async {
+    final text = _controller.text.trim();
+    if (text.isEmpty) return;
+    _controller.clear();
+    final error = await _socketService.sendMessage(text);
+    if (error == null || !mounted) return;
+    if (_controller.text.isEmpty) _controller.text = text; // so it isn't lost
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(error), backgroundColor: Colors.red[700]),
+    );
+  }
+
   void _showNewMessageDialog(BuildContext context) {
     final toController = TextEditingController();
     final msgController = TextEditingController();
+    String? error;
+    bool sending = false;
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setDialogState) => AlertDialog(
         title: const Text('New Private Message'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1106,29 +1153,45 @@ Builder(
             const SizedBox(height: 12),
             TextField(
               controller: msgController,
-              decoration: const InputDecoration(labelText: 'Your message'),
+              decoration: const InputDecoration(labelText: 'Your message', counterText: ''),
+              maxLength: GameConstants.maxPrivateLength,
               maxLines: 4,
             ),
+            if (error != null) ...[
+              const SizedBox(height: 8),
+              Text(error!, style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+            ],
           ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           TextButton(
-            onPressed: () {
+            onPressed: sending ? null : () async {
               final to = toController.text.trim();
               final msg = msgController.text.trim();
-              if (to.isNotEmpty && msg.isNotEmpty) {
-                SocketService().sendPrivateMessage(to, msg);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Message sent to $to!')),
-                );
+              if (to.isEmpty || msg.isEmpty) return;
+              setDialogState(() {
+                sending = true;
+                error = null;
+              });
+              final problem = await SocketService().sendPrivateMessage(to, msg);
+              if (!ctx.mounted) return;
+              if (problem != null) {
+                setDialogState(() {
+                  sending = false;
+                  error = problem;
+                });
+                return;
               }
               Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Message sent to $to!')),
+              );
             },
-            child: const Text('Send'),
+            child: Text(sending ? 'Sending...' : 'Send'),
           ),
         ],
-      ),
+      )),
     );
   }
 
@@ -1221,6 +1284,37 @@ Builder(
       ),
     );
     Overlay.of(context).insert(_specialOpResultOverlay!);
+  }
+
+  // ==================== SQUAD LEADER DIED ====================
+  // This player is the assistant and has to take over.
+  void _showSquadCommand() {
+    if (!mounted) return;
+    _squadCommandOverlay?.remove();
+    _squadCommandOverlay = null;
+    final data = _socketService.squadCommandNotifier.value;
+    if (data == null || _wakingUp) return; // shown by _onAwake instead
+
+    _squadCommandOverlay = OverlayEntry(
+      builder: (context) => SquadCommandOverlay(
+        squadName: data['squadName']?.toString() ?? 'your squad',
+        fallenLeaderName: data['fallenLeaderName']?.toString(),
+        onAssumeCommand: _socketService.assumeSquadCommand, // also closes this
+      ),
+    );
+    Overlay.of(context).insert(_squadCommandOverlay!);
+  }
+
+  void _showSquadCommandResult() {
+    final data = _socketService.squadCommandResultNotifier.value;
+    if (data == null || !mounted) return;
+    _socketService.squadCommandResultNotifier.value = null;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(data['message']?.toString() ?? ''),
+        backgroundColor: data['success'] == true ? Colors.green[700] : Colors.red[700],
+      ),
+    );
   }
 
   // ==================== INNATE POWER ====================
@@ -1663,6 +1757,8 @@ void _updateSightingsOverlay() {
     _socketService.loginStatus.removeListener(_showInnatePower);
     _socketService.specialOpResultNotifier.removeListener(_showSpecialOpResult);
     _socketService.specialOpJoinNoticeNotifier.removeListener(_showSpecialOpJoinNotice);
+    _socketService.squadCommandNotifier.removeListener(_showSquadCommand);
+    _socketService.squadCommandResultNotifier.removeListener(_showSquadCommandResult);
     _socketService.crimeAlertNotifier.removeListener(_showCrimeAlert);
     _socketService.peterSightingNotifier.removeListener(_showPeterSighting);
     _socketService.bigWinNotifier.removeListener(_showBigWin);
@@ -1673,6 +1769,7 @@ void _updateSightingsOverlay() {
     _deliverJusticeOverlay?.remove();
     _specialOpResultOverlay?.remove();
     _innatePowerOverlay?.remove();
+    _squadCommandOverlay?.remove();
     WidgetsBinding.instance.removeObserver(this);
     _incomeTimer?.cancel();
     _globalIncomeTimer?.cancel();  // Cancel global timer

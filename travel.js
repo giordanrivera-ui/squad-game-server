@@ -159,7 +159,7 @@ async function handleTravel(db, socket, destination) {
         socket,
         -cost,
         `Travel to ${destination}`,
-        { ...player, balance: newBalance },
+        player, // still has the balance from before the trip
         docRef,
         tx
       );

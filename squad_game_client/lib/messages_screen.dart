@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'socket_service.dart';
 import 'chat_screen.dart';
+import 'chat_safety.dart';
 import 'game_header.dart';
 
 class MessagesScreen extends StatelessWidget {
@@ -45,7 +46,9 @@ class MessagesScreen extends StatelessWidget {
                 top: false,
                 child: Container(
                   color: Colors.black.withOpacity(0.2),
-                  child: ValueListenableBuilder<List<Map<String, dynamic>>>(
+                  child: Column(children: [
+                  const BlockedPlayersTile(),
+                  Expanded(child: ValueListenableBuilder<List<Map<String, dynamic>>>(
                     valueListenable: socketService.inboxNotifier,
                     builder: (context, allMessages, child) {
                       if (allMessages.isEmpty) {
@@ -168,7 +171,8 @@ class MessagesScreen extends StatelessWidget {
                         ],
                       );
                     },
-                  ),
+                  )),
+                  ]),
                 ),
               ),
             ),

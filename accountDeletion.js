@@ -8,9 +8,9 @@
  * transaction history, DNA, taxi business, invites, ad records, placed bounties,
  * profiles of dead characters and the profile photo. Hospitals, blackjack tables
  * and squad and special op places are given up first.
- * Kept: character names (without the email), so nobody can take them over, and
- * messages in other players' inboxes. The web page tells people this. If you store
- * something new about a player, add it to wipeData below.
+ * Kept: character names (without the email), so nobody can take them over,
+ * messages in other players' inboxes, and reports (without the email). The web page
+ * tells people this. If you store something new about a player, add it to wipeData below.
  *
  * The login goes last, so someone whose deletion failed halfway can try again.
  */
@@ -26,6 +26,8 @@ const { taxiService } = require('./taxi/application/TaxiService');
 const { imprisonedPlayers, broadcastPrisonList } = require('./prison');
 const { cancelHitExpiry, scheduleHitExpiry } = require('./hitlistExpiry');
 const { unregisterPlayerBonds } = require('./bonds.js');
+const { forgetPlayer } = require('./chatSafety.js');
+const { forgetAcceptedTerms } = require('./termsOfUse.js');
 
 const RECENT_LOGIN_MS = 5 * 60 * 1000; // the password must have been entered this recently
 const FINAL_SWEEP_MS = 10 * 1000;
@@ -157,6 +159,8 @@ async function wipeData(db, email) {
   const usedNames = await db.collection('usedNames').where('originalEmail', '==', email).get();
   await Promise.all(usedNames.docs.map(doc => doc.ref.update({ originalEmail: admin.firestore.FieldValue.delete() })));
 
+  await forgetPlayer(db, email, admin.firestore.FieldValue.delete());
+  await forgetAcceptedTerms(db, email);
   await db.collection('blackjackGames').doc(email).delete();
   await db.collection('characterDna').doc(email).delete();
   await db.recursiveDelete(db.collection('players').doc(email)); // with the transactions in it

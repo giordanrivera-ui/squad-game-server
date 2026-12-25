@@ -1,3 +1,4 @@
+const { isDeepStrictEqual } = require('util');
 const admin = require('firebase-admin');
 const { calculateNetWorth } = require('./netWorth');
 const { getCurrentPeriodPropertyIncome, billFromIncome } = require('./properties/PropertyTaxCalculator');
@@ -22,6 +23,14 @@ function getAvailableBalance(player) {
   return player.balance || 0;
 }
 
+// Added to a "not enough money" message when the player has the money but part of it
+// is frozen (a witness can still take it back). Otherwise empty.
+function frozenMoneyNote(player, cost) {
+  return (player?.balance || 0) >= cost && getAvailableBalance(player) < cost
+    ? ' (some of your money is temporarily frozen)'
+    : '';
+}
+
 /**
  * Centralized transaction logger.
  * 
@@ -36,6 +45,7 @@ function getAvailableBalance(player) {
  *        socket emit is deliberately skipped – the caller must emit after
  *        the outer transaction has successfully committed (safe under retries).
  */
+// playerData.balance must be the balance BEFORE this change: the amount is added here.
 async function logTransaction(socket, amount, description, playerData, docRef, transaction = null) {
   if (!socket || typeof amount !== 'number' || !playerData || !docRef) {
     console.warn('[TX] Invalid logTransaction call - missing params');
@@ -192,6 +202,21 @@ function isItemFrozen(item, now = Date.now()) {
   return Boolean(item?.frozenUntil) && item.frozenUntil > now;
 }
 
+// The fields that differ between two versions of a player, for update(). Saving only
+// these can't undo what another action (like moving a vehicle to the taxi fleet)
+// saved in the meantime. Saving a whole player outside a transaction can.
+function changedFields(before, after) {
+  const changes = {};
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (after[key] === undefined) {
+      if (before[key] !== undefined) changes[key] = admin.firestore.FieldValue.delete();
+    } else if (!isDeepStrictEqual(before[key], after[key])) {
+      changes[key] = after[key];
+    }
+  }
+  return changes;
+}
+
 async function clearCrimeFreezeForPlayer(db, identifier, isEmail = false) {
   if (!identifier) return;
 
@@ -212,29 +237,20 @@ async function clearCrimeFreezeForPlayer(db, identifier, isEmail = false) {
       resolvedDisplayName = identifier;
     }
 
-    await playerRef.update({
-      frozenCrimeMoney: admin.firestore.FieldValue.delete(),
-      crimeFreezeUntil: admin.firestore.FieldValue.delete()
-    });
-
-    const snap = await playerRef.get();
-    if (snap.exists) {
-      let data = snap.data();
-      if (data.inventory && Array.isArray(data.inventory)) {
-        let changed = false;
-        data.inventory = data.inventory.map(item => {
-          if (item.frozenUntil) {
-            changed = true;
-            const { frozenUntil, ...cleanItem } = item;
-            return cleanItem;
-          }
-          return item;
-        });
-        if (changed) {
-          await playerRef.update({ inventory: data.inventory });
-        }
+    // In a transaction, so it can't put back an item that is moved at the same moment
+    await db.runTransaction(async (t) => {
+      const snap = await t.get(playerRef);
+      if (!snap.exists) return;
+      const { inventory } = snap.data();
+      const update = {
+        frozenCrimeMoney: admin.firestore.FieldValue.delete(),
+        crimeFreezeUntil: admin.firestore.FieldValue.delete()
+      };
+      if (Array.isArray(inventory) && inventory.some(item => item.frozenUntil)) {
+        update.inventory = inventory.map(({ frozenUntil, ...cleanItem }) => cleanItem);
       }
-    }
+      t.update(playerRef, update);
+    });
 
     console.log(`[CRIME FREEZE] Cleared frozen loot for ${resolvedDisplayName}`);
   } catch (err) {
@@ -311,6 +327,8 @@ module.exports = {
   getAvailableBalance,
   cleanupExpiredCrimeFreeze,
   clearCrimeFreezeForPlayer,
+  changedFields,
+  frozenMoneyNote,
   hasBookkeeping,
   hasAdvancedBookkeeping,
   getMaxFleetSize,
