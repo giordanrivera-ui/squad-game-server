@@ -120,18 +120,15 @@ setInterval(() => {
 
 const MAX_CONCURRENCY = 15;
 
-function pruneTicks(ticks, lastProcessedWeek, now, trailingAlreadyAdded = false) {
-  if (!Array.isArray(ticks) || ticks.length === 0) return ticks;
-  if (!trailingAlreadyAdded) {
-    const safetyCutoff = now - (26 * 7 * 24 * 60 * 60 * 1000);
-    return ticks.filter(t => t && typeof t.endTime === 'number' && t.endTime >= safetyCutoff);
-  }
-  let cutoff = now - (8 * 7 * 24 * 60 * 60 * 1000);
-  if (lastProcessedWeek) {
-    const lastStart = DateTime.fromISO(lastProcessedWeek, { zone: 'Europe/London' }).toMillis();
-    cutoff = Math.min(cutoff, lastStart - (2 * 7 * 24 * 60 * 60 * 1000));
-  }
-  return ticks.filter(t => t && typeof t.endTime === 'number' && t.endTime >= cutoff);
+// Income records are only needed until their week has been taxed. Keeps the last
+// taxed week as a spare, and everything after it. Before the first tax bill,
+// nothing is removed.
+function pruneTicks(ticks, lastProcessedWeek) {
+  if (!Array.isArray(ticks) || !lastProcessedWeek) return ticks;
+  const lastTaxedWeekStart = DateTime.fromISO(lastProcessedWeek, { zone: 'Europe/London' })
+    .set({ hour: 7 })
+    .toMillis();
+  return ticks.filter(t => t && typeof t.endTime === 'number' && t.endTime >= lastTaxedWeekStart);
 }
 
 function buildPropertyIncomeHistory(details, player) {
@@ -252,9 +249,7 @@ function settleIncome(player, capTime, now) {
     const existing = Array.isArray(player.propertyIncomeTicks) ? player.propertyIncomeTicks : [];
     player.propertyIncomeTicks = pruneTicks(
       [...existing, ...awardResult.ticks],
-      player.propertyTaxLastProcessedWeek,
-      now,
-      !!player.propertyTaxTrailingAlreadyAdded
+      player.propertyTaxLastProcessedWeek
     );
   }
 
@@ -594,9 +589,7 @@ async function buyUpgrade(db, socket, propertyName, upgradeName) {
         const existing = Array.isArray(player.propertyIncomeTicks) ? player.propertyIncomeTicks : [];
         player.propertyIncomeTicks = pruneTicks(
           [...existing, ...settled.ticks],
-          player.propertyTaxLastProcessedWeek,
-          now,
-          !!player.propertyTaxTrailingAlreadyAdded
+          player.propertyTaxLastProcessedWeek
         );
       }
 
@@ -1027,5 +1020,6 @@ module.exports = {
   processOverduePropertiesForPlayer,
   restampPlayerEstateRates,
   initPropertyService,
-  pruneTicks
+  pruneTicks,
+  isDead
 };

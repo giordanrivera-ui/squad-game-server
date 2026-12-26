@@ -195,6 +195,76 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
           '${seconds.toString().padLeft(2, '0')}';
   }
 
+  List<Map> get _reminderChoices =>
+      (SocketService().taxReminders['choices'] as List? ?? []).whereType<Map>().toList();
+
+  String? get _reminderChoice =>
+      (_stats['propertyTaxReminder'] ?? SocketService().taxReminders['default']) as String?;
+
+  /// When this reminder arrives, in the player's own time zone. Null for "Off".
+  String? _reminderTime(Map choice) {
+    final offset = (choice['offsetMs'] as num?)?.toInt();
+    final billAt = _nextTaxBillAt;
+    if (offset == null || billAt == null) return null;
+    return DateFormat('EEEE HH:mm').format(DateTime.fromMillisecondsSinceEpoch(billAt + offset));
+  }
+
+  void _chooseReminder() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const ListTile(
+                title: Text('Property tax reminder', style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text('One phone notification a week, shown in your local time.'),
+              ),
+              for (final choice in _reminderChoices)
+                ListTile(
+                  title: Text(choice['label'] as String),
+                  subtitle: _reminderTime(choice) == null ? null : Text(_reminderTime(choice)!),
+                  trailing: choice['id'] == _reminderChoice
+                      ? const Icon(Icons.check, color: Colors.green)
+                      : null,
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    SocketService().setPropertyTaxReminder(choice['id'] as String);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// "Reminder: Saturday 21:00", tap to change.
+  Widget _buildReminderRow() {
+    final current = _reminderChoices.where((c) => c['id'] == _reminderChoice).firstOrNull;
+    final text = current == null ? '' : (_reminderTime(current) ?? current['label'] as String);
+    return InkWell(
+      onTap: _chooseReminder,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          children: [
+            const Icon(Icons.notifications_outlined, color: Colors.white70, size: 18),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text('Reminder: $text', style: const TextStyle(fontSize: 14, color: Colors.white70)),
+            ),
+            const Text('Change', style: TextStyle(fontSize: 14, color: Colors.lightBlueAccent)),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showFullImage(String imagePath) {
     showDialog(
       context: context,
@@ -293,6 +363,7 @@ class _PropertiesScreenState extends State<PropertiesScreen> {
                               ),
                             ),
                           ],
+                          if (_reminderChoices.isNotEmpty) _buildReminderRow(),
                         ],
                       ),
                     ),

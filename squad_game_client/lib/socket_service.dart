@@ -336,6 +336,11 @@ class SocketService {
   /// 2 minutes is only the fallback before that message arrives.
   int claimIntervalMs = 2 * 60 * 1000;
 
+  /// When the property tax reminder can arrive, from the server (`init`):
+  /// { default, choices: [{ id, label, offsetMs }] }, offsetMs counted from the bill.
+  /// propertyTaxReminder.js is the only copy of the list.
+  Map<String, dynamic> taxReminders = {};
+
   int serverTimeOffset = 0;
   int get currentServerTime => DateTime.now().millisecondsSinceEpoch + serverTimeOffset;
 
@@ -444,6 +449,9 @@ socket?.on(SocketEvents.init, (data) {
     }
     if (data['claimIntervalMs'] is num && (data['claimIntervalMs'] as num) > 0) {
       claimIntervalMs = (data['claimIntervalMs'] as num).toInt();
+    }
+    if (data['taxReminders'] is Map) {
+      taxReminders = Map<String, dynamic>.from(data['taxReminders'] as Map);
     }
 
     // Server-provided upgrade tables
@@ -1346,6 +1354,7 @@ socket?.on(SocketEvents.updateStats, (data) {
   void buyProperty(String name) => socket?.emit('buy-property', name);
   void buyUpgrade(String propertyName, String upgradeName) { socket?.emit('buy-upgrade', { 'propertyName': propertyName, 'upgradeName': upgradeName,});}
   void payPropertyTax() => socket?.emit('pay-property-tax');
+  void setPropertyTaxReminder(String choice) => socket?.emit('set-property-tax-reminder', choice);
   void claimIncome() => socket?.emit('claim-income');
 
   void requestBondMarket() { socket?.emit('request-bond-market');}

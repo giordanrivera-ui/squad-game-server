@@ -20,8 +20,8 @@ const io = new Server(server, {
 
 const { connectRedis } = require('./redis.js');   // ← adjust path if redis.js is in a different folder
 const { logTransaction, getRankTitle, getRankTableForClient, addExperienceAndGrantPoints, getAvailableBalance, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, changedFields, hasBookkeeping, prepareForClient, isItemFrozen } = require('./utils');
-const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax,
-  rebuildPropertyScheduler, startPropertyScheduler, processOverduePropertiesForPlayer,
+const { properties, handleBuyProperty, handleBuyUpgrade, handleClaimIncome, handlePayPropertyTax, handleSetTaxReminder, getTaxRemindersForClient,
+  rebuildPropertyScheduler, startPropertyScheduler, startPropertyTaxReminders, processOverduePropertiesForPlayer,
   claimIntervalMs } = require('./properties');
 const { handleKillAttempt, markPlayerAsDead } = require('./combat.js');
 const { handleExecuteOperation, getOpCashForClient } = require('./operations.js');
@@ -308,6 +308,7 @@ const onlineSockets = new Map();
 
     await rebuildPropertyScheduler(db);
     startPropertyScheduler(db, { onlineSockets });
+    startPropertyTaxReminders(db);
 
     try {
       await startCourseEffectScheduler(db, { onlineSockets, syncPartyTeamSynergy });
@@ -763,6 +764,8 @@ io.on('connection', (socket) => {
       upgradeCosts: UPGRADE_COSTS,
       upgradeBoosts: UPGRADE_BOOSTS,
       claimIntervalMs: claimIntervalMs,
+      // When the property tax reminder can arrive (single source: propertyTaxReminder.js)
+      taxReminders: getTaxRemindersForClient(),
       vehicles: vehicleTemplates,
       weapons: weaponTemplates,
       hospitalCounts: hospitalCounts,
@@ -1104,6 +1107,10 @@ socket.on('attempt-rescue', async (targetDisplayName) => {
 
   socket.on('pay-property-tax', async () => {
     await handlePayPropertyTax(db, socket);
+  });
+
+  socket.on('set-property-tax-reminder', async (choice) => {
+    await handleSetTaxReminder(db, socket, choice);
   });
 
   socket.on('allocate-attribute', async (data) => {

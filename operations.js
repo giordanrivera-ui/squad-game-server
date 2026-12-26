@@ -318,6 +318,16 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
   };
 }
 
+// isCaught makes the app show the message as a refusal, not as a reward.
+function sendDeadRefusal(socket, operation) {
+  socket.emit('operation-result', {
+    operation,
+    isCaught: true,
+    message: 'You are dead and cannot perform operations.',
+    prisonEndTime: 0
+  });
+}
+
 async function handleExecuteOperation(db, socket, data, deps) {
   const { 
     io, 
@@ -361,6 +371,12 @@ async function handleExecuteOperation(db, socket, data, deps) {
     let initialP = initialSnap.data();
     const operation = data.operation;
     const displayName = initialP.displayName || socket.data.displayName;
+
+    // === Dead Check (Fast Path) ===
+    if (initialP.dead) {
+      sendDeadRefusal(socket, operation);
+      return;
+    }
 
     // === Prison Check (Fast Path) ===
     if (initialP.prisonEndTime && Date.now() < initialP.prisonEndTime) {
@@ -490,6 +506,9 @@ async function handleExecuteOperation(db, socket, data, deps) {
       if (!freshSnap.exists) throw new Error('Player not found');
 
       let p = freshSnap.data();
+
+      // === Re-check death inside transaction (they may have just been killed) ===
+      if (p.dead) throw new Error('Dead');
 
       p.experience = Math.max(0, Number(p.experience) || 0);
       p.skill = Math.max(0, Number(p.skill) || 0);
@@ -766,6 +785,10 @@ opportunities.set(p.displayName, opportunityObj);
   } catch (error) {
     if (error.message === 'On cooldown') return;
     if (error.message === 'In prison') return;
+    if (error.message === 'Dead') {
+      sendDeadRefusal(socket, data.operation);
+      return;
+    }
 
     console.error('[OPERATION ERROR]', error);
     socket.emit('error', { message: 'Operation failed. Please try again.' });

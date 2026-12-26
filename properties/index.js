@@ -20,6 +20,11 @@ const {
   buildPaymentUpdates,
   bornFrozenLastClaim
 } = require('./propertyTaxIntegration');
+const {
+  startPropertyTaxReminders,
+  getTaxRemindersForClient,
+  handleSetTaxReminder
+} = require('./propertyTaxReminder');
 
 async function handleBuyProperty(db, socket, propertyName) {
   return propertyService.buyProperty(db, socket, propertyName);
@@ -45,10 +50,13 @@ module.exports = {
   handleBuyUpgrade,
   handleClaimIncome,
   handlePayPropertyTax,
+  handleSetTaxReminder,
 
   rebuildPropertyScheduler,
   startPropertyScheduler,
   stopPropertyScheduler,
+  startPropertyTaxReminders,
+  getTaxRemindersForClient,
   processOverduePropertiesForPlayer,
   restampPlayerEstateRates,
   initPropertyService,

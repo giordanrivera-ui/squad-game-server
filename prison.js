@@ -134,6 +134,11 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
   let saver = saverDoc.data();
   const saverStealth = saver.stealth || 0;
 
+  if (saver.dead) {
+    socket.emit('rescue-result', { success: false, message: 'You are dead and cannot rescue anyone.' });
+    return;
+  }
+
   if (Date.now() < (saver.prisonEndTime || 0)) {
     socket.emit('rescue-result', { success: false, message: 'You are in prison and cannot rescue others.' });
     return;
@@ -164,19 +169,23 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
       await targetQuery.docs[0].ref.update({ lastLowLevelOp: 0 });
     }
 
-    // Also updates the rank and gives the attribute points if this is a rank-up
+    // Also updates the rank and gives the attribute points if this is a rank-up.
+    // No reward (null) if they were killed since the check above.
     saver = await db.runTransaction(async (t) => {
       const doc = await t.get(saverDocRef);
+      if (!doc.exists || doc.data().dead) return null;
       const p = await addExperienceAndGrantPoints(saverDocRef, doc.data(), 15);
       t.update(saverDocRef, changedFields(doc.data(), p));
       return p;
     });
 
-    socket.emit('rescue-result', {
-      success: true,
-      message: `You successfully rescued ${targetDisplayName}! +15 EXP`
-    });
-    socket.emit('update-stats', prepareForClient(saver));
+    if (saver) {
+      socket.emit('rescue-result', {
+        success: true,
+        message: `You successfully rescued ${targetDisplayName}! +15 EXP`
+      });
+      socket.emit('update-stats', prepareForClient(saver));
+    }
 
     const rescuedSocket = onlineSockets.get(targetDisplayName);
     if (rescuedSocket) {

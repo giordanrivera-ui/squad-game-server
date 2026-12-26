@@ -123,6 +123,15 @@ async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, 
     console.error('[DEATH] Error removing from squad:', error);
   }
 
+  // ==================== LEAVE OR CANCEL THEIR SPECIAL OP ON DEATH ====================
+  try {
+    // Loaded here because specialOperations.js itself needs this file
+    const { leaveSpecialOpOnDeath } = require('./specialOperations.js');
+    await leaveSpecialOpOnDeath(db, targetEmail, targetDisplayName, io);
+  } catch (error) {
+    console.error('[DEATH] Error leaving the special op:', error);
+  }
+
   // ==================== CLEAR PROPERTY TAX STATE ON DEATH ====================
   try {
   await db.collection('players').doc(targetEmail).update({
@@ -270,6 +279,13 @@ async function handleKillAttempt(db, socket, data, deps) {
   }
 }
 
+// Why this player can't attack anyone right now, or null if they can.
+function getAttackBlock(player) {
+  if (player.dead) return 'You are dead and cannot kill anyone.';
+  if (Date.now() < (player.prisonEndTime || 0)) return 'You cannot kill anyone while you are in prison.';
+  return null;
+}
+
 async function runKillAttempt(db, socket, data, deps) {
   const { onlineSockets, removeFromOnlineList, io } = deps;
 
@@ -289,6 +305,11 @@ async function runKillAttempt(db, socket, data, deps) {
   let attacker = attackerDoc.data();
 
   // Checks
+  const blocked = getAttackBlock(attacker);
+  if (blocked) {
+    socket.emit('kill-result', { success: false, message: blocked });
+    return;
+  }
   if (getAvailableBalance(attacker) < 10000) {
     socket.emit('kill-result', { success: false, message: `Not enough balance for mobilizing costs${frozenMoneyNote(attacker, 10000)}.` });
     return;
@@ -324,31 +345,60 @@ async function runKillAttempt(db, socket, data, deps) {
     return;
   }
 
-  // Bullet calculation
-  const { needed: b, withoutArmor: bulletsWithoutArmor } = getBulletsToKill(attacker, target, {
-    power: attacker.overallPower || 0,
-    marksmanship: attacker.marksmanship || 0,
-  });
+  // Check, pay and kill in one step, with a fresh look at both players. When two
+  // players attack the same target at once, only the first can kill them; the other
+  // is refused and pays nothing.
+  const attack = await db.runTransaction(async (t) => {
+    const a = (await t.get(attackerDocRef)).data();
+    const victim = (await t.get(targetDocRef)).data();
+    const refuse = (message) => ({ refused: message });
 
-  // Pay the mobilizing cost and the bullets now, with a fresh look at the player.
-  // Everything below only adds to what is saved, so it can't undo something the
-  // player does while the kill is worked out (like moving a vehicle).
-  const paid = await db.runTransaction(async (t) => {
-    const p = (await t.get(attackerDocRef)).data();
-    if (!p || getAvailableBalance(p) < 10000 || data.bullets > (p.bullets || 0)) return null;
-    t.update(attackerDocRef, { balance: p.balance - 10000, bullets: p.bullets - data.bullets });
-    return p; // as it was before paying
+    if (!a) return refuse('Attacker profile not found.');
+    // They may have died or been caught since the first check
+    const blockedNow = getAttackBlock(a);
+    if (blockedNow) return refuse(blockedNow);
+    // The name is checked too: they may have died and started a new character
+    if (!victim || victim.dead || victim.displayName !== data.target) return refuse('Target is already dead.');
+    if (!a.weapon || a.overallPower <= 0) return refuse('You must equip a weapon.');
+    if (getAvailableBalance(a) < 10000 || data.bullets > (a.bullets || 0)) {
+      return refuse('You no longer have enough money or bullets.');
+    }
+
+    const { needed, withoutArmor } = getBulletsToKill(a, victim, {
+      power: a.overallPower || 0,
+      marksmanship: a.marksmanship || 0,
+    });
+    const killed = data.bullets >= needed;
+
+    t.update(attackerDocRef, {
+      balance: a.balance - 10000,
+      bullets: a.bullets - data.bullets,
+      ...(killed && { kills: admin.firestore.FieldValue.increment(1) }),
+    });
+    if (killed) {
+      t.update(targetDocRef, { dead: true, health: 0, displayName: null, displayNameLower: null });
+      // In the same step, so nobody can take the name before it is retired
+      t.set(db.collection('usedNames').doc(data.target.toLowerCase()), {
+        name: data.target,
+        taken: true,
+        takenAt: admin.firestore.FieldValue.serverTimestamp()
+      });
+    }
+    return { paid: a, victim, killed, withoutArmor }; // both as they were before
   });
-  if (!paid) {
-    socket.emit('kill-result', { success: false, message: 'You no longer have enough money or bullets.' });
+  if (attack.refused) {
+    socket.emit('kill-result', { success: false, message: attack.refused });
     return;
   }
+  const { paid, killed, withoutArmor: bulletsWithoutArmor } = attack;
+  attacker = paid;
+  target = attack.victim;
   await logTransaction(socket, -10000, 'Mobilizing for Kill', paid, attackerDocRef);
 
   let success = false;
   let message = '';
 
-  if (data.bullets >= b) {
+  if (killed) {
     success = true;
     message = 'Kill successful! Target eliminated.';
 
@@ -362,6 +412,7 @@ async function runKillAttempt(db, socket, data, deps) {
     }
 
     // === DEATH LOGIC ===
+    // They are already saved as dead. This releases everything they owned.
     await markPlayerAsDead(db, target, targetEmail, data.target, io, deps.lootDecisionWindows);
 
     target.dead = true;
@@ -370,13 +421,6 @@ async function runKillAttempt(db, socket, data, deps) {
     target.displayNameLower = null;
 
     removeFromOnlineList(data.target);
-
-    await targetDocRef.update({ 
-      dead: true, 
-      health: 0,
-      displayName: null,
-      displayNameLower: null 
-    });
 
     // Notify target if online
     const targetSocket = onlineSockets.get(data.target);
@@ -393,20 +437,23 @@ async function runKillAttempt(db, socket, data, deps) {
       .get();
 
     if (!hitQuery.empty) {
-      const hitDoc = hitQuery.docs[0];
-      const hitData = hitDoc.data();
-      const beforeReward = await db.runTransaction(async (t) => {
+      const hitRef = hitQuery.docs[0].ref;
+      // Close the bounty and pay it in one step, so it can't be paid twice, or be
+      // paid and also refunded because it expires at the same moment.
+      const claim = await db.runTransaction(async (t) => {
+        const hit = (await t.get(hitRef)).data();
         const p = (await t.get(attackerDocRef)).data();
-        t.update(attackerDocRef, { balance: (p.balance || 0) + hitData.reward });
-        return p;
+        if (!hit?.active || !p) return null;
+        t.update(hitRef, { active: false });
+        t.update(attackerDocRef, { balance: (p.balance || 0) + hit.reward });
+        return { reward: hit.reward, before: p };
       });
-      await logTransaction(socket, hitData.reward, `Bounty Claimed on ${data.target}`, beforeReward, attackerDocRef);
-      await hitDoc.ref.update({ active: false });
-      cancelHitExpiry(hitDoc.id);
-      socket.emit('hit-claimed', { target: data.target, reward: hitData.reward });
+      if (claim) {
+        cancelHitExpiry(hitRef.id);
+        await logTransaction(socket, claim.reward, `Bounty Claimed on ${data.target}`, claim.before, attackerDocRef);
+        socket.emit('hit-claimed', { target: data.target, reward: claim.reward });
+      }
     }
-
-    await attackerDocRef.update({ kills: admin.firestore.FieldValue.increment(1) });
 
   } else {
     success = false;

@@ -310,6 +310,10 @@ function prepareForClient(player) {
     delete prepared.expectedCurrentPeriodTax;
   }
 
+  // Only the server needs these records, and they are far bigger than the rest
+  // of the player. Must come after the expected tax above, which is based on them.
+  delete prepared.propertyIncomeTicks;
+
   return prepared;
 }
 

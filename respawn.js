@@ -3,6 +3,7 @@ const { prepareForClient } = require('./utils');
 const { taxiService } = require('./taxi/application/TaxiService');
 const { stopBountyRefunds } = require('./bounties');
 const { removeDeadPlayer } = require('./squads.js');
+const { leaveSpecialOpOnDeath } = require('./specialOperations.js');
 
 function registerRespawnHandler(socket, { db, io, normalLocations, getRankTitle, cleanupJusticeDecisionsForDeadCriminal }) {
   
@@ -55,6 +56,9 @@ function registerRespawnHandler(socket, { db, io, normalLocations, getRankTitle,
 
       // Same for their squad, so the new character has no access to its bank
       await removeDeadPlayer(db, email, io);
+
+      // And their special op: their spot in a crew, or the whole operation if they led it
+      await leaveSpecialOpOnDeath(db, email, oldName, io);
 
       // Bounties of the old character must not pay out to the new one
       await stopBountyRefunds(db, email);

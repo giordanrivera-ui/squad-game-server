@@ -339,6 +339,11 @@ async function handleInitiateSpecialOp(db, socket, data, logTransaction) {
 
   let p = doc.data();
 
+  if (p.dead) {
+    socket.emit('special-op-initiated', { success: false, message: 'You are dead and cannot start a special operation.' });
+    return;
+  }
+
   // Prevent starting a new one if already in one
   if (p.activeSpecialOperationParty) {
     socket.emit('special-op-initiated', { 
@@ -388,7 +393,7 @@ async function handleInitiateSpecialOp(db, socket, data, logTransaction) {
   // can't undo something they do at the same moment (like moving a vehicle).
   const before = await db.runTransaction(async (t) => {
     const fresh = (await t.get(docRef)).data();
-    if (!fresh || fresh.activeSpecialOperationParty || getAvailableBalance(fresh) < cost) return null;
+    if (!fresh || fresh.dead || fresh.activeSpecialOperationParty || getAvailableBalance(fresh) < cost) return null;
     t.update(docRef, {
       balance: fresh.balance - cost,
       activeSpecialOperation: data.operation,          // backward compatibility
@@ -514,6 +519,7 @@ async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) 
       const p = leaderData.activeSpecialOperationParty;
 
       // ---------- Checks ----------
+      if (joinerData.dead) throw new Error('DEAD');
       if (!p || p.leaderEmail !== leaderEmail || p.operation !== operation) throw new Error('NO_OPERATION');
 
       const invite = inviteDoc.exists ? inviteDoc.data() : null;
@@ -550,7 +556,7 @@ async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) 
 
       // ---------- Writes ----------
       // Every member's copy of the party, including the new member's.
-      const memberEmails = [...new Set(Object.values(p.positions).filter(m => m?.email).map(m => m.email))];
+      const memberEmails = [...await getCurrentMembers(transaction, db, p), joinerEmail];
       for (const memberEmail of memberEmails) {
         const update = { activeSpecialOperationParty: p };
         if (memberEmail === joinerEmail) update.activeSpecialOperation = p.operation;
@@ -563,6 +569,7 @@ async function handleAcceptSpecialOpInvite(db, socket, data, { onlineSockets }) 
     const messages = {
       NO_OPERATION: 'Leader no longer online or operation cancelled.',
       NO_PROFILE: 'Your player profile not found.',
+      DEAD: 'You are dead and cannot join a special operation.',
       NOT_INVITED: 'This invite is no longer valid. Ask the leader to invite you again.',
       ALREADY_IN_OP: 'You are already in a special operation.',
       POSITION_TAKEN: 'Position already taken.',
@@ -611,57 +618,83 @@ async function handleDeclineSpecialOpInvite(db, socket, data) {
   socket.emit('special-op-decline-result', { success: true, leaderName });
 }
 
-// ==================== LIVE MARKSMANSHIP SYNC FOR PARTY (NEW) ====================
+// ==================== SAVING CHANGES TO A PARTY ====================
+// Changes the party a player is in, for every member at once. change(party, player)
+// edits the party and returns true if there is something to save.
+// Returns the saved party, or null if nothing was saved.
+// In one transaction that reads the leader's copy (the one Cancel and Execute clear).
+// Otherwise a party that was just cancelled could be saved again, together with the
+// weapons that were already given back.
+async function updateParty(db, playerEmail, change) {
+  const players = db.collection('players');
+  return db.runTransaction(async (t) => {
+    const player = (await t.get(players.doc(playerEmail))).data();
+    const own = player?.activeSpecialOperationParty;
+    if (!own) return null;
+
+    const party = own.leaderEmail === playerEmail
+      ? own
+      : (await t.get(players.doc(own.leaderEmail))).data()?.activeSpecialOperationParty;
+    if (!party || party.createdAt !== own.createdAt) return null;
+
+    if (!change(party, player)) return null;
+    for (const memberEmail of await getCurrentMembers(t, db, party)) {
+      t.update(players.doc(memberEmail), { activeSpecialOperationParty: party });
+    }
+    return party;
+  });
+}
+
+function getPartyEmails(party) {
+  return [...new Set(Object.values(party.positions || {}).filter(m => m?.email).map(m => m.email))];
+}
+
+// Is this player's current character in this party? A crew spot is kept by email, so
+// a player who died and started a new character still has the old one's spot. The new
+// character isn't part of the party: respawning cleared their copy of it.
+function isInParty(player, party) {
+  const own = player?.activeSpecialOperationParty;
+  return !!own && own.leaderEmail === party.leaderEmail && own.createdAt === party.createdAt;
+}
+
+// Is this email's spot from an old character? Then its weapons are gone too, like
+// everything else that character owned.
+function isOldSpot(player, party, email) {
+  return getPartyEmails(party).includes(email) && !isInParty(player, party);
+}
+
+// Emails of the members whose copy of the party should be updated.
+async function getCurrentMembers(t, db, party) {
+  const current = [];
+  for (const email of getPartyEmails(party)) {
+    const doc = await t.get(db.collection('players').doc(email));
+    if (isInParty(doc.data(), party)) current.push(email);
+  }
+  return current;
+}
+
+// Sends the party to every member who is online.
+function sendPartyUpdate(party, onlineSockets) {
+  for (const member of Object.values(party.positions || {})) {
+    if (!member?.displayName) continue;
+    const memberSocket = onlineSockets.get(member.displayName);
+    if (memberSocket) memberSocket.emit('special-op-party-update', { party });
+  }
+}
+
+// ==================== LIVE MARKSMANSHIP SYNC FOR PARTY ====================
 async function syncPartyMemberMarksmanship(db, playerEmail, newMarksmanship, { onlineSockets }) {
   try {
-    const playerDoc = await db.collection('players').doc(playerEmail).get();
-    const p = playerDoc.data();
-    if (!p?.activeSpecialOperationParty) return;
+    const party = await updateParty(db, playerEmail, (p) => {
+      const occupant = Object.values(p.positions || {}).find(o => o?.email === playerEmail);
+      if (!occupant || occupant.marksmanship === newMarksmanship) return false;
+      occupant.marksmanship = newMarksmanship;
+      p.overallPower = calculatePartyOverallPower(p);
+      return true;
+    });
+    if (!party) return;
 
-    const party = p.activeSpecialOperationParty;
-
-    let changed = false;
-
-    // Update this player's marksmanship in the party object
-    for (const [position, occupant] of Object.entries(party.positions || {})) {
-      if (occupant && occupant.email === playerEmail) {
-        if (occupant.marksmanship !== newMarksmanship) {
-          occupant.marksmanship = newMarksmanship;
-          changed = true;
-        }
-        break;
-      }
-    }
-
-    if (!changed) return;
-
-    // Recalculate the entire party power (using latest marksmanship)
-    party.overallPower = calculatePartyOverallPower(party);
-
-    // Save the fresh party object to EVERY member
-    const emailsInParty = Object.values(party.positions)
-      .filter(o => o && o.email)
-      .map(o => o.email);
-
-    const batch = db.batch();
-    for (const email of emailsInParty) {
-      const docRef = db.collection('players').doc(email);
-      batch.update(docRef, { activeSpecialOperationParty: party });
-    }
-    await batch.commit();
-
-    // Broadcast live update to all online party members
-    for (const email of emailsInParty) {
-      const memberDoc = await db.collection('players').doc(email).get();
-      const memberName = memberDoc.data()?.displayName;
-      if (memberName) {
-        const socket = onlineSockets.get(memberName);
-        if (socket) {
-          socket.emit('special-op-party-update', { party });
-        }
-      }
-    }
-
+    sendPartyUpdate(party, onlineSockets);
     console.log(`[SPECIAL-OP] Live marksmanship sync for ${playerEmail} → party power now ${party.overallPower}`);
   } catch (e) {
     console.error('[SPECIAL-OP] Marksmanship sync error:', e);
@@ -671,69 +704,27 @@ async function syncPartyMemberMarksmanship(db, playerEmail, newMarksmanship, { o
 // ==================== LIVE TEAM SYNERGY BONUS SYNC ====================
 async function syncPartyTeamSynergy(db, leaderEmail, { onlineSockets }) {
   try {
-    const leaderDoc = await db.collection('players').doc(leaderEmail).get();
-    const leaderData = leaderDoc.data();
-    if (!leaderData?.activeSpecialOperationParty) {
-      console.log(`[SPECIAL-OP] No active party for ${leaderEmail} — nothing to sync`);
-      return;
-    }
+    const party = await updateParty(db, leaderEmail, (p, leaderData) => {
+      const oldPower = p.overallPower;
+      const oldBonus = p.leaderCrewBonus === true;
+      p.leaderCompletedCourses = leaderData.completedCourses || [];
+      p.leaderCrewBonus = leaderData.crewLeaderBonus === true;
+      p.overallPower = calculatePartyOverallPower(p);
+      return p.overallPower !== oldPower || p.leaderCrewBonus !== oldBonus;
+    });
+    if (!party) return;
 
-    let party = leaderData.activeSpecialOperationParty;
-
-    // === FORCE FRESH DATA ===
-    party = {
-      ...party,                                    // shallow copy of top level
-      leaderCompletedCourses: leaderData.completedCourses || [],
-      leaderCrewBonus: leaderData.crewLeaderBonus === true,
-    };
-    const bonusChanged = party.leaderCrewBonus !== (leaderData.activeSpecialOperationParty.leaderCrewBonus === true);
-
-    // Recalculate power using the fresh courses
-    const oldPower = party.overallPower;
-    party.overallPower = calculatePartyOverallPower(party);
-
-    if (oldPower === party.overallPower && !bonusChanged) {
-      console.log(`[SPECIAL-OP] Team Synergy sync — no power change for ${leaderEmail}`);
-      return;
-    }
-
+    sendPartyUpdate(party, onlineSockets);
     console.log(`[SPECIAL-OP] ✅ Team Synergy applied! ${leaderEmail} → new power: ${party.overallPower}`);
-
-    // === CRITICAL: Use a completely fresh object + batch.set with merge:false to force write ===
-    const freshParty = JSON.parse(JSON.stringify(party));   // deep clone
-
-    const emailsInParty = Object.values(party.positions || {})
-      .filter(o => o && o.email)
-      .map(o => o.email);
-
-    const batch = db.batch();
-    for (const email of emailsInParty) {
-      const docRef = db.collection('players').doc(email);
-      batch.set(docRef, { 
-        activeSpecialOperationParty: freshParty 
-      }, { merge: true });   // merge:true is safe here because we are overwriting the whole field
-    }
-    await batch.commit();
-
-    // Broadcast live update
-    for (const email of emailsInParty) {
-      const memberDoc = await db.collection('players').doc(email).get();
-      const memberName = memberDoc.data()?.displayName;
-      if (memberName) {
-        const socket = onlineSockets.get(memberName);
-        if (socket) {
-          socket.emit('special-op-party-update', { party: freshParty });
-        }
-      }
-    }
   } catch (e) {
     console.error('[SPECIAL-OP] Team Synergy sync error:', e);
   }
 }
 
 // ==================== CANCEL SPECIAL OPERATION ====================
+// leaderDied: it is cancelled because the leader died, so tell the crew that instead.
 async function handleCancelSpecialOp(db, socket, deps = {}) {
-  const { onlineSockets } = deps;
+  const { onlineSockets, leaderDied = false } = deps;
 
   const email = socket.data.email;
   if (!email) return;
@@ -770,7 +761,7 @@ async function handleCancelSpecialOp(db, socket, deps = {}) {
       // ---------- Writes ----------
       const changed = new Map(); // email -> fresh data, for players who got a weapon back
       for (const [playerEmail, doc] of docs) {
-        if (!doc.exists) continue;
+        if (!doc.exists || isOldSpot(doc.data(), party, playerEmail)) continue;
         const update = {};
         if (memberEmails.includes(playerEmail)) {
           update.activeSpecialOperation = null;
@@ -802,8 +793,11 @@ async function handleCancelSpecialOp(db, socket, deps = {}) {
   }
 
   const { party, callerData, memberEmails, changed, returnedCount } = result;
-  const leaderName = callerData.displayName || 'The leader';
-  const cancelText = `${leaderName} has cancelled the operation.`;
+  // A dead player's name is already cleared from their data
+  const leaderName = callerData.displayName || (leaderDied && socket.data.displayName) || 'The leader';
+  const cancelText = leaderDied
+    ? `${leaderName} was killed, so the operation is cancelled.`
+    : `${leaderName} has cancelled the operation.`;
 
   if (onlineSockets) {
     // Cancellation message + cleared party UI for every online member.
@@ -811,12 +805,14 @@ async function handleCancelSpecialOp(db, socket, deps = {}) {
       if (!member?.displayName) return;
       const memberSocket = onlineSockets.get(member.displayName);
       if (!memberSocket) return;
-      memberSocket.emit('private-message', {
-        from: leaderName,
-        msg: cancelText,
-        id: `cancel-${Date.now()}`,
-        isSystemCancel: true
-      });
+      if (!(leaderDied && member.email === email)) {
+        memberSocket.emit('private-message', {
+          from: leaderName,
+          msg: cancelText,
+          id: `cancel-${Date.now()}`,
+          isSystemCancel: true
+        });
+      }
       if (!changed.has(member.email)) {
         memberSocket.emit('update-stats', {
           activeSpecialOperation: null,
@@ -861,7 +857,8 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
     return;
   }
 
-  // In a transaction, so it can't put back an item that is moved at the same moment.
+  // Everything in one transaction, so it can't put back an item that is moved, or an
+  // operation that is cancelled, at the same moment.
   const docRef = db.collection('players').doc(email);
   const assigned = await db.runTransaction(async (t) => {
     const doc = await t.get(docRef);
@@ -924,60 +921,40 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
 
     party.overallPower = calculatePartyOverallPower(party);
 
-    // === SAVE LEADER'S INVENTORY FIRST ===
-    t.update(docRef, { inventory: p.inventory, activeSpecialOperationParty: party });
-    return { p, party, position, removedWeapon, returnToOtherPlayer };
+    // Everything this changes, per player
+    const updates = new Map((await getCurrentMembers(t, db, party)).map(e => [e, { activeSpecialOperationParty: party }]));
+    updates.set(email, { activeSpecialOperationParty: party, inventory: p.inventory });
+
+    // Hand a replaced weapon back to its owner when that's someone else.
+    let owner = null; // their new data, if they got a weapon back
+    if (returnToOtherPlayer) {
+      const { ownerEmail, weapon } = returnToOtherPlayer;
+      const ownerDoc = await t.get(db.collection('players').doc(ownerEmail));
+      if (ownerDoc.exists && !isOldSpot(ownerDoc.data(), party, ownerEmail)) {
+        const data = ownerDoc.data();
+        const inventory = (Array.isArray(data.inventory) ? data.inventory : []).concat([weapon]);
+        updates.set(ownerEmail, { ...updates.get(ownerEmail), inventory });
+        owner = { ...data, ...updates.get(ownerEmail) };
+        console.log(`[SPECIAL-OP] Returned old weapon "${weapon.name}" to its owner ${ownerEmail}`);
+      }
+    }
+
+    for (const [playerEmail, update] of updates) {
+      t.update(db.collection('players').doc(playerEmail), update);
+    }
+    return { p, party, position, removedWeapon, owner };
   });
   if (!assigned) return;
   if (assigned.refused) {
     socket.emit('error', { message: assigned.refused });
     return;
   }
-  const { p, party, position, removedWeapon, returnToOtherPlayer } = assigned;
+  const { p, party, position, removedWeapon, owner } = assigned;
 
-  // Hand a replaced weapon back to its owner when that's someone else.
-  if (returnToOtherPlayer) {
-    const ownerRef = db.collection('players').doc(returnToOtherPlayer.ownerEmail);
-    const ownerData = await db.runTransaction(async (tx) => {
-      const ownerDoc = await tx.get(ownerRef);
-      if (!ownerDoc.exists) return null;
-      const owner = ownerDoc.data();
-      const inventory = Array.isArray(owner.inventory) ? owner.inventory : [];
-      owner.inventory = inventory.concat([returnToOtherPlayer.weapon]);
-      tx.update(ownerRef, { inventory: owner.inventory });
-      return owner;
-    });
-    if (ownerData) {
-      const ownerSocket = onlineSockets.get(ownerData.displayName);
-      if (ownerSocket) ownerSocket.emit('update-stats', prepareForClient(ownerData));
-      console.log(`[SPECIAL-OP] Returned old weapon "${returnToOtherPlayer.weapon.name}" to its owner ${returnToOtherPlayer.ownerEmail}`);
-    }
-  }
+  const ownerSocket = owner && onlineSockets.get(owner.displayName);
+  if (ownerSocket) ownerSocket.emit('update-stats', prepareForClient(owner));
 
-  // === CRITICAL: DEEP CLONE BEFORE BROADCAST ===
-  const freshParty = JSON.parse(JSON.stringify(party));
-
-  // Save to all members
-  const memberEmails = Object.values(party.positions)
-    .filter(m => m && m.email)
-    .map(m => m.email);
-
-  const batch = db.batch();
-  for (const memberEmail of memberEmails) {
-    const memberRef = db.collection('players').doc(memberEmail);
-    batch.update(memberRef, { activeSpecialOperationParty: freshParty });
-  }
-  await batch.commit();
-
-  // Emit fresh copy to everyone
-  Object.values(party.positions).forEach((member) => {
-    if (!member?.displayName) return;
-    const memberSocket = onlineSockets.get(member.displayName);
-    if (memberSocket) {
-      memberSocket.emit('special-op-party-update', { party: freshParty });
-    }
-  });
-
+  sendPartyUpdate(party, onlineSockets);
   socket.emit('update-stats', prepareForClient(p));
 
   console.log(`[SPECIAL-OP] ${p.displayName} assigned ${removedWeapon.name} to ${position}`);
@@ -985,55 +962,16 @@ async function handleAssignSpecialWeapon(db, socket, data, { onlineSockets }) {
 
 // ==================== LIVE RANK SYNC FOR SPECIAL OPS PARTY ====================
 async function syncPartyMemberRank(db, playerEmail, newRank, { onlineSockets }) {
-  // ← Added { onlineSockets } as 4th parameter
   try {
-    const playerDoc = await db.collection('players').doc(playerEmail).get();
-    const p = playerDoc.data();
-    if (!p?.activeSpecialOperationParty) return;
+    const party = await updateParty(db, playerEmail, (p) => {
+      const occupant = Object.values(p.positions || {}).find(o => o?.email === playerEmail);
+      if (!occupant || occupant.rank === newRank) return false;
+      occupant.rank = newRank;
+      return true;
+    });
+    if (!party) return;
 
-    const party = p.activeSpecialOperationParty;
-    const leaderEmail = party.leaderEmail;
-
-    let changed = false;
-
-    // Update this player's rank in the party object
-    for (const [position, occupant] of Object.entries(party.positions)) {
-      if (occupant && occupant.email === playerEmail) {
-        if (occupant.rank !== newRank) {
-          occupant.rank = newRank;
-          changed = true;
-        }
-        break;
-      }
-    }
-
-    if (!changed) return;
-
-    // Save the updated party to EVERY member of the party
-    const batch = db.batch();
-    const emailsInParty = Object.values(party.positions)
-      .filter(o => o && o.email)
-      .map(o => o.email);
-
-    for (const email of emailsInParty) {
-      const docRef = db.collection('players').doc(email);
-      batch.update(docRef, { activeSpecialOperationParty: party });
-    }
-
-    await batch.commit();
-
-    // Notify all online party members
-    for (const email of emailsInParty) {
-      const memberDoc = await db.collection('players').doc(email).get();
-      const memberName = memberDoc.data()?.displayName;
-      if (memberName) {
-        const socket = onlineSockets.get(memberName);
-        if (socket) {
-          socket.emit('special-op-party-update', { party });
-        }
-      }
-    }
-
+    sendPartyUpdate(party, onlineSockets);
     console.log(`[SPECIAL-OP] Rank sync: ${playerEmail} → ${newRank}`);
   } catch (e) {
     console.error('[SPECIAL-OP] Rank sync error:', e);
@@ -1068,7 +1006,7 @@ async function handleLeaveSpecialOp(db, socket, deps = {}) {
       const leaderRef = db.collection('players').doc(leaverParty.leaderEmail);
       const leaderDoc = await transaction.get(leaderRef);
       const leaderParty = leaderDoc.exists ? leaderDoc.data().activeSpecialOperationParty : null;
-      const party = (leaderParty && leaderParty.operation === leaverParty.operation)
+      const party = isInParty(leaderDoc.data(), leaverParty)
         ? leaderParty
         : leaverParty;
 
@@ -1094,7 +1032,7 @@ async function handleLeaveSpecialOp(db, socket, deps = {}) {
       // ---------- Writes ----------
       const changed = new Map(); // email -> fresh data, for players who got a weapon back
       for (const [playerEmail, doc] of docs) {
-        if (!doc.exists) continue;
+        if (!doc.exists || isOldSpot(doc.data(), party, playerEmail)) continue;
         const data = doc.data();
         const update = {};
         if (playerEmail === email) {
@@ -1158,6 +1096,25 @@ async function handleLeaveSpecialOp(db, socket, deps = {}) {
     : { activeSpecialOperation: null, activeSpecialOperationParty: null });
 
   console.log(`[SPECIAL-OP] ${displayName} left the operation (removed from ${positionToRemove || 'no position'}) — returned ${returnedCount} weapon(s)`);
+}
+
+// Call when a player has died. A leader's operation is cancelled, so the crew can join
+// another one. Anyone else leaves the crew, so the leader can invite someone to their
+// spot; a weapon the leader gave them goes back to the leader.
+// Does nothing if they aren't in a special op.
+async function leaveSpecialOpOnDeath(db, email, displayName, io) {
+  const sockets = [...(io?.sockets?.sockets?.values() || [])];
+  const onlineSockets = new Map(sockets.filter(s => s.data?.displayName).map(s => [s.data.displayName, s]));
+  const own = sockets.find(s => s.data?.email === email);
+  const deadPlayer = {
+    data: { email, displayName },
+    // They didn't ask for this, so don't show them why it wasn't possible
+    emit: (event, data) => { if (event !== 'error') own?.emit(event, data); },
+  };
+  const party = (await db.collection('players').doc(email).get()).data()?.activeSpecialOperationParty;
+  if (!party) return;
+  if (party.leaderEmail === email) await handleCancelSpecialOp(db, deadPlayer, { onlineSockets, leaderDied: true });
+  else await handleLeaveSpecialOp(db, deadPlayer, { onlineSockets });
 }
 
 // ==================== SPECIAL OP SUCCESS CHANCES ====================
@@ -1374,6 +1331,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
       const leaderDoc = await transaction.get(leaderRef);
       if (!leaderDoc.exists) throw new Error('PLAYER_NOT_FOUND');
       const leaderData = leaderDoc.data();
+      if (leaderData.dead) throw new Error('DEAD');
 
       const party = leaderData.activeSpecialOperationParty;
       if (!party) throw new Error('NO_ACTIVE_OP');
@@ -1416,12 +1374,26 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
         }
       }
 
+      // Crew who died just before the op started, so their spot isn't free yet, earn nothing.
+      // The same goes for a new character they started since.
+      const otherDocs = new Map();
+      for (const { email: crewEmail } of crew) {
+        if (crewEmail === email) continue;
+        const ref = db.collection('players').doc(crewEmail);
+        otherDocs.set(crewEmail, { ref, doc: await transaction.get(ref) });
+      }
+      const livingCrew = crew.filter(({ email: crewEmail }) => {
+        if (crewEmail === email) return true;
+        const player = otherDocs.get(crewEmail).doc.data();
+        return !player?.dead && isInParty(player, party);
+      });
+
       // ---------- Weapon loot (successful ops only) ----------
       let loot = null;
       if (success) {
-        const rolled = rollSpecialOpWeaponLoot(party.operation, overallPower, crew.length);
+        const rolled = rollSpecialOpWeaponLoot(party.operation, overallPower, livingCrew.length);
         if (rolled) {
-          const winners = pickRandomMembers(crew, rolled.count);
+          const winners = pickRandomMembers(livingCrew, rolled.count);
           const items = [];
           for (const winner of winners) {
             // Each winner rolls their own gun type.
@@ -1457,7 +1429,6 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
 
       // Broken bone chance for every crew member (success or failure).
       const boneOdds = SPECIAL_OP_BROKEN_BONE_CHANCE[party.operation] || null;
-      const boneChance = boneOdds ? Math.max(boneOdds.normal || 0, boneOdds.highStrength || 0) : 0;
       const brokenBones = []; // display names of crew who broke a bone
       const rollBrokenBone = (playerData, displayName) => {
         if (!boneOdds || playerData.hasBrokenBone) return false;
@@ -1497,13 +1468,10 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
         return died;
       };
 
-      // Read every other player whose doc changes (inventory, experience,
-      // broken bone or damage), before any writes.
-      const otherDocs = new Map();
-      const docsToRead = new Set(inventoryAdds.keys());
-      if (success || xpReward > 0 || moneyShare > 0 || boneChance > 0 || damageRange) crew.forEach(c => docsToRead.add(c.email));
-      for (const playerEmail of docsToRead) {
-        if (playerEmail === email) continue;
+      // The crew was read above. Read anyone else who gets a weapon back,
+      // before any writes.
+      for (const playerEmail of inventoryAdds.keys()) {
+        if (playerEmail === email || otherDocs.has(playerEmail)) continue;
         const ref = db.collection('players').doc(playerEmail);
         otherDocs.set(playerEmail, { ref, doc: await transaction.get(ref) });
       }
@@ -1537,10 +1505,12 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
 
       // One update per other player: clear the op for crew members, add items.
       const crewEmails = new Set(crew.map(c => c.email));
+      const livingEmails = new Set(livingCrew.map(c => c.email));
       const otherEmails = new Set([...crewEmails, ...otherDocs.keys()]);
       otherEmails.delete(email);
 
       for (const playerEmail of otherEmails) {
+        if (isOldSpot(otherDocs.get(playerEmail).doc.data(), party, playerEmail)) continue;
         const update = {};
         if (crewEmails.has(playerEmail)) {
           update.activeSpecialOperation = null;
@@ -1556,7 +1526,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
             const inv = Array.isArray(data.inventory) ? data.inventory : [];
             update.inventory = inv.concat(inventoryAdds.get(playerEmail));
           }
-          if (xpReward > 0 && crewEmails.has(playerEmail)) {
+          if (xpReward > 0 && livingEmails.has(playerEmail)) {
             const pointsBefore = data.unallocatedAttributePoints;
             await addExperienceAndGrantPoints(entry.ref, data, xpReward);
             update.experience = data.experience;
@@ -1565,14 +1535,14 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
               update.unallocatedAttributePoints = data.unallocatedAttributePoints;
             }
           }
-          if (success && crewEmails.has(playerEmail)) {
+          if (success && livingEmails.has(playerEmail)) {
             update.specialOpsCompleted = (data.specialOpsCompleted || 0) + 1;
           }
-          if (moneyShare > 0 && crewEmails.has(playerEmail)) {
+          if (moneyShare > 0 && livingEmails.has(playerEmail)) {
             update.balance = (Number(data.balance) || 0) + moneyShare;
             logMoney(entry.ref, update.balance);
           }
-          if (crewEmails.has(playerEmail)) {
+          if (livingEmails.has(playerEmail)) {
             const name = crew.find(c => c.email === playerEmail).displayName;
             const died = applyDamage(data, playerEmail, name);
             if (damageRange && data.health !== undefined) update.health = data.health;
@@ -1598,6 +1568,7 @@ async function handleExecuteSpecialOp(db, socket, { onlineSockets, io = null, re
     });
   } catch (err) {
     const messages = {
+      DEAD: 'You are dead and cannot run a special operation.',
       NO_ACTIVE_OP: 'You are not in a special operation.',
       NOT_LEADER: 'Only the Operation Leader can execute the operation.',
       UNKNOWN_OP: 'Unknown special operation.',
@@ -1727,6 +1698,7 @@ module.exports = {
   recordSpecialOpInvite,
   syncPartyMemberRank,
   handleLeaveSpecialOp,
+  leaveSpecialOpOnDeath,
   syncPartyMemberMarksmanship,
   syncPartyTeamSynergy
 };
