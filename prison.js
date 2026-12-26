@@ -1,4 +1,7 @@
 const { prepareForClient, addExperienceAndGrantPoints, changedFields } = require('./utils');
+const { getSentenceForRank } = require('./operations_prison_chance');
+
+const FAILED_RESCUE_MS = 60000; // 10 seconds less for lower ranks (see getSentenceForRank)
 
 // ==================== PRISONER LIST (in memory) ====================
 // Key: displayName, Value: prisonEndTime. Shared with operations.js and the
@@ -200,7 +203,8 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
       });
     }
   } else {
-    const prisonEnd = Date.now() + 60000;
+    const sentenceMs = getSentenceForRank(FAILED_RESCUE_MS, saver.experience);
+    const prisonEnd = Date.now() + sentenceMs;
     saver.prisonEndTime = prisonEnd;
     imprisonedPlayers.set(saverName, prisonEnd);
 
@@ -211,7 +215,7 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
     socket.emit('update-stats', prepareForClient(saver));
     socket.emit('rescue-result', {
       success: false,
-      message: 'Rescue failed! You have been sent to prison for 60 seconds.'
+      message: `Rescue failed! You have been sent to prison for ${sentenceMs / 1000} seconds.`
     });
   }
 }

@@ -102,15 +102,15 @@ const RANK_THRESHOLDS = [
   { maxExp: 3714, title: 'Private First Class' },   //  2,415 – 3,714   | 1,300 XP to rank up | Corporal at 3,715
   { maxExp: 5214, title: 'Corporal' },              //  3,715 – 5,214   | 1,500 XP to rank up | Sergeant at 5,215
   { maxExp: 7064, title: 'Sergeant' },              //  5,215 – 7,064   | 1,850 XP to rank up | Sergeant First Class at 7,065
-  { maxExp: 9264, title: 'Sergeant First Class' },  //  7,065 – 9,264   | 2,200 XP to rank up | Warrant Officer at 9,265
-  { maxExp: 11699, title: 'Warrant Officer' },      //  9,265 – 11,699  | 2,435 XP to rank up | First Lieutenant at 11,700
-  { maxExp: 14864, title: 'First Lieutenant' },     // 11,700 – 14,864  | 3,165 XP to rank up | Captain at 14,865
-  { maxExp: 18954, title: 'Captain' },              // 14,865 – 18,954  | 4,090 XP to rank up | Major at 18,955
-  { maxExp: 24494, title: 'Major' },                // 18,955 – 24,494  | 5,540 XP to rank up | Lieutenant Colonel at 24,495
-  { maxExp: 31054, title: 'Lieutenant Colonel' },   // 24,495 – 31,054  | 6,560 XP to rank up | Colonel at 31,055
-  { maxExp: 38564, title: 'Colonel' },              // 31,055 – 38,564  | 7,510 XP to rank up | General at 38,565
-  { maxExp: 47054, title: 'General' },              // 38,565 – 47,054  | 8,490 XP to rank up | General of the Army at 47,055
-  { maxExp: 57014, title: 'General of the Army' },  // 47,055 – 56,714  | 9,960 XP to rank up | Supreme Commander at 56,715
+  { maxExp: 9564, title: 'Sergeant First Class' },  //  7,065 – 9,264   | 2,200 XP to rank up | Warrant Officer at 9,265
+  { maxExp: 11999, title: 'Warrant Officer' },      //  9,265 – 11,699  | 2,435 XP to rank up | First Lieutenant at 11,700
+  { maxExp: 15264, title: 'First Lieutenant' },     // 11,700 – 14,864  | 3,165 XP to rank up | Captain at 14,865
+  { maxExp: 19454, title: 'Captain' },              // 14,865 – 18,954  | 4,090 XP to rank up | Major at 18,955
+  { maxExp: 25094, title: 'Major' },                // 18,955 – 24,494  | 5,540 XP to rank up | Lieutenant Colonel at 24,495
+  { maxExp: 31854, title: 'Lieutenant Colonel' },   // 24,495 – 31,054  | 6,560 XP to rank up | Colonel at 31,055
+  { maxExp: 39264, title: 'Colonel' },              // 31,055 – 38,564  | 7,510 XP to rank up | General at 38,565
+  { maxExp: 47854, title: 'General' },              // 38,565 – 47,054  | 8,490 XP to rank up | General of the Army at 47,055
+  { maxExp: 57814, title: 'General of the Army' },  // 47,055 – 56,714  | 9,960 XP to rank up | Supreme Commander at 56,715
   { maxExp: Infinity, title: 'Supreme Commander' }  // 56,715 and up    | top rank
 ];
 

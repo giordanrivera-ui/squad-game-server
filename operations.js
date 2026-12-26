@@ -2,7 +2,7 @@ const admin = require('firebase-admin');
 const { logTransaction, cleanupExpiredCrimeFreeze, clearCrimeFreezeForPlayer, prepareForClient, checkRankTable, rowForRank, getRankTableForClient } = require('./utils');
 const { markPlayerAsDead } = require('./combat.js');
 const { weaponTemplates } = require('./weapons.js');
-const { getPrisonChance } = require('./operations_prison_chance');
+const { getPrisonChance, getSentenceForRank } = require('./operations_prison_chance');
 const { calculateBulletSteal } = require('./operations_bullets');
 const { handleBrokenBone } = require('./operations_broken_bones');
 const { applySuccessLoot } = require('./operations_success_loot');
@@ -144,6 +144,7 @@ const WITNESS_TRIGGER_PROB = 0.95;   // 95% chance a successful low-level crime 
 
 // ==================== PRISON SENTENCE ====================
 const DEFAULT_PRISON_MS = 60000;     // 60 seconds for most ops
+// Lower ranks get 10 seconds less (see getSentenceForRank).
 const PRISON_MS_BY_OPERATION = {     // ops with their own sentence (1000 = 1 second)
   "Mug a passerby": 48000,
   "Loot a grocery store": 48000,
@@ -152,8 +153,8 @@ const PRISON_MS_BY_OPERATION = {     // ops with their own sentence (1000 = 1 se
   "Raid a vehicle depot": 95000,
   "Assault an aircraft hangar": 115000,
 };
-function getPrisonSentenceMs(operation) {
-  return PRISON_MS_BY_OPERATION[operation] ?? DEFAULT_PRISON_MS;
+function getPrisonSentenceMs(operation, exp) {
+  return getSentenceForRank(PRISON_MS_BY_OPERATION[operation] ?? DEFAULT_PRISON_MS, exp);
 }
 
 // guardGun: set when a guard catches the player. The guard's gun then replaces the
@@ -255,7 +256,7 @@ function resolveOperation(p, operation, level, exp, guardGun = null, foundMotorb
 
   if (isCaught) {
     actualDamage = rawDamage;
-    message = `You were caught! You have been sent to prison for ${getPrisonSentenceMs(operation) / 1000} seconds.`;
+    message = `You were caught! You have been sent to prison for ${getPrisonSentenceMs(operation, exp) / 1000} seconds.`;
   } else if (foundMotorbike) {
     actualDamage = Math.max(0, rawDamage - totalDefense);
     message = "";
@@ -580,7 +581,7 @@ async function handleExecuteOperation(db, socket, data, deps) {
 
       // Apply the outcome inside the transaction
       if (outcome.isCaught) {
-        p.prisonEndTime = Date.now() + getPrisonSentenceMs(operation);
+        p.prisonEndTime = Date.now() + getPrisonSentenceMs(operation, exp);
       } else {
         p.balance = (p.balance || 0) + outcome.money;
         p.health = Math.max(0, p.health - outcome.actualDamage);

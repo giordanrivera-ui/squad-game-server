@@ -1,4 +1,4 @@
-const { checkRankTable, rowForRank, getRankTableForClient } = require('./utils');
+const { RANK, getRankIndex, checkRankTable, rowForRank, getRankTableForClient } = require('./utils');
 
 // Players with at least this much overall power use the "armed" columns.
 const ARMED_MIN_POWER = 30;
@@ -11,6 +11,15 @@ const STEALTH_REDUCTION = 0.01;
 // Wearing the Apex Recon boots: 1 percentage point off on every level and rank.
 const APEX_RECON_BOOTS = 'Apex Recon';
 const APEX_RECON_REDUCTION = 0.01;
+
+// Lower ranks spend less time in prison, for every operation and for a failed rescue.
+const SHORT_SENTENCE_TOP_RANK = 'Private First Class'; // this rank and every rank below it
+const SHORT_SENTENCE_CUT_MS = 10000;                   // 10 seconds
+
+// How long this player goes to prison, from the normal sentence.
+function getSentenceForRank(normalMs, exp) {
+  return getRankIndex(exp) <= RANK[SHORT_SENTENCE_TOP_RANK] ? normalMs - SHORT_SENTENCE_CUT_MS : normalMs;
+}
 
 // Prison chance per rank. Rank XP boundaries live in RANK_THRESHOLDS
 // (utils.js); this table only says what each rank gets.
@@ -80,4 +89,4 @@ function getPrisonChanceForClient() {
   };
 }
 
-module.exports = { getPrisonChance, getPrisonChanceForClient };
+module.exports = { getPrisonChance, getPrisonChanceForClient, getSentenceForRank };
