@@ -129,6 +129,11 @@ async function handleTravel(db, socket, destination) {
 
       const player = snap.data();
 
+      // They may have been caught while watching the ad
+      if (player.prisonEndTime && player.prisonEndTime > Date.now()) {
+        return { skip: true, message: 'You cannot travel while in prison.' };
+      }
+
       // Clean expired freeze on the in-memory object
       cleanupExpiredCrimeFreeze(player);
 
@@ -178,7 +183,7 @@ async function handleTravel(db, socket, destination) {
   }
 
   if (!result || result.skip) {
-    socket.emit('travel-result', { success: false, message: 'Travel could not be completed.' });
+    socket.emit('travel-result', { success: false, message: result?.message || 'Travel could not be completed.' });
     return;
   }
 
