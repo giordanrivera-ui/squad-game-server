@@ -8,6 +8,7 @@ const { releaseTablesOf } = require('./blackjack.js');
 const { removeDeadPlayer } = require('./squads.js');
 const { armorTemplates } = require('./armor.js');
 const { wearArmor } = require('./armor_health');
+const { removeFromPrisonList } = require('./prison');
 
 // ==================== HELPER FUNCTIONS (pure math, no DB) ====================
 // Supreme Commander has no XP ceiling, so the bullets formula uses this instead.
@@ -74,6 +75,9 @@ function getBulletsToKill(attacker, target, { power, marksmanship }) {
 // ==================== HELPER: Save dead profile & mark name used + RELEASE HOSPITALS ====================
 async function markPlayerAsDead(db, targetData, targetEmail, targetDisplayName, io = null, lootDecisionWindows = null) {
   if (!targetDisplayName) return;
+
+  // First, so nobody can try to rescue them
+  removeFromPrisonList(targetDisplayName, io);
 
   // Save snapshot for dead profile
   const deadProfile = {

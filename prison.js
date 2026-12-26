@@ -22,6 +22,11 @@ function broadcastPrisonList(io) {
   });
 }
 
+// Take a player who died off the list. Does nothing if they are not on it.
+function removeFromPrisonList(displayName, io) {
+  if (imprisonedPlayers.delete(displayName) && io) broadcastPrisonList(io);
+}
+
 // ==================== RELEASE A PLAYER FROM PRISON ====================
 async function releasePlayerFromPrison(displayName) {
   if (!displayName || !deps) return;
@@ -131,7 +136,12 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
   if (!saverName || !saverEmail || saverName === targetDisplayName) return;
 
   const saverDocRef = db.collection('players').doc(saverEmail);
-  const saverDoc = await saverDocRef.get();
+  // Both are looked up before any check: a wait between the checks and the rescue
+  // would let two players rescue the same prisoner at once.
+  const [saverDoc, targetQuery] = await Promise.all([
+    saverDocRef.get(),
+    db.collection('players').where('displayName', '==', targetDisplayName).limit(1).get()
+  ]);
   if (!saverDoc.exists) return;
 
   let saver = saverDoc.data();
@@ -152,6 +162,13 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
     return;
   }
 
+  // A dead player has no name in the database any more, so they are not found
+  if (targetQuery.empty || targetQuery.docs[0].data().dead) {
+    removeFromPrisonList(targetDisplayName, io);
+    socket.emit('rescue-result', { success: false, message: 'That player is not in prison.' });
+    return;
+  }
+
   // 75% rescue chance, 80% with 20 or more stealth.
   let rescueChance = 0.75;
   if (saverStealth >= 20) {
@@ -163,14 +180,7 @@ async function handleAttemptRescue(db, socket, targetDisplayName, {
   if (isSuccess) {
     await releasePlayerFromPrison(targetDisplayName);
 
-    const targetQuery = await db.collection('players')
-      .where('displayName', '==', targetDisplayName)
-      .limit(1)
-      .get();
-
-    if (!targetQuery.empty) {
-      await targetQuery.docs[0].ref.update({ lastLowLevelOp: 0 });
-    }
+    await targetQuery.docs[0].ref.update({ lastLowLevelOp: 0 });
 
     // Also updates the rank and gives the attribute points if this is a rank-up.
     // No reward (null) if they were killed since the check above.
@@ -224,6 +234,7 @@ module.exports = {
   imprisonedPlayers,
   startPrisonSystem,
   releasePlayerFromPrison,
+  removeFromPrisonList,
   broadcastPrisonList,
   handleRequestPrisonList,
   handleAttemptRescue
